@@ -1687,6 +1687,18 @@ def test_the_fingerprint_is_the_same_in_two_fresh_processes():
     assert runs[0] == runs[1]
 
 
+def test_the_fingerprint_does_not_move_when_the_figure_is_pickled_again():
+    """matplotlib's callback registries take a new callback id each time
+    they are pickled; up to 0.11 that made a figure's fingerprint change
+    with every call, so a figure fingerprinted once before `save` was
+    written again although nothing in it had changed."""
+    ft.setup()
+    fig = _labelled_figure()
+    fig.canvas.draw()
+    assert len({ft._figure_fingerprint(fig) for _ in range(3)}) == 1
+    plt.close(fig)
+
+
 # --- what a saved PDF carries, and its companion -------------------------------
 
 def test_a_saved_pdf_carries_nothing_figtools_wrote_but_its_fingerprint(tmp_path):
@@ -2313,6 +2325,44 @@ def test_label_area_refuses_what_is_not_an_area(call, error, message):
     with pytest.raises(error, match=message):
         call(ax, cs, lines, band)
     plt.close('all')
+
+
+def test_save_writes_a_named_map_at_every_size_and_leaves_it_current(tmp_path):
+    """The names re-solve at each size `save` writes, the figure comes back
+    as the document left it, its fingerprint holds (the names' state
+    pickles), a second identical figure leaves both PDFs as they are, and a
+    retouch pickle reopens and saves again."""
+    ft.setup()
+
+    def draw():
+        # pyplot's figure number is part of the figure, and so of its
+        # fingerprint: each map is drawn as the first figure open, as a
+        # document's first figure is on every run.
+        plt.close('all')
+        fig, ax, cs = _route_map(boundary=(4.0, 6.0))
+        for value, name in ((0, 'search'), (1, 'suspends the benefit'), (2, 'program')):
+            ft.label_area(ax, cs, name, value=value)
+        return fig
+
+    fig = draw()
+    fig.canvas.draw()
+    on_screen = [t.get_text() for t in fig.axes[0].texts]
+    assert ft._figure_fingerprint(fig) is not None
+    paths = ft.save(fig, tmp_path / 'map', retouch=True)
+    assert [p.name for p in paths] == ['map.pdf', 'map_slides.pdf', 'map.pkl']
+    fig.canvas.draw()
+    assert [t.get_text() for t in fig.axes[0].texts] == on_screen
+    plt.close(fig)
+    before = {p: p.stat().st_mtime_ns for p in paths[:2]}
+    again = draw()
+    again.canvas.draw()   # as the first was, so the two are drawn alike
+    ft.save(again, tmp_path / 'map')
+    plt.close(again)
+    assert {p: p.stat().st_mtime_ns for p in paths[:2]} == before
+    reopened = ft.load(tmp_path / 'map.pkl')
+    ft.save(reopened, tmp_path / 'reopened', targets=('slides',))
+    assert (tmp_path / 'reopened_slides.pdf').exists()
+    plt.close(reopened)
 
 
 def test_collisions_sees_contour_lines_and_the_edges_of_contour_layers():

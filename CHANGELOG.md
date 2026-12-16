@@ -32,6 +32,12 @@ the steps to upgrade.
   across its own area's edge. The digest records the area's series under
   the name, marked "named in place", instead of listing the name as a
   labelled point. The gallery gains a region map drawn this way.
+- A figure's fingerprint no longer moves when the figure is pickled
+  again. matplotlib's callback registries take a new callback id each time
+  they are pickled, so up to 0.11 every call gave the same figure a new
+  fingerprint, and a figure fingerprinted once before `save` (by a retouch
+  pickle, or a check of one's own) was written again although nothing in
+  it had changed.
 - The label placement resamples lines and outlines for all segments at
   once, to the same points as before, which makes placing labels among
   many-sided shapes, such as contour regions, several times faster.

@@ -2613,12 +2613,17 @@ _PICKLE_PROTOCOL = 5
 
 
 class _CanonicalPickler(pickle.Pickler):
-    """Pickles a figure to the same bytes in every process that draws it.
+    """Pickles a figure to the same bytes in every process that draws it,
+    and every time.
 
     A transform keeps `_parents`, the transforms to invalidate when it
     changes, keyed by their memory addresses: bookkeeping for redrawing that
-    says nothing about the picture, and the only part of a figure's pickle
-    that differs between two runs of the same code. It goes out empty.
+    says nothing about the picture, and the part of a figure's pickle that
+    differs between two runs of the same code. It goes out empty. A
+    callback registry pickles the next callback id it would hand out, and
+    takes it from its counter as it does, so each pickle of the same figure
+    would differ from the last and the fingerprint would depend on how often
+    the figure had been pickled; the id goes out as 0.
     """
 
     def reducer_override(self, obj):
@@ -2626,6 +2631,10 @@ class _CanonicalPickler(pickle.Pickler):
             reduced = obj.__reduce_ex__(_PICKLE_PROTOCOL)
             if len(reduced) > 2 and isinstance(reduced[2], dict) and '_parents' in reduced[2]:
                 return (*reduced[:2], {**reduced[2], '_parents': {}}, *reduced[3:])
+        if isinstance(obj, mpl.cbook.CallbackRegistry):
+            reduced = obj.__reduce_ex__(_PICKLE_PROTOCOL)
+            if len(reduced) > 2 and isinstance(reduced[2], dict) and '_cid_gen' in reduced[2]:
+                return (*reduced[:2], {**reduced[2], '_cid_gen': 0}, *reduced[3:])
         return NotImplemented
 
 
