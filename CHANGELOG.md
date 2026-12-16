@@ -4,25 +4,22 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
-## Unreleased
+## 0.11.0 (2026-12-16)
+
+The companion of each saved figure now names the code that created the
+figure as well as the call that saved it, `save` writes a PNG beside each
+PDF on request, and the digest reads contour plots. No figure is drawn
+differently, and code written for 0.10 runs unchanged.
+
+### Changes that alter figures
+
+- None alters how a figure is drawn. The first run after upgrading writes
+  every PDF once more, as after any upgrade, since the fingerprint `save`
+  compares includes figtools' version; it also adds the `created:` line to
+  every companion, so tracked companions show that line as a change.
 
 ### Other changes
 
-- `save(fig, path, png=150)` also writes a PNG beside each PDF,
-  `path.png` and `path_<target>.png`, at the resolution given in dots per
-  inch, for a page that shows images rather than PDFs, such as a Markdown
-  note. Each PNG is drawn with its PDF, at the same size and after the same
-  check. It carries the PDF's kind of fingerprint, with the resolution, in
-  a text chunk, so a current PNG is left as it is, and one deleted or
-  wanted at another resolution is written again while its PDF is left
-  alone. The companion lists each PNG on a `file:` line ending in its
-  resolution, and `find_companion` and `render-digest figure` lead from a
-  PNG to its companion. A path ending in `.png` is still an error, so
-  that it is not read as the name `fig.png.pdf`.
-- The guide and the README say "axis label" for what they called an axis
-  title, and that a panel title set with `ax.set_title`, naming what tells
-  the panels apart, such as a group or a scenario, is within the style;
-  only a label or title that repeats the caption is not.
 - The companion `save` writes gains a line `created: <file>:<line>`, after
   `source:`, giving where the figure was created: the innermost line of
   your code that was running when pyplot created it (`plt.figure`,
@@ -36,8 +33,18 @@ the steps to upgrade.
   through pyplot, or whose place is not known for certain, has no such
   line. As with `source:`, a change in the line number alone leaves the
   companion as it is, and the place is kept off the figure, so it never
-  enters the fingerprint. Every companion gains the line on the first run
-  after upgrading, so tracked companions show it as a change.
+  enters the fingerprint.
+- `save(fig, path, png=150)` also writes a PNG beside each PDF,
+  `path.png` and `path_<target>.png`, at the resolution given in dots per
+  inch, for a page that shows images rather than PDFs, such as a Markdown
+  note. Each PNG is drawn with its PDF, at the same size and after the same
+  check. It carries the PDF's kind of fingerprint, with the resolution, in
+  a text chunk, so a current PNG is left as it is, and one deleted or
+  wanted at another resolution is written again while its PDF is left
+  alone. The companion lists each PNG on a `file:` line ending in its
+  resolution, and `find_companion` and `render-digest figure` lead from a
+  PNG to its companion. A path ending in `.png` is still an error, so
+  that it is not read as the name `fig.png.pdf`.
 - The digest reads contour plots. Each layer a filled contour (`contourf`)
   colours is a `region` series, with the two levels it lies between and
   the rings of its outline, holes included; each contour line (`contour`)
@@ -45,6 +52,10 @@ the steps to upgrade.
   separates one ring or piece from the next. Up to 0.10 the digest listed
   a contour set as not digested, so the companion of a region map held
   none of its regions.
+- The guide and the README say "axis label" for what they called an axis
+  title, and that a panel title set with `ax.set_title`, naming what tells
+  the panels apart, such as a group or a scenario, is within the style;
+  only a label or title that repeats the caption is not.
 
 ## 0.10.0 (2026-11-09)
 
