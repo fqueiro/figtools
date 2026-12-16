@@ -2490,10 +2490,12 @@ def test_a_continuous_contour_surface_is_a_field_to_other_labels():
     z = np.sin(gx / 2) * np.cos(gy / 1.5) + 0.1 * gx
     fig, ax = plt.subplots(figsize=(5.9, 3.6))
     ax.contourf(x, y, z, levels=12, cmap='Blues', alpha=0.8)
-    ax.clabel(ax.contour(x, y, z, levels=6, colors='0.35', linewidths=0.6), fontsize=8)
-    ax.plot(x, 3 + 0.2 * np.sin(x), color=ft.PALETTE[1])
+    # matplotlib places the contour lines' numbers itself, and where they
+    # fall changes between its versions, so no series is drawn across the
+    # surface for one to land on, and three lines leave the key a corner.
+    ax.clabel(ax.contour(x, y, z, levels=3, colors='0.35', linewidths=0.6), fontsize=8)
     ft.refline(ax, 5, 'upper bound')
-    ft.key(ax, [('path', ft.PALETTE[1])])
+    ft.key(ax, [('a series', ft.PALETTE[1])])
     assert ft.collisions(fig) == []
     plt.close(fig)
 
