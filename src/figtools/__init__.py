@@ -23,8 +23,9 @@ The choices are inspired by Kieran Healy's *Data Visualization*:
     with clipping off: the panel stays the data region, and the layout
     engine reserves the space the labels need rather than the axis being
     stretched to hold them.
-  * Reference lines and shaded bands annotated in place ("parity", "fragile
-    data") rather than left for the reader to infer.
+  * Reference lines, shaded bands and filled areas annotated in place
+    ("parity", "fragile data", the regions of a map) rather than left for
+    the reader to infer.
   * No frame around the data at all: no spines, no tick marks. The grid and
     the floating tick labels carry every reference the reader needs; axis
     lines are frame ink.
@@ -129,6 +130,7 @@ __all__ = [
     'dotplot',
     'grid_axis',
     'key',
+    'label_area',
     'label_last',
     'label_lines',
     'label_points',
@@ -644,23 +646,47 @@ def _curve(ax, line, step=0.004):
 
 
 def _densify(pts, step=0.004):
-    """Resample a polyline (axes fraction) finely enough to test against."""
+    """Resample a polyline (axes fraction) finely enough to test against:
+    each segment cut into the fewest equal parts no longer than `step`.
+
+    Computed for all segments at once. The fractions along a segment are
+    those `np.linspace(0, 1, n + 1)` gives, k times 1/n with the last one
+    exactly 1, so the points are the same to the bit as a segment-by-segment
+    loop would give, and placements built on them do not move.
+    """
+    pts = np.asarray(pts, float)
     if len(pts) < 2:
         return pts
-    out = [pts[:1]]
-    for a, b in pairwise(pts):
-        n = max(1, int(np.ceil(float(np.hypot(*(b - a))) / step)))
-        out.append(a + np.linspace(0, 1, n + 1)[1:, None] * (b - a))
-    return np.vstack(out)
+    d = np.diff(pts, axis=0)
+    n = np.maximum(1, np.ceil(np.hypot(d[:, 0], d[:, 1]) / step).astype(int))
+    seg = np.repeat(np.arange(len(d)), n)
+    k = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + 1
+    t = k * (1.0 / n)[seg]
+    t[k == n[seg]] = 1.0
+    return np.vstack([pts[:1], pts[:-1][seg] + t[:, None] * d[seg]])
 
 
 def _collection_curves(ax):
     """Strokes drawn as collections, in axes fraction: dot-plot stems and
-    dumbbell connectors (`hlines`), pointrange intervals (`vlines`). They
-    are data ink like any plotted line, but they live in `ax.collections`,
-    which the Line2D-based obstacle tests do not see."""
+    dumbbell connectors (`hlines`), pointrange intervals (`vlines`), contour
+    lines (`contour`). They are data ink like any plotted line, but they
+    live in `ax.collections`, which the Line2D-based obstacle tests do not
+    see."""
     out = []
+    inv = ax.transAxes.inverted()
     for coll in ax.collections:
+        if isinstance(coll, mpl.contour.ContourSet):
+            # One path per level, each holding the level's separate pieces.
+            if coll.filled or not coll.get_visible():
+                continue
+            tr = coll.get_transform()
+            for path in coll.get_paths():
+                for piece in tr.transform_path(path).to_polygons(closed_only=False):
+                    pts = inv.transform(piece)
+                    pts = pts[np.isfinite(pts).all(axis=1)]
+                    if len(pts) >= 2:
+                        out.append(_densify(pts))
+            continue
         if not isinstance(coll, mpl.collections.LineCollection):
             continue
         for seg in coll.get_segments():
@@ -769,8 +795,9 @@ def _is_span(artist, ax):
 
 def _shapes(ax):
     """Filled shapes on `ax`, each as (name, whether the axes clip it,
-    outline in axes fraction): patches (bars, arrows, rectangles, polygons)
-    and polygon collections (`fill_between`, `band`).
+    outline in axes fraction): patches (bars, arrows, rectangles, polygons),
+    polygon collections (`fill_between`, `band`) and the layers of filled
+    contours (`contourf`), each layer one shape.
 
     The outline is the drawn path, so a diagonal arrow occupies its shaft
     and head and not the empty corners of its bounding box. Shaded spans
@@ -787,6 +814,13 @@ def _shapes(ax):
                         else type(pa).__name__, pa.get_clip_on(),
                         inv.transform_path(path)))
     for coll in ax.collections:
+        if isinstance(coll, mpl.contour.ContourSet):
+            if coll.filled and coll.get_visible():
+                tr = coll.get_transform()
+                out += [(f'contour layer {i + 1}', coll.get_clip_on(),
+                         inv.transform_path(tr.transform_path(p)))
+                        for i, p in enumerate(coll.get_paths()) if len(p.vertices)]
+            continue
         if (not coll.get_visible() or len(coll.get_offsets()) > 1
                 or not isinstance(coll, (mpl.collections.PolyCollection,
                                          mpl.collections.PatchCollection))):
@@ -1784,6 +1818,224 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
     return _Drawn([span, ann])
 
 
+def label_area(ax, area, text, value=None, fontsize=None, **kw):
+    """Name a filled area in place: write `text` inside it, where the text
+    has the most room.
+
+    `area` is what matplotlib drew: a band from `band` or `fill_between`
+    (the one-element list `band` returns will do), or a filled contour set
+    from `contourf`, with `value` a value inside the layer to name, such as
+    the code of one category in a map of categories. Contour lines enclose
+    no area, so a set from `contour` is refused.
+
+    The name is to an area what a direct label is to a line: placed when
+    the figure is drawn, and again at each size `save` writes, where its
+    box clears the area's edge, the other labels, the plotted lines and
+    markers and the edges of other shapes by the widest margin. Where the
+    text fits nowhere it is broken into two or three lines; where it still
+    fits nowhere it is left where it comes closest, across an edge, for
+    `collisions` to report and `save` to refuse. The check does not let it
+    cross its own area's edge, as it lets a value written on a bar.
+
+    The digest records the area under the name. Keywords pass to the text
+    and override the defaults: the grey `shade` names a range in, and the
+    running text size.
+
+    Returns the text, in a one-element list.
+    """
+    if isinstance(area, (list, tuple)) and len(area) == 1:
+        area = area[0]
+    if isinstance(area, mpl.contour.ContourSet):
+        if not area.filled:
+            raise TypeError('label_area: contour lines enclose no area; pass '
+                            'the filled contour set contourf returns')
+        if value is None:
+            raise ValueError('label_area: a contour set has a layer between each '
+                             'two levels; pass value=, a value inside the layer '
+                             'to name')
+        layer = _contour_layer(area, value)
+    elif isinstance(area, mpl.collections.PolyCollection):
+        if value is not None:
+            raise ValueError('label_area: value picks a layer of a contour set; '
+                             'a band has none, so leave it out')
+        layer = None
+    else:
+        raise TypeError(f'label_area: area is a band (from band or fill_between) '
+                        f'or a filled contour set (from contourf), not '
+                        f'{type(area).__name__}')
+    if area.axes is not ax:
+        raise ValueError('label_area: the area is drawn in another axes')
+    paths = [p for p in (area.get_paths() if layer is None
+                         else [area.get_paths()[layer]]) if len(p.vertices)]
+    if not paths:
+        raise ValueError('label_area: the area is empty: nothing was drawn there')
+    # A first position, at the middle of the area's extent, so the text
+    # exists at once; the placement below moves it on every draw.
+    box = Bbox.union([area.get_transform().transform_path(p).get_extents() for p in paths])
+    x0, y0 = ax.transData.inverted().transform(box.get_points().mean(axis=0))
+    fontsize = _text_size() if fontsize is None else fontsize
+    defaults = {'color': GREY['text'], 'fontsize': fontsize, 'ha': 'center', 'va': 'center'}
+    label = ax.text(x0, y0, text, **_merged(defaults, kw, mpl.text.Text))
+    label._figtools_area = True
+    # Kept on the area, so the digest records the series under the name.
+    names = dict(getattr(area, '_figtools_names', None) or {})
+    names[layer] = text
+    area._figtools_names = names
+    _defer(ax, partial(_place_in_area, ax=ax, label=label, area=area, layer=layer,
+                       words=text))
+    return _Drawn([label])
+
+
+def _contour_layer(cs, value):
+    """The index of the layer of the filled contour set `cs` that holds
+    `value`; ValueError when it lies on a level, in no layer, or in a layer
+    with nothing drawn."""
+    levels = [float(v) for v in cs.levels]
+    bounds = (([-np.inf] if cs.extend in ('min', 'both') else []) + levels
+              + ([np.inf] if cs.extend in ('max', 'both') else []))
+    paths = cs.get_paths()
+    if len(paths) != len(bounds) - 1:
+        raise ValueError(f'label_area: the contour set has {len(paths)} layers '
+                         f'for {len(bounds) - 1} spans between its levels')
+    v = float(value)
+    if v in bounds:
+        raise ValueError(f'label_area: value {value!r} lies on a contour level; '
+                         f'give one inside the layer to name')
+    for i, (lo, hi) in enumerate(pairwise(bounds)):
+        if lo < v < hi:
+            if not len(paths[i].vertices):
+                raise ValueError(f'label_area: the layer holding {value!r} is '
+                                 f'empty: nothing was drawn there')
+            return i
+    raise ValueError(f'label_area: value {value!r} lies in no layer; the levels '
+                     f'run from {levels[0]:g} to {levels[-1]:g}')
+
+
+def _area_obstacles(ax, renderer, label):
+    """What an area's name must keep clear of, in display pixels: points
+    along every plotted line, stroke and shape edge, its own area's
+    included, as an (N, 2) array; and the boxes of the other labels, keys
+    and markers, as an (M, 4) array of x0, y0, x1, y1."""
+    to_px = ax.transAxes.transform
+    curves = [_curve(ax, ln) for ln in _data_lines(ax)] + _collection_curves(ax)
+    for _, _, outline in _shapes(ax):
+        curves += [_densify(ring) for ring in outline.to_polygons(closed_only=False)]
+    curves = [to_px(c) for c in curves if len(c)]
+    pts = np.vstack(curves) if curves else np.empty((0, 2))
+    pixels = mpl.transforms.IdentityTransform()
+    boxes = [_box(t, renderer, pixels).extents for t in ax.texts
+             if t is not label and t.get_visible() and t.get_text().strip()]
+    boxes += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]).extents
+              for _, parts in _text_blocks(ax.get_children())]
+    boxes += [b.transformed(ax.transAxes).extents for b in _marker_boxes(ax)]
+    return pts, np.array(boxes, float).reshape(-1, 4)
+
+
+def _room(cx, cy, w, h, outlines, pts, boxes, panel):
+    """For each candidate centre (cx, cy), in pixels, the margin by which a
+    w x h box there clears every obstacle point, every box and the panel's
+    edges; minus infinity where the centre lies outside the area."""
+    room = np.minimum.reduce([cx - w / 2 - panel.x0, panel.x1 - cx - w / 2,
+                              cy - h / 2 - panel.y0, panel.y1 - cy - h / 2])
+    # In chunks, to keep the candidates-by-points arrays small.
+    for k in range(0, len(pts), 2048):
+        p = pts[k:k + 2048]
+        gap = np.maximum(np.abs(p[None, :, 0] - cx[:, None]) - w / 2,
+                         np.abs(p[None, :, 1] - cy[:, None]) - h / 2)
+        room = np.minimum(room, gap.min(axis=1))
+    if len(boxes):
+        bx, by = (boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2
+        bw, bh = boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]
+        gap = np.maximum(np.abs(bx[None, :] - cx[:, None]) - (w + bw[None, :]) / 2,
+                         np.abs(by[None, :] - cy[:, None]) - (h + bh[None, :]) / 2)
+        room = np.minimum(room, gap.min(axis=1))
+    xy = np.column_stack([cx, cy])
+    inside = np.zeros(len(xy), bool)
+    for o in outlines:
+        inside |= o.contains_points(xy)
+    return np.where(inside, room, -np.inf)
+
+
+def _roomiest(w, h, outlines, pts, boxes, panel):
+    """(room, x, y): the centre, in pixels, for a w x h box inside the area,
+    by the room `_room` measures; None when no centre tried lies inside.
+
+    Room beyond the box's own height counts as no better: a name with that
+    much space around it reads as sitting in its area, and more would only
+    pull it towards wherever the area bulges. Among the centres with the
+    most room so counted, within a pixel, the one nearest their middle is
+    taken, so a name sits midway along a strip and near the middle of a
+    broad area. A coarse grid over the area's visible extent sets that
+    middle, as an even sample of the area; finer grids, around the coarse
+    centre nearest it and around the two roomiest, settle the spot.
+    """
+    ext = Bbox.union([o.get_extents() for o in outlines])
+    ext = Bbox.intersection(ext, panel)
+    if ext is None or ext.width <= 0 or ext.height <= 0:
+        return None
+    near = ((pts[:, 0] > ext.x0 - w) & (pts[:, 0] < ext.x1 + w)
+            & (pts[:, 1] > ext.y0 - h) & (pts[:, 1] < ext.y1 + h))
+    pts = pts[near]
+    n = 24
+    sx, sy = ext.width / n, ext.height / n
+    gx, gy = np.meshgrid(ext.x0 + sx * (np.arange(n) + 0.5), ext.y0 + sy * (np.arange(n) + 0.5))
+    cx, cy = gx.ravel(), gy.ravel()
+    raw = _room(cx, cy, w, h, outlines, pts, boxes, panel)
+    if not np.isfinite(raw).any():
+        return None
+    room = np.minimum(raw, h)
+    top = np.flatnonzero(room >= room.max() - 1.0)
+    mx, my = cx[top].mean(), cy[top].mean()
+    middle = top[int(np.argmin(np.hypot(cx[top] - mx, cy[top] - my)))]
+    fine = np.linspace(-1, 1, 9)
+    tries = [(cx, cy, room)]
+    for i in dict.fromkeys([middle, *np.argsort(-raw, kind='stable')[:2]]):
+        fx, fy = np.meshgrid(cx[i] + sx * fine, cy[i] + sy * fine)
+        fx, fy = fx.ravel(), fy.ravel()
+        tries.append((fx, fy, np.minimum(_room(fx, fy, w, h, outlines, pts, boxes, panel), h)))
+    x, y, room = (np.concatenate(v) for v in zip(*tries))
+    top = np.flatnonzero(room >= room.max() - 1.0)
+    j = top[int(np.argmin(np.hypot(x[top] - mx, y[top] - my)))]
+    return float(room[j]), float(x[j]), float(y[j])
+
+
+def _place_in_area(renderer, ax, label, area, layer, words):
+    """Put an area's name where it has the most room inside the area,
+    broken into two or three lines when it fits nowhere whole; return
+    whether it moved or was rewrapped."""
+    before = label.get_position(), label.get_text()
+    tr = area.get_transform()
+    paths = area.get_paths() if layer is None else [area.get_paths()[layer]]
+    outlines = [tr.transform_path(p) for p in paths if len(p.vertices)]
+    panel = ax.get_window_extent(renderer)
+    pts, boxes = _area_obstacles(ax, renderer, label)
+    clear = 3 * ax.figure.dpi / 72   # the room a name needs: 3 points
+    label.set_text(words)
+    full = mpl.text.Text.get_window_extent(label, renderer).width
+    best = None
+    for lines in (1, 2, 3):
+        text = words if lines == 1 else _wrapped(renderer, label, words, full / lines * 1.05)
+        if lines > 1 and text.count('\n') + 1 != lines:
+            continue
+        label.set_text(text)
+        ext = mpl.text.Text.get_window_extent(label, renderer)
+        found = _roomiest(ext.width, ext.height, outlines, pts, boxes, panel)
+        if found is not None and (best is None or found[0] > best[0][0]):
+            best = (found, text)
+        if best is not None and best[0][0] >= clear:
+            break
+    if best is None:
+        label.set_text(words)
+        return before[1] != words
+    (_, px, py), text = best
+    label.set_text(text)
+    label.set_position(tuple(ax.transData.inverted().transform((px, py))))
+    # Moved means moved on screen, by more than half a pixel, so that
+    # rounding alone never sets off another draw.
+    was = ax.transData.transform(before[0])
+    return text != before[1] or float(np.hypot(px - was[0], py - was[1])) > 0.5
+
+
 def dotplot(ax, labels: ArrayLike, values: ArrayLike,
             ci: tuple[ArrayLike, ArrayLike] | None = None, color=None,
             baseline=0.0, sort=True, stem=True, markersize=5.5):
@@ -1945,13 +2197,15 @@ def collisions(fig, pad=0.004):
     only the block they make can collide with anything.
 
     Filled shapes are measured by their drawn outline: bars, arrows,
-    rectangles and polygons, and bands (`fill_between`, `band`). A label may
-    sit wholly inside a shape, which is text written on it, or clear of it,
-    but not across its edge. A label pinned inside a shape or on its edge
-    (an annotation's anchor or a plain text's position in data coordinates)
-    belongs to that shape, and may cross that shape's edge: a value written
-    at its bar's end, a direct label at its line's end inside the line's own
-    band. Shaded spans (`shade`, `axvspan`) are furniture a label may cross,
+    rectangles and polygons, bands (`fill_between`, `band`) and each layer
+    of a filled contour map (`contourf`); contour lines (`contour`) count as
+    plotted lines. A label may sit wholly inside a shape, which is text
+    written on it, or clear of it, but not across its edge. A label pinned
+    inside a shape or on its edge (an annotation's anchor or a plain text's
+    position in data coordinates) belongs to that shape, and may cross that
+    shape's edge: a value written at its bar's end, a direct label at its
+    line's end inside the line's own band. An area's name (`label_area`)
+    belongs wholly inside its area, so it has no such allowance. Shaded spans (`shade`, `axvspan`) are furniture a label may cross,
     as reference rules are. Scatter markers are measured at their drawn
     size, with the same allowance near a label's own anchor as lines.
 
@@ -2001,8 +2255,11 @@ def collisions(fig, pad=0.004):
                    if isinstance(t, mpl.text.Annotation)
                    and t.xycoords == 'data' else None for t in texts]
         # Where a text is pinned in the data, which decides the shape it
-        # belongs to: an annotation's anchor, or a plain text's position.
-        homes = [a if a is not None
+        # belongs to: an annotation's anchor, or a plain text's position. An
+        # area's name (`label_area`) belongs inside its area, so it gets no
+        # home there, and crossing the area's edge is reported.
+        homes = [None if getattr(t, '_figtools_area', False)
+                 else a if a is not None
                  else _to_axes(ax, [_plotted(ax, t.get_position())])[0]
                  if t.get_transform() is ax.transData else None
                  for t, a in zip(texts, anchors)]

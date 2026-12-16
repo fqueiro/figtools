@@ -102,7 +102,7 @@ The scripts run with the tests, which fail if any label collides.
 | ![Event-study estimates with intervals, a zero rule and a vertical rule named tax cut](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/event_study.png)<br>Event study with a zero rule and the treatment date ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/event_study.py)) | ![Ranked coefficients for eight industries with intervals and a vertical rule named no premium](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/coefficient_plot.png)<br>Coefficient plot, ranked ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/coefficient_plot.py)) |
 | ![Raw and adjusted pay gaps by industry, a filled and a hollow dot joined by a line in each row](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/dumbbell.png)<br>Dumbbell: two measurements per row, told apart by fill ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/dumbbell.py)) | ![Bin means of log wages against firm size, with a fitted line](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/binned_scatter.png)<br>Binned scatter net of a control, with the fitted slope ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/binned_scatter.py)) |
 | ![Sixteen industry names placed at their values, with a fitted line and a note giving N and R squared](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/labelled_scatter.png)<br>Scatter in which each name is the mark ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/labelled_scatter.py)) | ![A scatter of regions with six of them named, one name joined to its point by a leader](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/named_points.png)<br>A few points named, each label clear of every point ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/named_points.py)) |
-| ![Four panels of unemployment by age group, the three groups named once by coloured words in the first panel](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/small_multiples.png)<br>Small multiples with the series named once ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/small_multiples.py)) | |
+| ![Four panels of unemployment by age group, the three groups named once by coloured words in the first panel](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/small_multiples.png)<br>Small multiples with the series named once ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/small_multiples.py)) | ![Occupational choice by wealth and ability: wage work, credit-constrained entrepreneurs and entrepreneurs at full scale, each region named inside it](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/region_map.png)<br>A region map, each region named inside it ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/region_map.py)) |
 
 ## Direct labels
 
@@ -126,6 +126,10 @@ of the lines; `label_scatter` prints names as the marks themselves.
 Reference rules and shaded periods are named in place too: an unlabelled
 rule at 0 or 1 leaves the reader to work out what it marks, so `refline` and
 `shade` write the name on the rule or the band, where the data leave room.
+A filled area is named inside it: `label_area` writes a name in a band, or
+in a layer of a filled contour map such as a map of occupational choices,
+near the middle of the area where the name has room, clear of the lines and
+the other labels, and on two or three lines where the area is narrow.
 
 ## Checking figures
 
@@ -137,11 +141,13 @@ and an empty list when the figure is clean. The kinds are
 `'label/outside'` (a rule's label outside its panel) and `'text/edge'`
 (text that runs off the figure). It measures every piece of text, a legend
 or a key built from offset boxes counting as one label, against other
-text, plotted lines, scatter markers at their drawn size and the outlines
-of filled shapes such as bars, arrows and bands. Reference rules and shaded
-periods are furniture that any label may cross. A label may sit inside a
-shape or clear of it, but not across its edge unless it is pinned in the
-shape, as a value written at the end of its bar is. The names
+text, plotted lines and contour lines, scatter markers at their drawn size
+and the outlines of filled shapes such as bars, arrows, bands and the
+layers of a filled contour map. Reference rules and shaded periods are
+furniture that any label may cross. A label may sit inside a shape or clear
+of it, but not across its edge unless it is pinned in the shape, as a value
+written at the end of its bar is; an area's name from `label_area` belongs
+inside its area, so it is not let across that edge either. The names
 `label_scatter` prints may overlap one another, since they are the
 observations, but any other label over one of them is reported. The
 placement helpers steer clear of everything the check measures; the check
@@ -549,6 +555,7 @@ work as they are.
 | `key(ax, entries)` | Coloured names stacked in a free corner, for small multiples or crowded line ends. |
 | `refline(ax, value, label=None, axis='y')` | A grey reference rule, horizontal or (with `axis='x'`) vertical, named on the line. |
 | `shade(ax, x0, x1, label=None)` | A shaded range of x, named at its top. |
+| `label_area(ax, area, text, value=None)` | Names a filled area inside it: a band from `band` or `fill_between`, or with `value` the layer of a filled contour map (`contourf`) that holds it. The digest records the area under the name. |
 | `refcurve(ax, x, y)` | A grey background curve (a fit, a 45-degree line, a bound) that labels may cross. |
 | `band(ax, x, lo, hi)` | A confidence band in the colour of the line drawn just before. |
 | `pointrange(ax, x, y, lo, hi)` | Estimates with vertical intervals, for event studies and coefficient profiles. |
@@ -558,7 +565,7 @@ work as they are.
 | `panels(n=2)` | A row of `n` panels sized as one figure. Returns `(fig, axes)`. |
 | `grid_axis(ax, axis)` | Draws the grid on `'x'`, `'y'` or `'both'` only. |
 | `collisions(fig)` | Lists each label that overlaps something and each text that runs off the figure. Empty when the figure is clean. |
-| `save(fig, path)` | Writes `path.pdf` and `path_slides.pdf` at their exact widths, and beside them `path.digest.txt` with every plotted value and the file and line that called `save`; refuses any size at which the check fails; leaves a PDF already drawn from the same figure as it is. Returns the PDFs' paths. |
+| `save(fig, path, png=None)` | Writes `path.pdf` and `path_slides.pdf` at their exact widths, with `png=150` a PNG beside each, and beside them `path.digest.txt` with every plotted value and the files and lines that created the figure and called `save`; refuses any size at which the check fails; leaves a file already drawn from the same figure as it is. Returns the files' paths. |
 | `load(path)` | Reopens a figure pickled by `save(..., retouch=True)`, and raises for a pickle that any other figtools version wrote. Unpickling runs code from the file: load only files you wrote. |
 | `PALETTE` | The seven colours, in the order series receive them. |
 | `GREY` | The greys for rules, the grid, notes and shaded periods. |

@@ -2204,6 +2204,130 @@ def test_style_puts_back_the_digest_before_the_scale(monkeypatch):
         ft.setup()
 
 
+# --- naming an area in place ------------------------------------------------------
+
+def _route_map(boundary=(4.0, 7.0)):
+    """A region map of three routes over x in [0, 10] and y in [0, 5], split
+    where x passes `boundary`, with its boundaries drawn as contour lines."""
+    x, y = np.linspace(0, 10, 81), np.linspace(0, 5, 41)
+    gx = np.meshgrid(x, y)[0]
+    route = np.where(gx > boundary[1], 2.0, np.where(gx > boundary[0], 1.0, 0.0))
+    fig, ax = plt.subplots()
+    cs = ax.contourf(x, y, route, levels=[-0.5, 0.5, 1.5, 2.5],
+                     colors=['#0077bb', '#cc3311', '#009988'], alpha=0.25)
+    ax.contour(x, y, route, levels=[0.5, 1.5], colors='0.35', linewidths=0.8)
+    return fig, ax, cs
+
+
+def _text_box(text, fig):
+    """A text's drawn extent, in pixels."""
+    return matplotlib.text.Text.get_window_extent(text, fig.canvas.get_renderer())
+
+
+def test_label_area_names_each_layer_of_a_contour_map_inside_it():
+    ft.setup()
+    fig, ax, cs = _route_map()
+    names = {0: 'search', 1: 'suspend', 2: 'program'}
+    texts = {v: ft.label_area(ax, cs, name, value=v)[0] for v, name in names.items()}
+    edges = {0: (0, 4), 1: (4, 7), 2: (7, 10)}
+    for v, t in texts.items():
+        box = ax.transData.inverted().transform(_text_box(t, fig).get_points())
+        assert edges[v][0] < box[0, 0] and box[1, 0] < edges[v][1], (names[v], box)
+    assert ft.collisions(fig) == []
+    p = digest.describe(fig)['panels'][0]
+    regions = [s for s in p['series'] if s['kind'] == 'region']
+    assert [(s['label'], s['named_by']) for s in regions] == [
+        ('search', 'label'), ('suspend', 'label'), ('program', 'label')]
+    assert 'points' not in p   # the names are not loose labelled points
+    text = digest.companion('fig', None, [('fig.pdf', 5.9, 4.4)], digest.describe(fig, cap=None))
+    assert 'series 2: suspend (region, levels 0.5 to 1.5, named in place, #cc3311)' in text
+    plt.close(fig)
+
+
+def test_label_area_names_a_band_and_keeps_clear_of_a_line_through_it():
+    """The band between two curves is named inside it, away from a third
+    line drawn across its middle, and the band's series takes the name."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    x = np.linspace(0, 10, 50)
+    ax.plot(x, np.full_like(x, 1.0), color='0.3')
+    ax.plot(x, np.full_like(x, 4.0), color='0.3')
+    ax.plot(x, 2.5 + 0 * x, color='#0077bb')   # through the band's middle
+    (shade,) = ft.band(ax, x, np.full_like(x, 1.0), np.full_like(x, 4.0), color='#cc3311')
+    (name,) = ft.label_area(ax, [shade], 'gap')
+    fig.canvas.draw()
+    (_, y0), (_, y1) = ax.transData.inverted().transform(_text_box(name, fig).get_points())
+    assert 1 < y0 < y1 < 4 and (y1 < 2.5 or y0 > 2.5)   # inside the band, off the line
+    assert ft.collisions(fig) == []
+    band = next(s for s in digest.describe(fig)['panels'][0]['series'] if s['kind'] == 'band')
+    assert band['label'] == 'gap' and band['named_by'] == 'label'
+    assert name.get_color() == ft.GREY['text']
+    plt.close(fig)
+
+
+def test_label_area_wraps_a_name_too_wide_for_its_area():
+    ft.setup()
+    fig, ax, cs = _route_map(boundary=(4.0, 6.0))   # a tall, narrow middle layer
+    (name,) = ft.label_area(ax, cs, 'suspends the benefit', value=1)
+    fig.canvas.draw()
+    whole = matplotlib.text.Text(text='suspends the benefit', fontsize=name.get_fontsize())
+    whole.set_figure(fig)
+    layer = ax.transData.transform([(4.0, 0), (6.0, 0)])
+    assert _text_box(whole, fig).width > layer[1, 0] - layer[0, 0]   # whole, it cannot fit
+    assert name.get_text().count('\n') == 1
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+def test_a_name_too_big_for_its_band_is_reported():
+    """No allowance for crossing its own area's edge, as a value written on
+    a bar has: a name that fits nowhere is left for the check to report."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    x = np.linspace(0, 10, 50)
+    ax.plot(x, x, color='#0077bb')
+    (shade,) = ft.band(ax, x, x - 0.05, x + 0.05)
+    ft.label_area(ax, shade, 'a name far too long for this thin band')
+    kinds = {kind for _, kind, _ in ft.collisions(fig)}
+    assert 'label/shape' in kinds
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('call, error, message', [
+    (lambda ax, cs, lines, band: ft.label_area(ax, lines, 'x', value=1), TypeError, 'enclose no area'),
+    (lambda ax, cs, lines, band: ft.label_area(ax, cs, 'x'), ValueError, 'pass value='),
+    (lambda ax, cs, lines, band: ft.label_area(ax, cs, 'x', value=0.5), ValueError, 'lies on a contour level'),
+    (lambda ax, cs, lines, band: ft.label_area(ax, cs, 'x', value=9), ValueError, 'lies in no layer'),
+    (lambda ax, cs, lines, band: ft.label_area(ax, band, 'x', value=1), ValueError, 'a band has none'),
+    (lambda ax, cs, lines, band: ft.label_area(ax, ax.lines[0], 'x'), TypeError, 'not Line2D'),
+    (lambda ax, cs, lines, band: ft.label_area(plt.figure().add_subplot(), band, 'x'),
+     ValueError, 'another axes'),
+])
+def test_label_area_refuses_what_is_not_an_area(call, error, message):
+    ft.setup()
+    fig, ax, cs = _route_map()
+    lines = next(c for c in ax.collections if isinstance(c, matplotlib.contour.ContourSet)
+                 and not c.filled)
+    ax.plot([0, 10], [1, 1])
+    (band,) = ft.band(ax, [0, 10], [0.5, 0.5], [1.5, 1.5])
+    with pytest.raises(error, match=message):
+        call(ax, cs, lines, band)
+    plt.close('all')
+
+
+def test_collisions_sees_contour_lines_and_the_edges_of_contour_layers():
+    """Up to 0.11 a contour set was invisible to the check: a label across a
+    boundary passed. A text pinned in one layer may cross that layer's edge,
+    as a value on its bar may, but not the next layer's edge or a contour
+    line drawn along it."""
+    ft.setup()
+    fig, ax, _ = _route_map()
+    ax.text(4.0, 2.5, 'straddles the boundary', ha='center', va='center')
+    kinds = {kind for _, kind, _ in ft.collisions(fig)}
+    assert {'label/line', 'label/shape'} <= kinds
+    plt.close(fig)
+
+
 # --- palette ----------------------------------------------------------------------
 
 def test_the_colour_cycle_runs_through_all_seven_colours():

@@ -4,6 +4,38 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
+## Unreleased
+
+### Changes that alter figures
+
+- `collisions`, and so `save`, measures contour plots. Contour lines
+  (`contour`) count as plotted lines, and each layer of a filled contour
+  map (`contourf`) as a filled shape, so a label across a contour line or
+  across the edge between two layers is reported, and `save` refuses to
+  write the figure. Up to 0.11 the check did not see contour plots at all,
+  so a hand-placed name across a region's boundary passed. The placement
+  helpers (`label_lines`, `label_points`, `key`, `label_last`) now keep
+  clear of contour lines and layer edges too.
+
+### Other changes
+
+- `label_area(ax, area, text, value=None)` names a filled area inside it:
+  a band from `band` or `fill_between`, or, with `value`, the layer of a
+  filled contour map that holds that value, such as a category's code in a
+  map of occupational choices. The name is placed when the figure is drawn,
+  and again at each size `save` writes, near the middle of the area where
+  it has room, clear of the area's edge, the other labels, the lines, the
+  markers and the edges of other shapes, in the grey `shade` names a range
+  in. A name too wide for its area is broken into two or three lines; one
+  that fits nowhere is left where it comes closest, for `collisions` to
+  report and `save` to refuse, since the check does not let an area's name
+  across its own area's edge. The digest records the area's series under
+  the name, marked "named in place", instead of listing the name as a
+  labelled point. The gallery gains a region map drawn this way.
+- The label placement resamples lines and outlines for all segments at
+  once, to the same points as before, which makes placing labels among
+  many-sided shapes, such as contour regions, several times faster.
+
 ## 0.11.0 (2026-12-16)
 
 The companion of each saved figure now names the code that created the

@@ -344,9 +344,19 @@ def _contour_series(cs, X, Y, cap, missing):
         else:
             s['level'] = span
         s['x'], s['y'] = xs, ys
+        _name_in_place(s, cs, i)
         _cap(s, cap)
         out.append(s)
     return out
+
+
+def _name_in_place(s, artist, layer):
+    """Give a series the name `label_area` wrote inside its area, if any:
+    the band's (layer None) or the contour layer's."""
+    name = (getattr(artist, '_figtools_names', None) or {}).get(layer)
+    if name:
+        s['label'] = ' '.join(name.split())
+        s['named_by'] = 'label'
 
 
 def _levels_text(s):
@@ -529,6 +539,7 @@ def _panel(ax, cap=SERIES_CAP):
                      'x': [X(k) for k in keys],
                      'lo': [Y(min(cols[k])) for k in keys],
                      'hi': [Y(max(cols[k])) for k in keys]}
+                _name_in_place(s, coll, None)
                 _cap(s, cap)
                 series.append(s)
         else:
@@ -584,8 +595,10 @@ def _panel(ax, cap=SERIES_CAP):
         if not t.get_visible():
             continue
         txt = ' '.join(str(t.get_text()).split())
-        # Direct line labels (label_lines) repeat the series names.
-        if not txt or getattr(t, '_figtools_text', None) is not None:
+        # Direct line labels (label_lines) repeat the series names, and an
+        # area's name (label_area) is the name of its series.
+        if (not txt or getattr(t, '_figtools_text', None) is not None
+                or getattr(t, '_figtools_area', False)):
             continue
         color = _color(t.get_color())
         if getattr(t, '_figtools_key', False):
@@ -1020,6 +1033,8 @@ def _series_text(s, j, series):
         bits.append('reference curve')
     if s.get('named_by') == 'key':
         bits.append('named by the key')
+    if s.get('named_by') == 'label':
+        bits.append('named in place')
     if s.get('color'):
         bits.append(s['color'])
     lines = [f'series {j}: {_plain(_name(s, series))} ({", ".join(bits)})']
@@ -1334,6 +1349,8 @@ def _panel_md(p, k):
             desc += ', reference curve'
         if s.get('named_by') == 'key':
             desc += ', named by the key'
+        if s.get('named_by') == 'label':
+            desc += ', named in place'
         desc += ')'
         rows = [[c[i] for c in cols] for i in range(len(cols[0]))]
         lines += [desc + ':', ''] + _table(header, rows, s.get('note')) + ['']
