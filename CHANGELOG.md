@@ -4,7 +4,14 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
-## Unreleased
+## 0.12.0 (2026-12-16)
+
+`label_area` names a filled area in place: a band, or a region of a map of
+categories drawn with `contourf`, with the name inside the area or, where
+the area is too thin, just outside with a leader. The check now sees
+contour lines, and a figure's fingerprint no longer changes when the
+figure is pickled again. Code written for 0.11 runs unchanged; a figure
+whose labels cross a drawn contour line is now refused by `save`.
 
 ### Changes that alter figures
 
@@ -36,16 +43,20 @@ the steps to upgrade.
   a point inside. One that fits nowhere at all is left where it comes
   closest, for `collisions` to report and `save` to refuse: the check does
   not let an area's name across the edge of its own area, nor across the
-  edges of the other layers of its contour map. The digest records the
-  area's series under the name, marked "named in place", instead of
-  listing the name as a labelled point. The gallery gains a region map
-  drawn this way.
+  edges of the other layers of its contour map. A name whose area shows
+  nowhere in the panel is reported under a new kind, `'label/area'`. The
+  placement is worked out in points, so it is the same at any resolution,
+  and while `save` writes a file the names hold where its check placed
+  them, so the PDF and the PNG show the placement that passed. The digest
+  records the area's series under the name, marked "named in place",
+  instead of listing the name as a labelled point. The gallery gains a
+  region map drawn this way.
 - A figure's fingerprint no longer moves when the figure is pickled
   again. matplotlib's callback registries take a new callback id each time
-  they are pickled, so up to 0.11 every call gave the same figure a new
-  fingerprint, and a figure fingerprinted once before `save` (by a retouch
-  pickle, or a check of one's own) was written again although nothing in
-  it had changed.
+  they are pickled, so up to 0.11 the fingerprint of the same figure
+  changed with every pickle, and a figure saved twice in one run, or
+  pickled before `save`, was written again although nothing in it had
+  changed.
 - The label placement resamples lines and outlines for all segments at
   once, to the same points as before, which makes placing labels among
   many-sided shapes, such as contour regions, several times faster.
