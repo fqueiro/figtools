@@ -278,8 +278,8 @@ saying the digest is off.
 ## The digest
 
 A figure is a picture of data that a program cannot read back. figtools
-reads each figure into a *digest*: for each panel, the axis titles, scales
-and kinds; each series with its label, colour and values (lines, markers,
+reads each figure into a *digest*: for each panel, its title, the axis
+labels, scales and kinds; each series with its label, colour and values (lines, markers,
 bars, scatters, bands, intervals, error bars, and contours level by level:
 the outline of each region a filled contour colours, and each contour
 line); the reference rules and shaded periods with their names; named
@@ -500,9 +500,11 @@ default of 11 points is ggplot's base size.
 
 **The caption carries the quantity.** The helpers assume that the caption
 names the quantity, its unit and its sign convention, and that each
-reference rule is named on its line, so the axes carry no title that
-repeats them. A title is kept where the ticks alone would mislead, as on a
-scatter whose two axes are different variables.
+reference rule is named on its line, so no axis label or panel title
+repeats them. An axis label is kept where the ticks alone would mislead,
+as on a scatter whose two axes are different variables. A panel title, set
+with `ax.set_title`, names what tells the panels of a figure apart, such
+as a group or a scenario, which the caption names only once.
 
 **Limits left to autoscale.** A helper moves an axis limit only while that
 limit autoscales: `label_lines` ends the panel at the data, and a rule's

@@ -78,7 +78,7 @@ replaces it. `prune` lists what has gone stale: the digests of documents
 and projects that no longer exist, store entries unread for `STALE_DAYS`
 days, and companions whose figure is gone.
 
-What a digest holds, per panel: the axis titles, scales and kinds (number,
+What a digest holds, per panel: its title, the axis labels, scales and kinds (number,
 date, category); each plotted series with its label, colour and values
 (lines and marker series, bars, scatters, bands, intervals, error bars with
 or without their points, and contours level by level: a `region` per layer

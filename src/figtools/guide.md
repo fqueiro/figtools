@@ -64,7 +64,10 @@ Regression coefficients:
   a process with other plotting, use `with ft.style():` instead, which
   undoes the style on leaving. Calling `set_matplotlib_formats` after
   `setup()` drops the digest; call `setup()` again after it.
-- No legends, and no axis title that repeats the caption. `label_lines`
+- No legends, and no axis label or panel title that repeats the caption;
+  an axis label stays where the ticks alone would mislead, as on a
+  scatter of two variables. A panel title (`ax.set_title`) names what
+  tells the panels apart, such as a group or a scenario. `label_lines`
   names each line at its end; call it once per axes, after plotting every
   series, since a second call raises. `label_last` names a series drawn
   without a line, and `key` stacks coloured names in a corner where line

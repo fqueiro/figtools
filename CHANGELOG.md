@@ -19,6 +19,10 @@ the steps to upgrade.
   resolution, and `find_companion` and `render-digest figure` lead from a
   PNG to its companion. A path ending in `.png` is still an error, so
   that it is not read as the name `fig.png.pdf`.
+- The guide and the README say "axis label" for what they called an axis
+  title, and that a panel title set with `ax.set_title`, naming what tells
+  the panels apart, such as a group or a scenario, is within the style;
+  only a label or title that repeats the caption is not.
 - The companion `save` writes gains a line `created: <file>:<line>`, after
   `source:`, giving where the figure was created: the innermost line of
   your code that was running when pyplot created it (`plt.figure`,

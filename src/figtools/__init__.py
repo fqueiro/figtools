@@ -40,9 +40,11 @@ The choices are inspired by Kieran Healy's *Data Visualization*:
     colour again. Since a direct label names its series by colour,
     `label_lines` refuses to name two series drawn alike.
   * The caption names the quantity, its unit and its sign convention, and
-    the reference rule is named on the line, so the axes carry no title
-    that repeats them; a title stays only where the ticks alone would
-    mislead, as on a scatter whose two axes are different variables. Limits
+    the reference rule is named on the line, so no axis label or panel
+    title repeats them; an axis label stays only where the ticks alone
+    would mislead, as on a scatter whose two axes are different variables,
+    and a panel title (`ax.set_title`) names what tells the panels apart,
+    such as a group or a scenario. Limits
     are left to autoscale, which includes the reference rule; a limit set
     by hand states its reason in a comment, and no helper moves it.
   * Two type sizes derived from one base (`setup(base=...)`): titles and
@@ -1895,7 +1897,7 @@ def _text_blocks(artists):
 
 def _drawn_texts(fig):
     """Every piece of text the drawn figure shows, with its panel index (-1
-    for figure-level text): annotations, titles, axis titles, offset texts,
+    for figure-level text): annotations, titles, axis labels, offset texts,
     the texts inside keys and legends, and the tick labels inside the view.
     Ticks outside the view exist as artists but are never drawn, so they
     are skipped."""
@@ -1932,8 +1934,8 @@ def collisions(fig, pad=0.004):
     label, still renders and still raises nothing, so it survives until
     somebody looks at the picture. So does text past the figure's edge: the
     tight bounding box grows for most of it, which quietly breaks the
-    figure's physical size, but never for an axis title's height, so a
-    y-title taller than the panel is simply cut. This measures the drawn
+    figure's physical size, but never for an axis label's height, so a
+    y-axis label taller than the panel is simply cut. This measures the drawn
     figure instead. Call it on any figure, not only ones built with
     `label_lines`.
 
