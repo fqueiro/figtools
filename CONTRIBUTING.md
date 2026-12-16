@@ -96,7 +96,10 @@ the next version in the same pull request as the change.
 1. Set the version: `uv version X.Y.Z`. It updates `pyproject.toml` and
    `uv.lock`, which records the project's version; CI runs with `--locked`
    and fails if the two disagree.
-2. Give the changelog entry its version and date.
+2. Give the changelog entry its version and date, as the heading
+   `## X.Y.Z (YYYY-MM-DD)`. The entry becomes the notes of the GitHub
+   release, and the `publish` workflow stops before uploading anything when
+   the version has no such heading.
 3. Commit, push, and wait for the tests on `main` to pass. Publishing runs
    the tests with the lock file on Linux only, not on the other platforms
    or with the oldest and newest dependencies.
@@ -120,5 +123,8 @@ The `publish` workflow (`.github/workflows/publish.yml`) does the rest. It
 checks that the tag names the version in `pyproject.toml`, runs the tests
 with the lock file on Python 3.14, builds the sdist and the wheel, and
 uploads them to PyPI by trusted publishing, so no token is stored
-anywhere. PyPI never accepts the same version twice, so a release with a
-mistake is fixed by a new version.
+anywhere. Last, it creates the GitHub release, whose notes are the
+version's changelog entry with its lines joined back into paragraphs
+(`.github/release_notes.py`); if that job fails, rerun it alone from the
+run's page on GitHub. PyPI never accepts the same version twice, so a
+release with a mistake is fixed by a new version.
