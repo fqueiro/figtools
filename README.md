@@ -129,7 +129,9 @@ rule at 0 or 1 leaves the reader to work out what it marks, so `refline` and
 A filled area is named inside it: `label_area` writes a name in a band, or
 in a layer of a filled contour map such as a map of occupational choices,
 near the middle of the area where the name has room, clear of the lines and
-the other labels, and on two or three lines where the area is narrow.
+the other labels, and on two or three lines where the area is narrow. An
+area too thin for its name, such as a wedge between two curves, gets it
+just outside, with a hairline leader into the area.
 
 ## Checking figures
 
@@ -142,12 +144,14 @@ and an empty list when the figure is clean. The kinds are
 (text that runs off the figure). It measures every piece of text, a legend
 or a key built from offset boxes counting as one label, against other
 text, plotted lines and contour lines, scatter markers at their drawn size
-and the outlines of filled shapes such as bars, arrows, bands and the
-layers of a filled contour map. Reference rules and shaded periods are
-furniture that any label may cross. A label may sit inside a shape or clear
-of it, but not across its edge unless it is pinned in the shape, as a value
-written at the end of its bar is; an area's name from `label_area` belongs
-inside its area, so it is not let across that edge either. The names
+and the outlines of filled shapes such as bars, arrows and bands.
+Reference rules and shaded periods are furniture that any label may cross,
+and the layers of a filled contour map are a field of colour, as heatmap
+cells are: on a continuous surface their edges run everywhere. A label may
+sit inside a shape or clear of it, but not across its edge unless it is
+pinned in the shape, as a value written at the end of its bar is. An
+area's name from `label_area` belongs inside its area, so it is let across
+neither that area's edge nor, in a contour map, the edge of another layer. The names
 `label_scatter` prints may overlap one another, since they are the
 observations, but any other label over one of them is reported. The
 placement helpers steer clear of everything the check measures; the check
@@ -265,13 +269,14 @@ fingerprint does not move with the line. A figure created before `setup()`
 or other than through pyplot, or one whose place is not known for certain,
 gets no `created:` line.
 
-No document that includes a figure carries anything figtools wrote. A
-PDF's one figtools entry is the fingerprint `save` compares to leave a
-current file alone
+No document that includes a figure carries its data. A saved file's one
+figtools entry is the fingerprint `save` compares to leave a current file
+alone
 ([below](https://github.com/fqueiro/figtools#figures-at-the-size-of-their-destination)),
-and it sits in the PDF's document catalog: pdfLaTeX and LuaLaTeX copy an
-included PDF's document information into the paper, but no LaTeX engine
-copies its catalog. A figure a notebook displays carries nothing either,
+a hash of what drew it. In a PDF it sits in the document catalog: pdfLaTeX
+and LuaLaTeX copy an included PDF's document information into the paper,
+but no LaTeX engine copies its catalog. In a PNG it sits in a text chunk,
+which a page embedding the PNG carries along. A figure a notebook displays carries nothing either,
 its digest going into a store outside the project, so a self-contained
 HTML page, which embeds its images, holds the pixels and nothing more.
 
@@ -289,7 +294,9 @@ labels, scales and kinds; each series with its label, colour and values (lines, 
 bars, scatters, bands, intervals, error bars, and contours level by level:
 the outline of each region a filled contour colours, and each contour
 line); the reference rules and shaded periods with their names; named
-points; and notes. The digest of a
+points; and notes. A series takes its name from its label, from the name
+`label_area` wrote inside it ("named in place"), or from a key entry in
+its colour ("named by the key"). The digest of a
 figure `save` writes goes into its companion. That of a figure a notebook
 kernel (Jupyter, VS Code's interactive window, a Quarto render) displays
 after `setup()` goes into a store outside the project,
@@ -555,7 +562,7 @@ work as they are.
 | `key(ax, entries)` | Coloured names stacked in a free corner, for small multiples or crowded line ends. |
 | `refline(ax, value, label=None, axis='y')` | A grey reference rule, horizontal or (with `axis='x'`) vertical, named on the line. |
 | `shade(ax, x0, x1, label=None)` | A shaded range of x, named at its top. |
-| `label_area(ax, area, text, value=None)` | Names a filled area inside it: a band from `band` or `fill_between`, or with `value` the layer of a filled contour map (`contourf`) that holds it. The digest records the area under the name. |
+| `label_area(ax, area, text, value=None)` | Names a filled area inside it, or just outside with a leader when it is too thin: a band from `band` or `fill_between`, or with `value` the layer of a filled contour map (`contourf`) that holds it. The digest records the area under the name. |
 | `refcurve(ax, x, y)` | A grey background curve (a fit, a 45-degree line, a bound) that labels may cross. |
 | `band(ax, x, lo, hi)` | A confidence band in the colour of the line drawn just before. |
 | `pointrange(ax, x, y, lo, hi)` | Estimates with vertical intervals, for event studies and coefficient profiles. |

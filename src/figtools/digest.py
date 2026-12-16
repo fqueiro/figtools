@@ -88,7 +88,9 @@ in-place labels; points named in data coordinates; notes, which are text
 written in axes coordinates, the lines of text packed in offset boxes and
 the legend entries that name no series, each with its colour; small image
 grids in full and larger ones by shape and range; and what was not
-digested. A key entry names the unlabelled series drawn in its colour: an
+digested. A name `label_area` wrote names its area's series, marked
+"named in place", and is not listed among the points. A key entry names
+the unlabelled series drawn in its colour, marked "named by the key": an
 entry of `key`, a line of a key packed from offset boxes, a legend entry.
 Other notes, such as a panel letter, name no series. In the store, series
 longer than `SERIES_CAP` points are thinned evenly and say so; a companion

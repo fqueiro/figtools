@@ -2241,6 +2241,7 @@ def test_label_area_names_each_layer_of_a_contour_map_inside_it():
     fig, ax, cs = _route_map()
     names = {0: 'search', 1: 'suspend', 2: 'program'}
     texts = {v: ft.label_area(ax, cs, name, value=v)[0] for v, name in names.items()}
+    fig.canvas.draw()   # an annotation moves its text when drawn
     edges = {0: (0, 4), 1: (4, 7), 2: (7, 10)}
     for v, t in texts.items():
         box = ax.transData.inverted().transform(_text_box(t, fig).get_points())
@@ -2253,6 +2254,8 @@ def test_label_area_names_each_layer_of_a_contour_map_inside_it():
     assert 'points' not in p   # the names are not loose labelled points
     text = digest.companion('fig', None, [('fig.pdf', 5.9, 4.4)], digest.describe(fig, cap=None))
     assert 'series 2: suspend (region, levels 0.5 to 1.5, named in place, #cc3311)' in text
+    md = '\n'.join(digest.markdown(digest.describe(fig), 'fig-m'))
+    assert 'suspend (region, levels 0.5 to 1.5, named in place):' in md
     plt.close(fig)
 
 
@@ -2291,17 +2294,35 @@ def test_label_area_wraps_a_name_too_wide_for_its_area():
     plt.close(fig)
 
 
-def test_a_name_too_big_for_its_band_is_reported():
-    """No allowance for crossing its own area's edge, as a value written on
-    a bar has: a name that fits nowhere is left for the check to report."""
+def test_a_band_too_thin_for_its_name_gets_a_callout():
+    """A name that fits nowhere inside goes outside, clear of the band,
+    with a leader to a point inside it."""
     ft.setup()
     fig, ax = plt.subplots()
     x = np.linspace(0, 10, 50)
     ax.plot(x, x, color='#0077bb')
     (shade,) = ft.band(ax, x, x - 0.05, x + 0.05)
-    ft.label_area(ax, shade, 'a name far too long for this thin band')
-    kinds = {kind for _, kind, _ in ft.collisions(fig)}
-    assert 'label/shape' in kinds
+    (name,) = ft.label_area(ax, shade, 'a name too long for this thin band')
+    fig.canvas.draw()
+    assert name.arrow_patch.get_visible()
+    ax_, ay = name.xy
+    assert abs(ay - ax_) < 0.05   # the leader ends inside the band
+    assert ft.collisions(fig) == []
+    assert not shade.get_paths()[0].contains_point(name.xyann)
+    plt.close(fig)
+
+
+def test_a_name_that_fits_nowhere_is_reported():
+    """No allowance for crossing its own area's edge, as a value written on
+    a bar has: a name too long for the whole panel, in one word that cannot
+    be broken, is left for the check."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(3, 2))
+    x = np.linspace(0, 10, 50)
+    (shade,) = ft.band(ax, x, x * 0, x * 0 + 1, color='#0077bb')
+    ax.set_ylim(0, 1)   # the band fills the panel: there is no outside
+    ft.label_area(ax, shade, 'a-name-far-longer-than-the-panel-that-holds-this-band')
+    assert ft.collisions(fig) != []
     plt.close(fig)
 
 
@@ -2365,16 +2386,45 @@ def test_save_writes_a_named_map_at_every_size_and_leaves_it_current(tmp_path):
     plt.close(reopened)
 
 
-def test_collisions_sees_contour_lines_and_the_edges_of_contour_layers():
-    """Up to 0.11 a contour set was invisible to the check: a label across a
-    boundary passed. A text pinned in one layer may cross that layer's edge,
-    as a value on its bar may, but not the next layer's edge or a contour
-    line drawn along it."""
+def test_collisions_sees_contour_lines_and_holds_area_names_to_their_layer():
+    """Up to 0.11 a contour set was invisible to the check, so a label across
+    a drawn boundary passed. Contour lines are now lines to every label;
+    the layers of a filled map are shapes to an area's name alone."""
     ft.setup()
     fig, ax, _ = _route_map()
     ax.text(4.0, 2.5, 'straddles the boundary', ha='center', va='center')
-    kinds = {kind for _, kind, _ in ft.collisions(fig)}
-    assert {'label/line', 'label/shape'} <= kinds
+    assert {kind for _, kind, _ in ft.collisions(fig)} == {'label/line'}
+    plt.close(fig)
+    fig, ax = plt.subplots()   # the same map without its boundary lines
+    x, y = np.linspace(0, 10, 81), np.linspace(0, 5, 41)
+    route = np.where(np.meshgrid(x, y)[0] > 4.0, 1.0, 0.0)
+    cs = ax.contourf(x, y, route, levels=[-0.5, 0.5, 1.5], alpha=0.25)
+    (name,) = ft.label_area(ax, cs, 'search', value=0)
+    fig.canvas.draw()
+    assert ft.collisions(fig) == []
+    # Moved across the layer's edge, with its placement stopped, which
+    # would otherwise move it back on the check's draw.
+    fig._figtools_jobs.clear()
+    name.xyann = name.xy = (4.0, 2.5)
+    assert {kind for _, kind, _ in ft.collisions(fig)} == {'label/shape'}
+    plt.close(fig)
+
+
+def test_a_continuous_contour_surface_is_a_field_to_other_labels():
+    """On a surface of many levels, layer edges run everywhere: a key, a
+    named rule and the numbers on contour lines sit across them, as they
+    sit on heatmap cells, and the figure passes, as it did up to 0.11."""
+    ft.setup()
+    x, y = np.linspace(0, 10, 101), np.linspace(0, 6, 61)
+    gx, gy = np.meshgrid(x, y)
+    z = np.sin(gx / 2) * np.cos(gy / 1.5) + 0.1 * gx
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    ax.contourf(x, y, z, levels=12, cmap='Blues', alpha=0.8)
+    ax.clabel(ax.contour(x, y, z, levels=6, colors='0.35', linewidths=0.6), fontsize=8)
+    ax.plot(x, 3 + 0.2 * np.sin(x), color=ft.PALETTE[1])
+    ft.refline(ax, 5, 'upper bound')
+    ft.key(ax, [('path', ft.PALETTE[1])])
+    assert ft.collisions(fig) == []
     plt.close(fig)
 
 

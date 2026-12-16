@@ -78,10 +78,11 @@ Regression coefficients:
   result of `fill_between`, or a layer of a filled contour map,
   `ft.label_area(ax, cs, 'program', value=2)` with
   `cs = ax.contourf(...)` and `value` inside the layer, as a category's
-  code. It finds the room and wraps a name too wide for its area. Never
-  place an area's name by hand with `ax.text`, and never name it with a
-  key entry in a colour of its own: the digest would give the name to
-  whichever series is drawn in that colour.
+  code. It finds the room, wraps a name too wide for its area, and puts
+  the name of an area too thin for it just outside, with a leader in.
+  Never place an area's name by hand with `ax.text`, and never name it
+  with a key entry in a colour of its own: the digest would give the name
+  to whichever series is drawn in that colour.
 - Series take the seven colours of `ft.PALETTE` in order. `label_lines`
   raises when two lines it names cannot be told apart, so past seven series
   give each line its own colour, dash pattern or marker. `key` entries may
@@ -184,16 +185,16 @@ Regression coefficients:
   from offset boxes or a legend, each counted as one label. It tests text
   against other text, the figure's edge, lines (`plot`, `hlines`,
   `vlines`, `contour`), scatter markers at their drawn size, and the drawn
-  outlines of filled shapes: bars, arrows, rectangles, polygons, bands and
-  the layers of filled contours (`contourf`).
+  outlines of filled shapes: bars, arrows, rectangles, polygons and bands.
 - A label may sit wholly inside a shape or clear of it, never across its
   edge, unless it is pinned in that shape: an annotation anchored, or a
   text positioned, in data coordinates inside the shape or on its edge. So
   a value at its bar's end (`ax.bar_label`) or inside its bar passes, and a
-  label straddling two bars does not. An area's name from `label_area` is
-  not let across its own area's edge. Shaded spans (`shade`, `axvspan`) and
-  reference rules are furniture any label may cross; heatmap cells and
-  images are not measured. The names `label_scatter` prints may overlap one
+  label straddling two bars does not. Shaded spans (`shade`, `axvspan`) and
+  reference rules are furniture any label may cross; heatmap cells, images
+  and the layers of filled contours (`contourf`) are a field of colour, not
+  measured. An area's name from `label_area` is the exception: it is let
+  across neither its own area's edge nor another layer's. The names `label_scatter` prints may overlap one
   another, but any other label over one is reported. The placement helpers
   steer clear of what the check measures.
 - With `post-render: python -m figtools.digest post-render` in the

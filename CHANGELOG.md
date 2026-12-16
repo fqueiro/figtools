@@ -8,14 +8,18 @@ the steps to upgrade.
 
 ### Changes that alter figures
 
-- `collisions`, and so `save`, measures contour plots. Contour lines
-  (`contour`) count as plotted lines, and each layer of a filled contour
-  map (`contourf`) as a filled shape, so a label across a contour line or
-  across the edge between two layers is reported, and `save` refuses to
-  write the figure. Up to 0.11 the check did not see contour plots at all,
-  so a hand-placed name across a region's boundary passed. The placement
-  helpers (`label_lines`, `label_points`, `key`, `label_last`) now keep
-  clear of contour lines and layer edges too.
+- `collisions`, and so `save`, sees contour lines (`contour`), which count
+  as plotted lines: a label across one is reported, and `save` refuses to
+  write the figure. Up to 0.11 the check did not see contour plots at
+  all, so a hand-placed name across a drawn region boundary passed. The
+  placement helpers (`label_lines`, `label_points`, `key`, `label_last`)
+  keep clear of contour lines too. The layers of a filled contour map
+  (`contourf`) stay a field of colour to these labels, as heatmap cells
+  are, so a key, a rule's label or the numbers on contour lines may sit
+  across them; they are shapes only to an area's name.
+- The first run after upgrading writes every PDF once more, as after any
+  upgrade, since the fingerprint `save` compares includes figtools'
+  version.
 
 ### Other changes
 
@@ -26,12 +30,16 @@ the steps to upgrade.
   and again at each size `save` writes, near the middle of the area where
   it has room, clear of the area's edge, the other labels, the lines, the
   markers and the edges of other shapes, in the grey `shade` names a range
-  in. A name too wide for its area is broken into two or three lines; one
-  that fits nowhere is left where it comes closest, for `collisions` to
-  report and `save` to refuse, since the check does not let an area's name
-  across its own area's edge. The digest records the area's series under
-  the name, marked "named in place", instead of listing the name as a
-  labelled point. The gallery gains a region map drawn this way.
+  in. A name too wide for its area is broken into two or three lines. One
+  that still fits nowhere inside, as in a thin wedge between two curves,
+  goes outside the area, as near as it has room, with a hairline leader to
+  a point inside. One that fits nowhere at all is left where it comes
+  closest, for `collisions` to report and `save` to refuse: the check does
+  not let an area's name across the edge of its own area, nor across the
+  edges of the other layers of its contour map. The digest records the
+  area's series under the name, marked "named in place", instead of
+  listing the name as a labelled point. The gallery gains a region map
+  drawn this way.
 - A figure's fingerprint no longer moves when the figure is pickled
   again. matplotlib's callback registries take a new callback id each time
   they are pickled, so up to 0.11 every call gave the same figure a new
@@ -41,6 +49,9 @@ the steps to upgrade.
 - The label placement resamples lines and outlines for all segments at
   once, to the same points as before, which makes placing labels among
   many-sided shapes, such as contour regions, several times faster.
+- The README and `save`'s docstring say that a saved PNG carries one
+  figtools entry, its fingerprint, as a saved PDF does; they said no
+  figure file carried anything figtools wrote.
 
 ## 0.11.0 (2026-12-16)
 
