@@ -2312,6 +2312,46 @@ def test_a_band_too_thin_for_its_name_gets_a_callout():
     plt.close(fig)
 
 
+def test_thin_areas_a_coarse_grid_misses_still_get_their_callout():
+    """A thin ring and a thin curved band slip between the coarse candidate
+    centres; their names are still placed, with the leader ending inside,
+    and the ring's hole counts as outside it."""
+    ft.setup()
+    gx, gy = np.meshgrid(np.linspace(-1, 1, 201), np.linspace(-1, 1, 201))
+    ring = np.where(np.abs(np.hypot(gx, gy) - 0.6) < 0.015, 1.0, 0.0)
+    fig, ax = plt.subplots()
+    cs = ax.contourf(gx, gy, ring, levels=[-0.5, 0.5, 1.5], colors=['white', '#0077bb'])
+    (name,) = ft.label_area(ax, cs, 'thin ring', value=1)
+    fig.canvas.draw()
+    assert name.arrow_patch.get_visible()
+    assert abs(float(np.hypot(*name.xy)) - 0.6) < 0.03   # the leader ends in the ring
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    x = np.linspace(0, 10, 200)
+    fig, ax = plt.subplots()
+    (band,) = ft.band(ax, x, x ** 2 / 10 - 0.03, x ** 2 / 10 + 0.03, color='#cc3311')
+    (name,) = ft.label_area(ax, band, 'thin curved band')
+    fig.canvas.draw()
+    assert name.arrow_patch.get_visible()
+    assert abs(name.xy[1] - name.xy[0] ** 2 / 10) < 0.1
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+def test_a_name_whose_area_is_out_of_view_is_reported():
+    """With no pixel of its area in the panel, a name cannot be placed, and
+    must not pass for one that was."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    x = np.linspace(0, 10, 50)
+    ax.plot(x, x)
+    (band,) = ft.band(ax, x, x - 1, x + 1)
+    ax.set_xlim(20, 30)   # the band lies off to the left
+    ft.label_area(ax, band, 'out of view')
+    assert {kind for _, kind, _ in ft.collisions(fig)} >= {'label/area'}
+    plt.close(fig)
+
+
 def test_a_name_that_fits_nowhere_is_reported():
     """No allowance for crossing its own area's edge, as a value written on
     a bar has: a name too long for the whole panel, in one word that cannot
@@ -2384,6 +2424,36 @@ def test_save_writes_a_named_map_at_every_size_and_leaves_it_current(tmp_path):
     ft.save(reopened, tmp_path / 'reopened', targets=('slides',))
     assert (tmp_path / 'reopened_slides.pdf').exists()
     plt.close(reopened)
+
+
+def test_the_files_save_writes_show_the_names_where_the_check_put_them(tmp_path, monkeypatch):
+    """Each renderer lays a figure out by its own measure of the text, so a
+    name re-solved for the PDF or the PNG could land elsewhere than in the
+    figure the check passed; while `save` writes, the names hold still."""
+    ft.setup()
+    fig, ax, cs = _route_map(boundary=(4.0, 6.0))
+    for value, name in ((0, 'search'), (1, 'suspends the benefit'), (2, 'program')):
+        ft.label_area(ax, cs, name, value=value)
+    def state(f):
+        return [(t.get_text(), tuple(np.round(t.xyann, 9)), t.arrow_patch.get_visible())
+                for t in f.axes[0].texts]
+
+    seen = []   # (drawn for a file, the names before, the names after)
+    draw = matplotlib.figure.Figure.draw
+
+    def spy(self, renderer):
+        before = state(self)
+        drawn = draw(self, renderer)
+        seen.append((self in ft._writing, before, state(self)))
+        return drawn
+
+    monkeypatch.setattr(matplotlib.figure.Figure, 'draw', spy)
+    ft.save(fig, tmp_path / 'map', targets=('paper',), widths={'paper': 6.4}, png=150)
+    files = [(before, after) for writing, before, after in seen if writing]
+    assert len(files) >= 2   # the PNG's draws and the PDF's
+    checked = files[0][0]    # as the check's draw left them
+    assert all(before == after == checked for before, after in files)
+    plt.close(fig)
 
 
 def test_collisions_sees_contour_lines_and_holds_area_names_to_their_layer():

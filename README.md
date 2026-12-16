@@ -140,8 +140,9 @@ still renders and raises nothing. `collisions(fig)` draws the figure and
 measures it. It returns one `(panel, kind, description)` tuple per problem,
 and an empty list when the figure is clean. The kinds are
 `'label/label'`, `'label/line'`, `'label/marker'`, `'label/shape'`,
-`'label/outside'` (a rule's label outside its panel) and `'text/edge'`
-(text that runs off the figure). It measures every piece of text, a legend
+`'label/outside'` (a rule's label outside its panel), `'label/area'` (an
+area's name that found no spot, its area showing nowhere in the panel) and
+`'text/edge'` (text that runs off the figure). It measures every piece of text, a legend
 or a key built from offset boxes counting as one label, against other
 text, plotted lines and contour lines, scatter markers at their drawn size
 and the outlines of filled shapes such as bars, arrows and bands.

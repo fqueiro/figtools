@@ -1936,20 +1936,23 @@ def _contour_layer(cs, value):
                      f'run from {levels[0]:g} to {levels[-1]:g}')
 
 
-def _area_obstacles(ax, renderer, label, reach):
-    """What an area's name must keep clear of, drawn into a grid of display
-    pixels covering the panel and `reach` pixels around it: every plotted
-    line, stroke and shape edge, its own area's included, and the boxes of
-    the other labels, keys and markers.
+def _area_obstacles(ax, renderer, label, reach, scale):
+    """What an area's name must keep clear of, drawn into a grid of points
+    covering the panel and `reach` points around it: every plotted line,
+    stroke and shape edge, its own area's included, and the boxes of the
+    other labels, keys and markers. `scale` takes display pixels to points.
 
-    Returned as a summed-area table, with the pixel its first cell stands
+    Returned as a summed-area table, with the point its first cell stands
     for, so that `_clear` counts the obstacles in any window in four
-    lookups, however many points the edges hold.
+    lookups, however many points the edges hold. Drawn in points rather
+    than pixels, the grid is the same for every render of a figure at one
+    size, the check's on screen and the PDF's and PNG's at their own
+    resolutions, so all of them place a name alike.
     """
     panel = ax.get_window_extent(renderer)
-    x0, y0 = int(np.floor(panel.x0)) - reach, int(np.floor(panel.y0)) - reach
-    cols = int(np.ceil(panel.x1)) + reach - x0 + 1
-    rows = int(np.ceil(panel.y1)) + reach - y0 + 1
+    x0, y0 = int(np.floor(panel.x0 * scale)) - reach, int(np.floor(panel.y0 * scale)) - reach
+    cols = int(np.ceil(panel.x1 * scale)) + reach - x0 + 1
+    rows = int(np.ceil(panel.y1 * scale)) + reach - y0 + 1
     grid = np.zeros((rows, cols), bool)
     curves = [_curve(ax, ln) for ln in _data_lines(ax)] + _collection_curves(ax)
     for _, _, outline in _shapes(ax) + _contour_layers(ax):
@@ -1957,7 +1960,7 @@ def _area_obstacles(ax, renderer, label, reach):
     for c in curves:
         if not len(c):
             continue
-        p = np.round(ax.transAxes.transform(c)).astype(int) - (x0, y0)
+        p = np.round(ax.transAxes.transform(c) * scale).astype(int) - (x0, y0)
         p = p[(p[:, 0] >= 0) & (p[:, 0] < cols) & (p[:, 1] >= 0) & (p[:, 1] < rows)]
         grid[p[:, 1], p[:, 0]] = True
     pixels = mpl.transforms.IdentityTransform()
@@ -1966,7 +1969,7 @@ def _area_obstacles(ax, renderer, label, reach):
     boxes += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]).extents
               for _, parts in _text_blocks(ax.get_children())]
     boxes += [b.transformed(ax.transAxes).extents for b in _marker_boxes(ax)]
-    for bx0, by0, bx1, by1 in boxes:
+    for bx0, by0, bx1, by1 in np.array(boxes, float).reshape(-1, 4) * scale:
         a, b = max(int(np.floor(bx0)) - x0, 0), min(int(np.ceil(bx1)) - x0, cols - 1)
         c, d = max(int(np.floor(by0)) - y0, 0), min(int(np.ceil(by1)) - y0, rows - 1)
         if a <= b and c <= d:
@@ -1977,7 +1980,7 @@ def _area_obstacles(ax, renderer, label, reach):
 
 
 def _clear(field, cx, cy, hw, hh):
-    """Whether each window centred at (cx, cy), hw and hh pixels to either
+    """Whether each window centred at (cx, cy), hw and hh points to either
     side, holds no obstacle of `field` (see `_area_obstacles`)."""
     table, x0, y0 = field
     rows, cols = table.shape[0] - 1, table.shape[1] - 1
@@ -1989,10 +1992,22 @@ def _clear(field, cx, cy, hw, hh):
     return count == 0
 
 
+def _inside(rings, xy):
+    """Whether each point of `xy` lies inside the area whose outline is
+    `rings`, its separate closed rings, by the even-odd rule: inside an odd
+    number of them. A hole is a ring inside the outer one, so a point in it
+    is outside the area, which `Path.contains_points` on the whole outline
+    of a contour layer does not give."""
+    count = np.zeros(len(xy), int)
+    for ring in rings:
+        count += ring.contains_points(xy)
+    return count % 2 == 1
+
+
 def _room(cx, cy, w, h, outlines, field, panel, cap):
-    """For each candidate centre (cx, cy), in pixels, the margin by which a
+    """For each candidate centre (cx, cy), in points, the margin by which a
     w x h box there clears every obstacle of `field` and the panel's edges,
-    in whole pixels up to `cap`, the most any caller asks for; minus
+    in whole points up to `cap`, the most any caller asks for; minus
     infinity where the centre lies outside the area."""
     edges = np.minimum.reduce([cx - w / 2 - panel.x0, panel.x1 - cx - w / 2,
                                cy - h / 2 - panel.y0, panel.y1 - cy - h / 2])
@@ -2007,25 +2022,25 @@ def _room(cx, cy, w, h, outlines, field, panel, cap):
         ok = _clear(field, cx, cy, np.maximum(w / 2 + m, 0), np.maximum(h / 2 + m, 0))
         a, b = np.where(ok, m, a), np.where(ok, b, m)
     room = np.minimum(a.astype(float), edges)
-    xy = np.column_stack([cx, cy])
-    inside = np.zeros(len(xy), bool)
-    for o in outlines:
-        inside |= o.contains_points(xy)
-    return np.where(inside, room, -np.inf)
+    return np.where(_inside(outlines, np.column_stack([cx, cy])), room, -np.inf)
 
 
 def _roomiest(w, h, outlines, field, panel):
-    """(room, x, y): the centre, in pixels, for a w x h box inside the area,
+    """(room, x, y): the centre, in points, for a w x h box inside the area,
     by the room `_room` measures; None when no centre tried lies inside.
 
-    Room beyond the box's own height counts as no better: a name with that
-    much space around it reads as sitting in its area, and more would only
-    pull it towards wherever the area bulges. Among the centres with the
-    most room so counted, within a pixel, the one nearest their middle is
-    taken, so a name sits midway along a strip and near the middle of a
-    broad area. A coarse grid over the area's visible extent sets that
-    middle, as an even sample of the area; finer grids, around the coarse
-    centre nearest it and around the two roomiest, settle the spot.
+    Each centre scores its room, less a point for every 20 points it lies
+    from the middle of the area's visible part. Room is counted up to the
+    box's own height, and no more: a name with that much space around it
+    reads as sitting in its area, and more would only pull it towards
+    wherever the area bulges, so among roomy centres the one nearest the
+    middle wins, midway along a strip and in the middle of a broad area,
+    while a cramped middle loses to a roomy spot further out. The score
+    moves smoothly with the geometry, so a layout a point larger or smaller
+    (each renderer lays a figure out by its own measure of the text) moves
+    the name a little, never across the area. A coarse grid over the
+    visible extent samples the area and finds the best few centres, and a
+    finer grid around each settles the spot.
     """
     ext = Bbox.union([o.get_extents() for o in outlines])
     ext = Bbox.intersection(ext, panel)
@@ -2037,19 +2052,36 @@ def _roomiest(w, h, outlines, field, panel):
     cx, cy = gx.ravel(), gy.ravel()
     room = _room(cx, cy, w, h, outlines, field, panel, h)
     if not np.isfinite(room).any():
-        return None
-    top = np.flatnonzero(room >= room.max() - 1.0)
-    mx, my = cx[top].mean(), cy[top].mean()
-    middle = top[int(np.argmin(np.hypot(cx[top] - mx, cy[top] - my)))]
+        # A thin area, such as a ring or a narrow band, can slip between the
+        # coarse centres: look at every point of its extent instead, and keep
+        # an even sample of those inside it.
+        gx, gy = np.meshgrid(np.arange(ext.x0 + 0.5, ext.x1, 1.0),
+                             np.arange(ext.y0 + 0.5, ext.y1, 1.0))
+        cx, cy = gx.ravel(), gy.ravel()
+        inside = _inside(outlines, np.column_stack([cx, cy]))
+        cx, cy = cx[inside], cy[inside]
+        if not len(cx):
+            return None
+        keep = np.unique(np.linspace(0, len(cx) - 1, min(len(cx), 2000)).astype(int))
+        cx, cy = cx[keep], cy[keep]
+        sx = sy = 1.0
+        room = _room(cx, cy, w, h, outlines, field, panel, h)
+    inside = np.isfinite(room)
+    mx, my = cx[inside].mean(), cy[inside].mean()
+
+    def score(x, y, r):
+        return r - np.hypot(x - mx, y - my) / 20
+
     fine = np.linspace(-1, 1, 9)
     tries = [(cx, cy, room)]
-    for i in dict.fromkeys([middle, *np.argsort(-room, kind='stable')[:2]]):
+    for i in np.argsort(-score(cx, cy, room), kind='stable')[:3]:
+        if not np.isfinite(room[i]):
+            continue
         fx, fy = np.meshgrid(cx[i] + sx * fine, cy[i] + sy * fine)
         fx, fy = fx.ravel(), fy.ravel()
         tries.append((fx, fy, _room(fx, fy, w, h, outlines, field, panel, h)))
     x, y, room = (np.concatenate(v) for v in zip(*tries))
-    top = np.flatnonzero(room >= room.max() - 1.0)
-    j = top[int(np.argmin(np.hypot(x[top] - mx, y[top] - my)))]
+    j = int(np.argmax(score(x, y, room)))
     return float(room[j]), float(x[j]), float(y[j])
 
 
@@ -2070,7 +2102,7 @@ def _wordings(renderer, label, words):
 
 
 def _callout(w, h, anchor, outlines, field, panel, clear):
-    """(room, x, y): the centre, in pixels, for a w x h name outside its
+    """(room, x, y): the centre, in points, for a w x h name outside its
     area, as near the point `anchor` inside it as the name has `clear`
     room, by `_room`; where no centre has that room, the roomiest; None when
     no centre tried lies in the panel outside the area.
@@ -2084,9 +2116,7 @@ def _callout(w, h, anchor, outlines, field, panel, clear):
 
     def rate(cx, cy):
         room = _room(cx, cy, w, h, [edge], field, panel, clear)
-        xy = np.column_stack([cx, cy])
-        for o in outlines:
-            room[o.contains_points(xy)] = -np.inf
+        room[_inside(outlines, np.column_stack([cx, cy]))] = -np.inf
         gap = np.hypot(np.maximum(np.abs(cx - anchor[0]) - w / 2, 0),
                        np.maximum(np.abs(cy - anchor[1]) - h / 2, 0))
         return room, gap
@@ -2110,26 +2140,43 @@ def _callout(w, h, anchor, outlines, field, panel, clear):
     return float(room[j]), float(x[j]), float(y[j])
 
 
+# Figures `save` is writing: while it draws a file, an area's name stays where
+# the check before it placed the name, so the PDF and the PNG show the
+# placement that passed, however each renderer lays the figure out. Kept
+# beside the figures, off them, so the fingerprint never sees it.
+_writing = weakref.WeakSet()
+
+
 def _place_in_area(renderer, ax, label, area, layer, words):
     """Put an area's name near the middle of the area where it has room,
     broken into two or three lines when it fits nowhere whole, or outside
     the area with a leader when it fits nowhere inside; return whether it
     moved, was rewrapped or gained or lost its leader."""
+    if ax.figure in _writing:
+        return False
     before = (ax.transData.transform(label.xyann), ax.transData.transform(label.xy),
               label.get_text(), label.arrow_patch.get_visible())
+    # Everything below is in points, not in the render's pixels, so the
+    # check's render and the files' renders all find the same spot.
+    scale = 1 / renderer.points_to_pixels(1.0)
     tr = area.get_transform()
     paths = area.get_paths() if layer is None else [area.get_paths()[layer]]
-    outlines = [tr.transform_path(p) for p in paths if len(p.vertices)]
-    panel = ax.get_window_extent(renderer)
-    clear = 3 * ax.figure.dpi / 72   # the room a name wants: 3 points
+    # The outline as its separate rings, for the even-odd test (`_inside`).
+    outlines = [mpl.path.Path(ring * scale) for p in paths if len(p.vertices)
+                for ring in tr.transform_path(p).to_polygons()]
+    panel = Bbox(ax.get_window_extent(renderer).get_points() * scale)
+    clear = 3.0   # the room a name wants, in points
     # The least room that passes the check, whose padding is 0.004 of the
     # panel, with a little over for the resampled edges.
     least = 0.006 * max(panel.width, panel.height)
-    wordings = _wordings(renderer, label, words)
+    # Text measures a little differently in each renderer; whole points
+    # keep that from moving the name.
+    wordings = [(text, float(np.ceil(w * scale)), float(np.ceil(h * scale)))
+                for text, w, h in _wordings(renderer, label, words)]
     # The grid reaches as far past the panel as any window tried can.
     reach = int(np.ceil(max(w for _, w, _ in wordings) + max(h for _, _, h in wordings)
                         + 4 * clear)) + 2
-    field = _area_obstacles(ax, renderer, label, reach)
+    field = _area_obstacles(ax, renderer, label, reach, scale)
     best = None   # ((room, x, y), text, anchor or None)
     for text, w, h in wordings:
         found = _roomiest(w, h, outlines, field, panel)
@@ -2149,18 +2196,23 @@ def _place_in_area(renderer, ax, label, area, layer, words):
                     best = (found, text, anchor)
                 if best is not None and best[2] is not None and best[0][0] >= clear:
                     break
+    # No spot at all, inside or beside: nothing of the area shows in the
+    # panel. The name waits in the panel's middle, where it cannot drag the
+    # layout after it, marked for `collisions` to report, since a name
+    # never placed must not pass for one that was.
+    label._figtools_unplaced = best is None
     if best is None:
-        label.set_text(words)
-        return before[2] != words
+        best = ((-np.inf, (panel.x0 + panel.x1) / 2, (panel.y0 + panel.y1) / 2), words, None)
     (_, px, py), text, anchor = best
+    px, py = px / scale, py / scale   # back to the render's pixels
+    tip = (px, py) if anchor is None else (anchor[0] / scale, anchor[1] / scale)
     label.set_text(text)
     to_data = ax.transData.inverted().transform
     label.xyann = tuple(to_data((px, py)))
-    label.xy = tuple(to_data(anchor if anchor is not None else (px, py)))
+    label.xy = tuple(to_data(tip))
     label.arrow_patch.set_visible(anchor is not None)
     # Moved means moved on screen, by more than half a pixel, so that
     # rounding alone never sets off another draw.
-    tip = anchor if anchor is not None else (px, py)
     return (text != before[2] or (anchor is not None) != before[3]
             or float(np.hypot(px - before[0][0], py - before[0][1])) > 0.5
             or float(np.hypot(tip[0] - before[1][0], tip[1] - before[1][1])) > 0.5)
@@ -2353,7 +2405,8 @@ def collisions(fig, pad=0.004):
 
     Returns a list of (panel, kind, description) tuples, empty when clean.
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
-    'label/outside' or 'text/edge'.
+    'label/outside', 'label/area' (an area's name that found no spot, its
+    area showing nowhere in the panel) or 'text/edge'.
     """
     fig.canvas.draw()
     r = _renderer(fig)
@@ -2417,6 +2470,9 @@ def collisions(fig, pad=0.004):
             if getattr(t, '_figtools_inside', False) and (
                     b.x0 < -0.005 or b.y0 < -0.005 or b.x1 > 1.005 or b.y1 > 1.005):
                 found.append((n, 'label/outside', f'{name!r} sits outside its panel'))
+            if getattr(t, '_figtools_unplaced', False):
+                found.append((n, 'label/area', f'{name!r} found no spot in or beside '
+                              f'its area, nothing of which shows in the panel'))
 
         curves = [(ln.get_label() if not ln.get_label().startswith('_')
                    else 'unlabelled', _curve(ax, ln))
@@ -3403,12 +3459,18 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
             # bbox_inches=None would not do: savefig reads None as the
             # rcParam. A file already current is left as it is; the PNG,
             # which carries its fingerprint as it is written, goes first.
-            with mpl.rc_context({'savefig.bbox': 'standard'}), _digest._keep_layout(fig):
-                if not image_current:
-                    fig.savefig(image, dpi=png, metadata=(
-                        {_FINGERPRINT_KEY: image_key} if image_key else None))
-                if not pdf_current:
-                    fig.savefig(out)
+            # Areas' names are held where the check above placed them (see
+            # `_writing`), so the files show what passed.
+            _writing.add(fig)
+            try:
+                with mpl.rc_context({'savefig.bbox': 'standard'}), _digest._keep_layout(fig):
+                    if not image_current:
+                        fig.savefig(image, dpi=png, metadata=(
+                            {_FINGERPRINT_KEY: image_key} if image_key else None))
+                    if not pdf_current:
+                        fig.savefig(out)
+            finally:
+                _writing.discard(fig)
             if key and not pdf_current:
                 _mark_current(out, key)
             written += outs
