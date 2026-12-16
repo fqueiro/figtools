@@ -79,7 +79,9 @@ days, and companions whose figure is gone.
 What a digest holds, per panel: the axis titles, scales and kinds (number,
 date, category); each plotted series with its label, colour and values
 (lines and marker series, bars, scatters, bands, intervals, error bars with
-or without their points); reference rules and shaded spans with their
+or without their points, and contours level by level: a `region` per layer
+a filled contour colours, the rings of its outline, and a `contour` per
+contour line, its pieces); reference rules and shaded spans with their
 in-place labels; points named in data coordinates; notes, which are text
 written in axes coordinates, the lines of text packed in offset boxes and
 the legend entries that name no series, each with its colour; small image
@@ -113,11 +115,13 @@ import time
 import warnings
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from itertools import pairwise
 from pathlib import Path
 from urllib.parse import unquote, unquote_to_bytes, urlsplit
 
 import matplotlib as mpl
 import matplotlib.category
+import matplotlib.contour
 import matplotlib.dates as mdates
 import matplotlib.offsetbox
 import numpy as np
@@ -294,6 +298,67 @@ def _cap(s, cap):
     s['thinned'] = f'{n} points, {len(keep)} kept evenly'
 
 
+def _contour_series(cs, X, Y, cap, missing):
+    """A contour set as series, one per level that draws anything.
+
+    Filled contours (`contourf`) give a `region` per layer, between two
+    levels, listing the rings of its outline, holes included; contour lines
+    (`contour`) give a `contour` per level, listing its pieces. Rings and
+    pieces follow one another with a missing value between them, as a broken
+    line's do. A layer open at one end (`extend=`) has None for that level.
+    """
+    levels = [_num(float(v)) for v in cs.levels]
+    if cs.filled:
+        spans = list(pairwise(([None] if cs.extend in ('min', 'both') else []) + levels
+                              + ([None] if cs.extend in ('max', 'both') else [])))
+        colors = np.atleast_2d(np.asarray(cs.get_facecolors()))
+    else:
+        spans = levels
+        colors = np.atleast_2d(np.asarray(cs.get_edgecolors()))
+    paths = cs.get_paths()
+    if len(paths) != len(spans):
+        missing.append(f'{type(cs).__name__} with {len(paths)} paths for '
+                       f'{len(spans)} levels not digested; see the image')
+        return []
+    out = []
+    for i, (path, span) in enumerate(zip(paths, spans, strict=True)):
+        xs, ys = [], []
+        for ring in path.to_polygons(closed_only=cs.filled):
+            ring = np.asarray(ring, float)
+            ring = ring[np.isfinite(ring).all(axis=1)]
+            if not len(ring):
+                continue
+            if xs:
+                xs.append(None)
+                ys.append(None)
+            xs += [X(v) for v in ring[:, 0]]
+            ys += [Y(v) for v in ring[:, 1]]
+        if not xs:
+            continue
+        s = {'kind': 'region' if cs.filled else 'contour', 'label': _label(cs),
+             'color': _color(colors[min(i, len(colors) - 1)]) if colors.size else None}
+        if cs.filled:
+            s['levels'] = list(span)
+        else:
+            s['level'] = span
+        s['x'], s['y'] = xs, ys
+        _cap(s, cap)
+        out.append(s)
+    return out
+
+
+def _levels_text(s):
+    """The level of a contour, or the levels a region lies between."""
+    if s['kind'] == 'contour':
+        return f'level {_plain(s["level"])}'
+    lo, hi = s['levels']
+    if lo is None:
+        return f'below {_plain(hi)}'
+    if hi is None:
+        return f'above {_plain(lo)}'
+    return f'levels {_plain(lo)} to {_plain(hi)}'
+
+
 def _panel(ax, cap=SERIES_CAP):
     """One axes as a dict: its axes, series, rules, shades, points and notes."""
     xk, xmap = _axis_kind(ax.xaxis)
@@ -445,6 +510,8 @@ def _panel(ax, cap=SERIES_CAP):
                 s['segments'] = other
             _cap(s, cap)
             series.append(s)
+        elif isinstance(coll, mpl.contour.ContourSet):
+            series += _contour_series(coll, X, Y, cap, missing)
         elif isinstance(coll, mpl.collections.PolyCollection):
             for path in coll.get_paths():
                 v = np.asarray(path.vertices, float)
@@ -937,13 +1004,16 @@ _LINE_COLUMNS = (('x', 'x'), ('y', 'y'), ('lo', 'lo'), ('hi', 'hi'),
 _COLUMNS = {'line': _LINE_COLUMNS, 'points': _LINE_COLUMNS, 'errorbar': _LINE_COLUMNS,
             'band': (('x', 'x'), ('lo', 'lo'), ('hi', 'hi')),
             'bars': (('category', 'category'), ('value', 'value'), ('base', 'base')),
-            'intervals': (('at', 'at'), ('lo', 'from'), ('hi', 'to'))}
+            'intervals': (('at', 'at'), ('lo', 'from'), ('hi', 'to')),
+            'contour': (('x', 'x'), ('y', 'y')), 'region': (('x', 'x'), ('y', 'y'))}
 
 
 def _series_text(s, j, series):
     bits = [s['kind']]
     if s.get('orientation'):
         bits.append(s['orientation'])
+    if s['kind'] in ('contour', 'region'):
+        bits.append(_levels_text(s))
     if s.get('role') == 'guide':
         bits.append('reference curve')
     if s.get('named_by') == 'key':
@@ -1240,11 +1310,15 @@ def _panel_md(p, k):
         elif kind == 'intervals':
             header = ['x0', 'y0', 'x1', 'y1']
             cols = [list(c) for c in zip(*s['segments'])]
+        elif kind in ('contour', 'region'):
+            header, cols = [xname, yname], [s['x'], s['y']]
         else:
             continue
         desc = f'{name} ({kind}'
         if kind in ('bars', 'intervals'):
             desc += f', {s["orientation"]}'
+        if kind in ('contour', 'region'):
+            desc += f', {_levels_text(s)}'
         if s.get('role') == 'guide':
             desc += ', reference curve'
         if s.get('named_by') == 'key':
@@ -1334,6 +1408,9 @@ def csv_rows(d):
                               s['lo'][i], s['hi'][i], '') for i in range(len(s['at']))]
                 for x0, y0, x1, y1 in s.get('segments', []):
                     rows.append((k + 1, name, 'segment', x0, y0, x1, y1, ''))
+            elif kind in ('contour', 'region'):
+                rows += [(k + 1, name, f'{kind} {_levels_text(s)}', x, y, None, None, '')
+                         for x, y in zip(s['x'], s['y'], strict=True)]
         for r in p.get('rules', []):
             rows.append((k + 1, r.get('label') or '', f'rule {r["axis"]}',
                          r['value'] if r['axis'] == 'x' else None,

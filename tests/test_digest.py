@@ -138,6 +138,62 @@ def test_band_takes_the_name_of_its_line_and_errorbars_keep_their_bounds():
     assert not any(s['kind'] == 'points' for s in p['series'])   # the errorbar's marker line only once
 
 
+def test_contour_regions_and_boundaries_are_read_level_by_level():
+    # A region map: two routes on a grid, split where x passes 2, the
+    # boundary drawn as a contour line, one region named by the key.
+    x, y = np.linspace(0, 4, 9), np.linspace(0, 2, 5)
+    route = np.where(np.meshgrid(x, y)[0] > 2, 1.0, 0.0)
+    fig, ax = plt.subplots()
+    ax.contourf(x, y, route, levels=[-0.5, 0.5, 1.5], colors=['#0077bb', '#cc3311'], alpha=0.25)
+    ax.contour(x, y, route, levels=[0.5], colors='0.35')
+    ft.key(ax, [('suspends', '#cc3311')])
+    p = panel(fig)
+    assert 'incomplete' not in p
+    regions = [s for s in p['series'] if s['kind'] == 'region']
+    assert [r['levels'] for r in regions] == [[-0.5, 0.5], [0.5, 1.5]]
+    assert [r['color'] for r in regions] == ['#0077bb', '#cc3311']
+    assert regions[0]['label'] is None
+    assert regions[1]['label'] == 'suspends' and regions[1]['named_by'] == 'key'
+    # The grid steps from 0 at x = 2 to 1 at x = 2.5, so the boundary at
+    # level 0.5 runs halfway, at 2.25, across the whole height.
+    assert min(regions[0]['x']) == 0 and max(regions[0]['x']) == 2.25
+    (line,) = [s for s in p['series'] if s['kind'] == 'contour']
+    assert line['level'] == 0.5 and line['color'] == '#595959'
+    assert set(line['x']) == {2.25} and (min(line['y']), max(line['y'])) == (0, 2)
+
+    d = digest.describe(fig, cap=None)
+    text = digest.companion('fig', None, [('fig.pdf', 5.9, 4.0)], d)
+    assert 'series 2: suspends (region, levels 0.5 to 1.5, named by the key, #cc3311)' in text
+    assert 'series 3: unlabelled contour 2 (contour, level 0.5, #595959)' in text
+    assert '2.25\t2' in text and 'not digested' not in text
+    md = '\n'.join(digest.markdown(d, 'fig-z'))
+    assert 'suspends (region, levels 0.5 to 1.5, named by the key):' in md
+    kinds = {row[2] for row in digest.csv_rows(d)[1:]}
+    assert kinds == {'region levels -0.5 to 0.5', 'region levels 0.5 to 1.5', 'contour level 0.5'}
+
+
+def test_contour_rings_holes_and_open_layers_are_kept():
+    # An island of the second route inside the first: the first region's
+    # outline has a hole, the second has two rings, and the boundary two
+    # pieces; each break is a missing value. `extend='max'` leaves the top
+    # layer open, above the last level.
+    x, y = np.linspace(0, 4, 9), np.linspace(0, 2, 5)
+    route = np.where(np.meshgrid(x, y)[0] > 3, 2.0, 0.0)
+    route[2, 2] = 1.0
+    fig, ax = plt.subplots()
+    ax.contourf(x, y, route, levels=[-0.5, 0.5], extend='max')
+    ax.contour(x, y, route, levels=[0.5])
+    p = panel(fig)
+    regions = [s for s in p['series'] if s['kind'] == 'region']
+    assert [r['levels'] for r in regions] == [[-0.5, 0.5], [0.5, None]]
+    assert [r['x'].count(None) for r in regions] == [1, 1]
+    assert all(len(r['x']) == len(r['y']) for r in regions)
+    (line,) = [s for s in p['series'] if s['kind'] == 'contour']
+    assert line['x'].count(None) == 1
+    text = digest.companion('fig', None, [('fig.pdf', 5.9, 4.0)], digest.describe(fig, cap=None))
+    assert '(region, above 0.5, ' in text and 'NA\tNA' in text
+
+
 def test_errorbars_without_their_points_are_read_from_the_bars():
     """`fmt='none'` draws the bars and no data line, and `bar` draws its
     error bars that way: each bar's position and range are what is left."""

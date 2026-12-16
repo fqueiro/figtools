@@ -264,8 +264,10 @@ saying the digest is off.
 A figure is a picture of data that a program cannot read back. figtools
 reads each figure into a *digest*: for each panel, the axis titles, scales
 and kinds; each series with its label, colour and values (lines, markers,
-bars, scatters, bands, intervals, error bars); the reference rules and
-shaded periods with their names; named points; and notes. The digest of a
+bars, scatters, bands, intervals, error bars, and contours level by level:
+the outline of each region a filled contour colours, and each contour
+line); the reference rules and shaded periods with their names; named
+points; and notes. The digest of a
 figure `save` writes goes into its companion. That of a figure a notebook
 kernel (Jupyter, VS Code's interactive window, a Quarto render) displays
 after `setup()` goes into a store outside the project,

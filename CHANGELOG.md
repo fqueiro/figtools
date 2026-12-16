@@ -4,6 +4,18 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
+## Unreleased
+
+### Other changes
+
+- The digest reads contour plots. Each layer a filled contour (`contourf`)
+  colours is a `region` series, with the two levels it lies between and
+  the rings of its outline, holes included; each contour line (`contour`)
+  is a `contour` series, with its level and its pieces. A missing value
+  separates one ring or piece from the next. Up to 0.10 the digest listed
+  a contour set as not digested, so the companion of a region map held
+  none of its regions.
+
 ## 0.10.0 (2026-11-09)
 
 Versions up to 0.9 wrote each figure's plotted data inside its files: into
