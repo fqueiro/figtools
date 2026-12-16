@@ -307,8 +307,8 @@ The digest is on by default. To read one back:
 render-digest figure results/fig1.pdf
 ```
 
-prints the companion of a PDF `save` wrote, or, for a PNG, JPEG, SVG or PDF
-a kernel displayed, such as a figure saved from a rendered page, the digest
+prints the companion of a PDF or PNG `save` wrote, or, for a PNG, JPEG,
+SVG or PDF a kernel displayed, such as a figure saved from a rendered page, the digest
 the store holds for it, as markdown tables. `describe(fig)` in
 `figtools.digest` returns the digest of a live figure.
 
@@ -422,6 +422,13 @@ stacked in a paper line up; the usage guide gives the recipe for figures
 read at one scale. Other destinations are a width away:
 `save(fig, path, widths={'poster': 9.0})` also writes `path_poster.pdf`.
 
+A page that shows images rather than PDFs, such as a Markdown note, a web
+page or a slide program, takes a PNG: `save(fig, path, png=150)` also
+writes `path.png` and `path_slides.png` at 150 dots per inch, each drawn
+with its PDF, at the same size and after the same check, so the two show
+the same figure. The companion lists the PNGs, and leads back from them
+as from the PDFs.
+
 Rerunning a document rewrites only the figures that changed. Drawing,
 checking and writing each PDF is most of what `save` costs, about 16 of
 the 17 seconds a 17-figure document spends in it, and a rewritten file
@@ -440,7 +447,10 @@ named function in its place gives it one. A font file replaced on disk
 under the same name is the one change to how a figure is drawn that the
 fingerprint does not see. The fingerprint depends on the fonts of the
 machine that drew the figure, which is why it stays in the PDF, which
-version control ignores, and out of the companion.
+version control ignores, and out of the companion. A PNG carries the same
+fingerprint, with its resolution, in a text chunk, and is likewise left as
+it is when current, so a PNG deleted or wanted at another resolution is
+written again while its PDF is left alone.
 
 ## The style, and what the helpers assume
 

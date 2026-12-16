@@ -2453,13 +2453,84 @@ def test_bad_arguments_are_refused_with_a_message(call, message):
 @pytest.mark.parametrize('name', ['fig.png', 'fig.SVG', 'fig.jpeg', 'fig.tiff',
                                   'fig.webp', 'fig.pgf', 'fig.svgz'])
 def test_save_refuses_a_path_naming_another_image_format(tmp_path, name):
-    """Only PDFs are written; kept as part of the name, the extension would
-    give 'fig.png.pdf'. Every format matplotlib saves to counts, the ones
-    researchers rarely type ('.pgf', '.svgz') included."""
+    """PDFs are written, and PNGs only through `png`; kept as part of the
+    name, the extension would give 'fig.png.pdf'. Every format matplotlib
+    saves to counts, the ones researchers rarely type ('.pgf', '.svgz')
+    included."""
     ft.setup()
     fig = _small_figure()
     with pytest.raises(ValueError, match='without an extension'):
         ft.save(fig, tmp_path / name)
+    assert list(tmp_path.iterdir()) == []
+    plt.close(fig)
+
+
+def _png_size(path):
+    """A PNG's width and height in pixels, from its header."""
+    data = path.read_bytes()
+    return int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+
+
+def test_save_writes_a_png_beside_each_pdf_at_its_size(tmp_path):
+    ft.setup()
+    fig = _labelled_figure()
+    paths = ft.save(fig, tmp_path / 'fig', png=150)
+    plt.close(fig)
+    assert [p.name for p in paths] == ['fig.pdf', 'fig.png', 'fig_slides.pdf', 'fig_slides.png']
+    for name, (w, h) in (('fig.png', (5.9, 4.425)), ('fig_slides.png', (4.1, 3.075))):
+        px, py = _png_size(tmp_path / name)
+        assert abs(px - w * 150) <= 1 and abs(py - h * 150) <= 1
+        assert ft._stored_png_key(tmp_path / name) is not None
+    head = _companion_text(tmp_path / 'fig').split('\n\n')[0].splitlines()
+    assert head[3:7] == ['file: fig.pdf, 5.9 x 4.425 in', 'file: fig.png, 5.9 x 4.425 in, 150 dpi',
+                         'file: fig_slides.pdf, 4.1 x 3.075 in',
+                         'file: fig_slides.png, 4.1 x 3.075 in, 150 dpi']
+    # A saved PNG leads to its companion, as its PDF does.
+    assert digest.find_companion(tmp_path / 'fig_slides.png') == tmp_path / 'fig.digest.txt'
+    assert digest.figure_digest(tmp_path / 'fig.png').startswith('figure: fig\n')
+
+
+def test_a_current_png_is_left_and_a_missing_or_coarser_one_written(tmp_path):
+    """A PNG carries its own fingerprint, the resolution in it, so a PNG
+    deleted, or wanted at another resolution, is written again while its
+    current PDF is left as it is."""
+    ft.setup()
+
+    def run(dpi):
+        fig = _labelled_figure()
+        ft.save(fig, tmp_path / 'fig', targets=('paper',), png=dpi)
+        plt.close(fig)
+        return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in tmp_path.glob('fig.p*')}
+
+    first = run(150)
+    assert run(150) == first
+    (tmp_path / 'fig.png').unlink()
+    again = run(150)
+    assert again['fig.pdf'] == first['fig.pdf']
+    assert again['fig.png'][1] == first['fig.png'][1]
+    sharper = run(300)
+    assert sharper['fig.pdf'] == first['fig.pdf']
+    assert abs(_png_size(tmp_path / 'fig.png')[0] - 5.9 * 300) <= 1
+
+
+@pytest.mark.parametrize('png, error', [(True, TypeError), ('150', TypeError), (0, ValueError),
+                                        (-72, ValueError), (float('nan'), ValueError)])
+def test_save_refuses_a_png_resolution_that_is_none(tmp_path, png, error):
+    """`png=True` is an int to Python, and would otherwise mean 1 dpi."""
+    ft.setup()
+    fig = _small_figure()
+    with pytest.raises(error, match='png'):
+        ft.save(fig, tmp_path / 'fig', png=png)
+    assert list(tmp_path.iterdir()) == []
+    plt.close(fig)
+
+
+def test_save_under_fig_check_writes_no_png(tmp_path, monkeypatch):
+    ft.setup()
+    monkeypatch.setattr(ft, '_checking', True)
+    fig = _small_figure()
+    returned = ft.save(fig, tmp_path / 'fig', targets=('paper',), png=150)
+    assert [p.name for p in returned] == ['fig.pdf', 'fig.png']
     assert list(tmp_path.iterdir()) == []
     plt.close(fig)
 

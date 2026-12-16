@@ -108,16 +108,20 @@ Regression coefficients:
   width; `targets=('poster',)` writes only the targets named, and must
   name every target `widths` gives. Include the PDFs in LaTeX with no
   `width=`: they already have their final size.
+- A page that shows images rather than PDFs (a Markdown note, a web page)
+  takes the PNG `save(fig, path, png=150)` writes beside each PDF
+  (`path.png`, `path_slides.png`, at 150 dpi), drawn with it at the same
+  size. Never convert the PDF or call `savefig` for one.
 - Beside the PDFs, `save(fig, path)` writes `path.digest.txt`, a plain-text
   companion: the line `source: <file>:<line>` where `save` was called, the
   line `created: <file>:<line>` where the figure was created (each file
-  relative to the companion's folder), a `file:` line per PDF, and every
-  value the figure plots, one per line. Track the companions in git
-  and ignore the PDFs (`*.pdf` in the figures folder's `.gitignore`), so a
-  change to a figure shows as a diff of its values. Read a figure's data
-  from its companion (`render-digest figure <file>.pdf` prints it for a
-  PDF or a variant such as `path_slides.pdf`), never from the PDF, which
-  holds none.
+  relative to the companion's folder), a `file:` line per PDF and PNG, and
+  every value the figure plots, one per line. Track the companions in git
+  and ignore the PDFs and PNGs (`*.pdf` and `*.png` in the figures folder's
+  `.gitignore`), so a change to a figure shows as a diff of its values.
+  Read a figure's data from its companion (`render-digest figure
+  <file>.pdf` prints it for a PDF, a PNG or a variant such as
+  `path_slides.pdf`), never from the image, which holds none.
 - The source line names the first caller of `save` outside figtools, so a
   wrapper of your own records its own line. The creation line names the
   innermost line of your code that was running when pyplot created the

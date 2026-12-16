@@ -1083,8 +1083,9 @@ def companion(name, source, files, d, created=None):
     """The text of the companion `save` writes for the figure saved as `name`.
 
     `source` is where `save` was called, `<file>:<line>`, or None when it is
-    not known; `files` the PDFs written, as (file name, width, height) in
-    inches; `d` the figure's digest read with no cap, or None when the
+    not known; `files` the files written, as (file name, width, height) in
+    inches, with the resolution in dots per inch after them for a PNG;
+    `d` the figure's digest read with no cap, or None when the
     digest is off; `created` where the figure was created, `<file>:<line>`,
     or None when it is not known. The text holds nothing that changes
     between two runs of the same code: values keep six significant digits,
@@ -1096,7 +1097,8 @@ def companion(name, source, files, d, created=None):
     if created:
         lines.append(f'created: {created}')
     lines += [f'file: {f}, {_plain(round(w, 3))} x {_plain(round(h, 3))} in'
-              for f, w, h in files]
+              + (f', {_plain(dpi[0])} dpi' if dpi else '')
+              for f, w, h, *dpi in files]
     if d is None:
         lines.append('digest: off, so no values are recorded')
         return '\n'.join(lines) + '\n'
@@ -1118,7 +1120,7 @@ def companion_path(path):
 # The lines naming a place in the code, whose line numbers the comparison in
 # `write_companion` leaves out.
 _CODE_LINE = re.compile(r'^((?:source|created): .*):\d+$', re.MULTILINE)
-_FILE_LINE = re.compile(r'^file: (.+), \S+ x \S+ in$', re.MULTILINE)
+_FILE_LINE = re.compile(r'^file: (.+?), \S+ x \S+ in(?:, \S+ dpi)?$', re.MULTILINE)
 
 
 def read_companion(path, errors='strict'):
@@ -1159,15 +1161,17 @@ def write_companion(path, text):
 
 
 def companion_files(text):
-    """The PDF file names a companion's text lists."""
+    """The file names a companion's text lists: the PDFs, and the PNGs
+    written beside them."""
     return _FILE_LINE.findall(_head(text.replace('\r\n', '\n')))
 
 
 def find_companion(figure):
-    """The companion of a PDF `save` wrote, or None: `<name>.digest.txt` for
-    `<name>.pdf`, and for a variant `<name>_<target>.pdf` the companion of
-    `<name>`, found by dropping one `_` part of the file's name at a time.
-    A companion counts only when it lists the file."""
+    """The companion of a PDF or PNG `save` wrote, or None:
+    `<name>.digest.txt` for `<name>.pdf` or `<name>.png`, and for a variant
+    `<name>_<target>.pdf` the companion of `<name>`, found by dropping one
+    `_` part of the file's name at a time. A companion counts only when it
+    lists the file."""
     figure = Path(figure)
     stem = figure.stem
     while True:
@@ -2052,20 +2056,18 @@ def figure_digest(path, cache=None):
     """What `render-digest figure` prints for the file at `path`; None when
     it has no digest.
 
-    A companion is printed as it is, and so is the companion of a PDF
-    `save` wrote (`find_companion`). Any other PNG, JPEG, SVG or PDF, such
-    as a figure a rendered page holds, gets the digest the store of `cache`
-    (`cache_root()` unless given) holds under its hash, as markdown.
+    A companion is printed as it is, and so is the companion of a PDF or
+    PNG `save` wrote (`find_companion`). Any other PNG, JPEG, SVG or PDF,
+    such as a figure a rendered page holds, gets the digest the store of
+    `cache` (`cache_root()` unless given) holds under its hash, as markdown.
     """
     path = Path(path)
     if path.name.endswith(COMPANION):
         return read_companion(path)
-    data = path.read_bytes()
-    if data.startswith(b'%PDF'):
-        found = find_companion(path)
-        if found is not None:
-            return read_companion(found)
-    d = recall(data, cache)
+    found = find_companion(path)
+    if found is not None:
+        return read_companion(found)
+    d = recall(path.read_bytes(), cache)
     return None if d is None else '\n'.join(markdown(d, path.stem))
 
 
@@ -2125,8 +2127,8 @@ def _stale_documents(cache):
 
 
 def _orphan_companions(project):
-    """The companions under the folder `project` none of whose PDFs exists
-    beside them. Folders whose name starts with a dot (`.git`, `.venv`), and
+    """The companions under the folder `project` none of whose files (PDFs,
+    and PNGs written beside them) exists beside them. Folders whose name starts with a dot (`.git`, `.venv`), and
     links into other folders, are not searched."""
     found = []
     for here, dirs, names in os.walk(project):

@@ -2562,6 +2562,41 @@ def _stored_key(pdf):
     return found[1].decode('ascii') if found else None
 
 
+def _png_key(key, dpi):
+    """The fingerprint of the PNG drawn with its PDF, whose fingerprint is
+    `key`, at `dpi` dots per inch."""
+    return hashlib.sha256(json.dumps([key, 'png', float(dpi)]).encode()).hexdigest()
+
+
+_PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+
+
+def _stored_png_key(png):
+    """The fingerprint a PNG written by `save` carries in a text chunk under
+    the PDF's key, or None for a file that is missing, is no PNG, carries
+    none or carries it more than once. The text chunks matplotlib writes
+    come before the image data, where the reading stops."""
+    try:
+        data = png.read_bytes()
+    except FileNotFoundError:
+        return None
+    if not data.startswith(_PNG_SIGNATURE):
+        return None
+    found, i = [], len(_PNG_SIGNATURE)
+    while i + 8 <= len(data):
+        size, kind = int.from_bytes(data[i:i + 4], 'big'), data[i + 4:i + 8]
+        if kind in (b'IDAT', b'IEND'):
+            break
+        if kind == b'tEXt':
+            keyword, _, text = data[i + 8:i + 8 + size].partition(b'\0')
+            if keyword == _FINGERPRINT_KEY.encode():
+                found.append(text)
+        i += 12 + size   # length, type, data and checksum
+    if len(found) != 1 or not re.fullmatch(rb'[0-9a-f]{64}', found[0]):
+        return None
+    return found[0].decode('ascii')
+
+
 # What a notebook cell's code is looked for in when no Quarto render names
 # its document: the percent scripts and Quarto documents of the folder.
 _DOCUMENT_SUFFIXES = ('.py', '.qmd')
@@ -2762,7 +2797,7 @@ def _recorded_path(source, folder):
     return Path(path).as_posix()
 
 
-def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
+def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=None):
     """Write `path`.pdf for the paper and `path`_<target>.pdf for the rest.
 
     Each PDF is exactly its target's physical width, its height keeping the
@@ -2776,8 +2811,15 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
 
     `path` names the files without an extension. A final '.pdf' is dropped;
     the extension of any other format matplotlib saves to ('.png', '.pgf',
-    '.svgz') is an error, since only PDFs are written; any other suffix
-    ('fig.v2') is part of the name.
+    '.svgz') is an error, since PDFs are written, and PNGs beside them only
+    through `png`; any other suffix ('fig.v2') is part of the name.
+
+    `png`, a resolution in dots per inch such as 150, also writes a PNG
+    beside each PDF, `path`.png and `path`_<target>.png, drawn with it at
+    the same size, for a page that shows images rather than PDFs: a
+    Markdown note, a web page, a slide program. None, the default, writes
+    none. A PNG carries in a text chunk a fingerprint like its PDF's, the
+    resolution included, and is left as it is when current, as a PDF is.
 
     `targets` names the destinations to write. None, the default, writes
     paper and slides, then every other target `widths` names, in the order
@@ -2849,8 +2891,9 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
     fonts of the machine that drew the figure, which is why it stays in the
     PDF and out of the companion.
 
-    Returns the paths of the PDFs, written now or found current, and of the
-    pickle; the companion's path is `path`.digest.txt. Under `fig-check`,
+    Returns the paths of the PDFs, each followed by its PNG when `png` is
+    given, written now or found current, and of the pickle; the companion's
+    path is `path`.digest.txt. Under `fig-check`,
     `save` measures the figure at each size and raises as usual but writes
     nothing, the companion included, returning the paths it would have
     written, so a check leaves a document's files as they were.
@@ -2860,13 +2903,20 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
         raise TypeError(f'save: digest must be None, True or False, '
                         f'not {digest!r}')
     keep_digest = _digest_on if digest is None else digest
+    # A bool is an int to Python, and png=True would otherwise mean 1 dpi.
+    if png is not None and (isinstance(png, bool) or not isinstance(png, (int, float))):
+        raise TypeError(f'save: png is the resolution of the PNGs in dots per '
+                        f'inch, such as png=150, or None for no PNG, not {png!r}')
+    if png is not None and not (np.isfinite(png) and png > 0):
+        raise ValueError(f'save: png must be a positive resolution in dots per '
+                         f'inch, such as png=150, not {png!r}')
     path = Path(path)
     if path.suffix.lower() == '.pdf':
         path = path.with_suffix('')
     elif path.suffix.lower() in _image_suffixes():
-        raise ValueError(f'save: writes PDFs only, so give the path without '
-                         f'an extension: {path.with_suffix("")} rather than '
-                         f'{path}')
+        raise ValueError(f'save: writes PDFs, and PNGs beside them with png=, '
+                         f'so give the path without an extension: '
+                         f'{path.with_suffix("")} rather than {path}')
     if not path.parent.is_dir():
         raise FileNotFoundError(f'save: no such directory {path.parent}')
     widths = dict(widths or {})
@@ -2911,15 +2961,23 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
     try:
         for t in targets:
             w = sizes[t]
-            out = path.with_name(
-                path.name + ('' if t == 'paper' else f'_{t}') + '.pdf')
+            stem = path.name + ('' if t == 'paper' else f'_{t}')
+            out = path.with_name(stem + '.pdf')
+            image = path.with_name(stem + '.png') if png else None
+            outs = [out] + ([image] if image else [])
             files.append((out.name, w, w * h0 / w0))
+            if image:
+                files.append((image.name, w, w * h0 / w0, png))
             key = (_pdf_key(fingerprint, context, t, w, keep_digest, source)
                    if fingerprint else None)
-            if key and _stored_key(out) == key:
+            image_key = _png_key(key, png) if key and image else None
+            pdf_current = key is not None and _stored_key(out) == key
+            image_current = image is None or (
+                image_key is not None and _stored_png_key(image) == image_key)
+            if pdf_current and image_current:
                 # Drawn from this same figure at this size, and checked
                 # then: drawing and checking it again would give the same.
-                written.append(out)
+                written += outs
                 continue
             resized = True
             fig.set_size_inches(w, w * h0 / w0)
@@ -2931,7 +2989,7 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
                                    f'the figure at the {t} size, nothing '
                                    f'written for it:\n{what}')
             if _checking:
-                written.append(out)
+                written += outs
                 continue
             # The whole figure, not the tight box `setup` sets for other
             # saves: that box crops to the drawn content and pads it, so
@@ -2939,12 +2997,17 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
             # There is nothing here for cropping to keep, since the check
             # above refuses text past the figure's edge. Passing
             # bbox_inches=None would not do: savefig reads None as the
-            # rcParam.
+            # rcParam. A file already current is left as it is; the PNG,
+            # which carries its fingerprint as it is written, goes first.
             with mpl.rc_context({'savefig.bbox': 'standard'}), _digest._keep_layout(fig):
-                fig.savefig(out)
-            if key:
+                if not image_current:
+                    fig.savefig(image, dpi=png, metadata=(
+                        {_FINGERPRINT_KEY: image_key} if image_key else None))
+                if not pdf_current:
+                    fig.savefig(out)
+            if key and not pdf_current:
                 _mark_current(out, key)
-            written.append(out)
+            written += outs
     finally:
         # A figure every target found current was never resized or drawn
         # here, and is left as the document handed it over.

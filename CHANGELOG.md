@@ -8,6 +8,17 @@ the steps to upgrade.
 
 ### Other changes
 
+- `save(fig, path, png=150)` also writes a PNG beside each PDF,
+  `path.png` and `path_<target>.png`, at the resolution given in dots per
+  inch, for a page that shows images rather than PDFs, such as a Markdown
+  note. Each PNG is drawn with its PDF, at the same size and after the same
+  check. It carries the PDF's kind of fingerprint, with the resolution, in
+  a text chunk, so a current PNG is left as it is, and one deleted or
+  wanted at another resolution is written again while its PDF is left
+  alone. The companion lists each PNG on a `file:` line ending in its
+  resolution, and `find_companion` and `render-digest figure` lead from a
+  PNG to its companion. A path ending in `.png` is still an error, so
+  that it is not read as the name `fig.png.pdf`.
 - The companion `save` writes gains a line `created: <file>:<line>`, after
   `source:`, giving where the figure was created: the innermost line of
   your code that was running when pyplot created it (`plt.figure`,
