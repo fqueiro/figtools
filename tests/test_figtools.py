@@ -1763,7 +1763,8 @@ def test_save_writes_a_companion_holding_every_value(tmp_path):
     text = _companion_text(tmp_path / 'fig')
     head = text.split('\n\n')[0].splitlines()
     assert head[0] == 'figure: fig' and head[1].startswith('source: ')
-    assert head[2:4] == ['file: fig.pdf, 5.9 x 4.425 in', 'file: fig_slides.pdf, 4.1 x 3.075 in']
+    assert head[2].startswith('created: ')
+    assert head[3:5] == ['file: fig.pdf, 5.9 x 4.425 in', 'file: fig_slides.pdf, 4.1 x 3.075 in']
     rows = text.split('series 1: first (line, #009988)\nx\ty\n')[1].split('\n\n')[0].splitlines()
     assert len(rows) == 20 and rows[0] == '2000\t1' and rows[-1] == '2019\t2'
     assert '\nseries 2: second (line, #0077bb)\n' in text
@@ -1821,17 +1822,19 @@ def test_a_companion_without_the_digest_keeps_the_source(tmp_path):
     plt.close(fig)
     lines = _companion_text(tmp_path / 'off').splitlines()
     assert lines[0] == 'figure: off' and lines[1].startswith('source: ')
-    assert lines[2:] == ['file: off.pdf, 5.9 x 3 in', 'digest: off, so no values are recorded']
+    assert lines[2].startswith('created: ')
+    assert lines[3:] == ['file: off.pdf, 5.9 x 3 in', 'digest: off, so no values are recorded']
 
 
 # --- the source record: where in the code each figure was saved from ----------
 
-def _pdf_source(pdf):
-    """The `source:` line of the companion of a PDF `save` wrote, without
-    its label, or None when the companion has none."""
+def _pdf_source(pdf, label='source'):
+    """The `source:` line, or the line `label` names, of the companion of a
+    PDF `save` wrote, without its label, or None when the companion has
+    none."""
     for line in digest.read_companion(digest.find_companion(pdf)).splitlines():
-        if line.startswith('source: '):
-            return line[len('source: '):]
+        if line.startswith(f'{label}: '):
+            return line[len(label) + 2:]
     return None
 
 
@@ -1897,6 +1900,84 @@ def test_the_source_record_keeps_a_path_beyond_ascii(tmp_path):
     assert '../código/make.py:1'.encode() in (figures / 'fig.digest.txt').read_bytes()   # UTF-8
 
 
+# --- the creation record: where in the code each figure was created ----------
+
+_DRAW_IN_FUNCTIONS = '''\
+def first():
+    fig, axes = ft.panels(2)
+    axes[0].plot([1, 2, 3], [1, 3, 2])
+    return fig
+
+def second():
+    fig = plt.figure()
+    fig.add_subplot().plot([1, 2, 3], [2, 1, 3])
+    return fig
+
+for name, draw in (('first', first), ('second', second)):
+    fig = draw()
+    ft.save(fig, out / name, targets=('paper',))
+    plt.close(fig)
+'''
+
+
+def test_each_figure_records_the_function_that_created_it(tmp_path):
+    """Figures drawn in functions of their own and saved in one loop share
+    the source line, the loop's, and each names its function as the place
+    it was created: past `panels` and pyplot, at the user's own line."""
+    ft.setup()
+    code, figures = tmp_path / 'code', tmp_path / 'figures'
+    code.mkdir()
+    figures.mkdir()
+    script = code / 'make.py'
+    script.write_text(_DRAW_IN_FUNCTIONS)
+    runpy.run_path(str(script), init_globals={'ft': ft, 'plt': plt, 'out': figures})
+    assert _pdf_source(figures / 'first.pdf') == _pdf_source(figures / 'second.pdf') == '../code/make.py:13'
+    assert _pdf_source(figures / 'first.pdf', 'created') == '../code/make.py:2'
+    assert _pdf_source(figures / 'second.pdf', 'created') == '../code/make.py:7'
+    head = (figures / 'first.digest.txt').read_text().splitlines()[:4]
+    assert head == ['figure: first', 'source: ../code/make.py:13', 'created: ../code/make.py:2',
+                    'file: first.pdf, 5.9 x 2.006 in']
+
+
+def test_moving_the_code_that_created_a_figure_rewrites_nothing(tmp_path):
+    """The creation's line number is kept off the figure and out of the
+    comparison, so code moved above it leaves the PDF and the companion as
+    they are; the companion keeps the line it recorded."""
+    ft.setup()
+    script, figures = tmp_path / 'make.py', tmp_path / 'figures'
+    figures.mkdir()
+    script.write_text(_DRAW_IN_FUNCTIONS)
+    runpy.run_path(str(script), init_globals={'ft': ft, 'plt': plt, 'out': figures})
+    files = [figures / 'first.pdf', figures / 'first.digest.txt']
+    before = [(f.stat().st_mtime_ns, f.read_bytes()) for f in files]
+    script.write_text('\n\n' + _DRAW_IN_FUNCTIONS)
+    runpy.run_path(str(script), init_globals={'ft': ft, 'plt': plt, 'out': figures})
+    assert [(f.stat().st_mtime_ns, f.read_bytes()) for f in files] == before
+    assert _pdf_source(figures / 'first.pdf', 'created') == '../make.py:2'
+
+
+def test_a_figure_created_without_the_hook_has_no_creation_line(tmp_path):
+    ft.setup()
+    with matplotlib.rc_context({'figure.hooks': []}):
+        fig = plt.figure()
+    fig.add_subplot().plot([1, 2], [1, 2])
+    ft.save(fig, tmp_path / 'fig', targets=('paper',))
+    plt.close(fig)
+    assert _pdf_source(tmp_path / 'fig.pdf') is not None
+    assert _pdf_source(tmp_path / 'fig.pdf', 'created') is None
+
+
+def test_setup_adds_the_creation_hook_once_and_style_takes_it_away():
+    with matplotlib.rc_context({'figure.hooks': ['some.module:hook']}):
+        ft.setup()
+        ft.setup()
+        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', ft._CREATION_HOOK]
+        matplotlib.rcParams['figure.hooks'] = ['some.module:hook']
+        with ft.style():
+            assert ft._CREATION_HOOK in matplotlib.rcParams['figure.hooks']
+        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook']
+
+
 # A percent-format document, and one of its cells as a notebook kernel
 # receives it from Quarto: option lines kept, the cell well below the top.
 _DOCUMENT = '''\
@@ -1957,6 +2038,21 @@ def test_a_cell_is_placed_in_the_document_of_the_working_directory(project, monk
     monkeypatch.chdir(project / 'code')
     _run_cell(monkeypatch, project, project / 'figures' / 'fig')
     assert _pdf_source(project / 'figures' / 'fig.pdf') == f'../code/doc.py:{_SAVE_LINE}'
+
+
+def test_a_figure_created_in_a_cell_is_placed_in_its_document(project, monkeypatch):
+    """The hook notes the cell and its line, and `save` places them in the
+    document as it places its own call."""
+    cell = 'fig, ax = plt.subplots()\nax.plot([1, 2], [1, 2])\nft.save(fig, out, targets=("paper",))\n'
+    (project / 'code' / 'doc.py').write_text(_DOCUMENT + '\n# %%\n' + cell, encoding='utf-8')
+    line = (_DOCUMENT + '\n# %%\n').count('\n') + 1
+    monkeypatch.chdir(project / 'code')
+    name = str(project / 'ipykernel_1' / '1234.py')
+    monkeypatch.setitem(linecache.cache, name, (len(cell), None, cell.splitlines(keepends=True), name))
+    exec(compile(cell, name, 'exec'), {'ft': ft, 'plt': plt, 'out': project / 'figures' / 'fig'})
+    pdf = project / 'figures' / 'fig.pdf'
+    assert _pdf_source(pdf, 'created') == f'../code/doc.py:{line}'
+    assert _pdf_source(pdf) == f'../code/doc.py:{line + 2}'
 
 
 @pytest.mark.parametrize('render', ['info file', 'daemon', 'single file'])

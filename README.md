@@ -19,7 +19,7 @@ It does four things:
   lands on the page at the point size `setup` chose.
 - **Figures that lead back to their data and code.** Beside each figure it
   saves, `save` writes a plain-text companion holding every value the
-  figure plots and the line of code that saved it, so a figure found
+  figure plots and the lines of code that created and saved it, so a figure found
   anywhere leads back to both, and a change to a figure shows as a diff in
   version control. After a Quarto render a hook writes each document's
   figures, tables and printed output as text, so a script or a language
@@ -83,8 +83,8 @@ ft.save(fig, 'employment')                  # employment.pdf, employment_slides.
 
 `save` writes `employment.pdf`, 5.9 inches wide for a paper, and
 `employment_slides.pdf`, 4.1 inches wide for a slide, and beside them
-`employment.digest.txt`, the figure's values and the line of code that
-saved it. Before writing each PDF it checks the figure at that size, and it
+`employment.digest.txt`, the figure's values and the lines of code that
+created and saved it. Before writing each PDF it checks the figure at that size, and it
 raises an error instead of writing a file in which a label overlaps
 something. In a notebook the figure also appears below the cell.
 
@@ -186,6 +186,7 @@ Each call to `save` writes, beside the PDFs, one plain-text companion:
 ```text
 figure: employment
 source: ../../code/employment.py:23
+created: ../../code/employment.py:12
 file: employment.pdf, 5.9 x 4.425 in
 file: employment_slides.pdf, 4.1 x 3.075 in
 digest: every plotted value, one per line, to six significant digits; tab-separated columns
@@ -203,8 +204,12 @@ x	y
 reference line: y = 100 "2000 level"
 ```
 
-The `source:` line gives the file and line of the call to `save`, the file
-relative to the companion's folder. Below the `file:` lines comes the
+The `source:` line gives the file and line of the call to `save`, and the
+`created:` line those of the code that created the figure (`plt.subplots`,
+`panels`), each file relative to the companion's folder. The two differ
+when figures drawn in functions of their own are saved in one loop: every
+`source:` line then names the loop, and each `created:` line the function
+that drew its figure. Below the `file:` lines comes the
 figure's
 [digest](https://github.com/fqueiro/figtools#the-digest):
 each panel's axes, each series with every value it plots, one row per
@@ -215,8 +220,9 @@ A figure found anywhere, in a paper's figure folder or attached to an
 email, thus leads back to its data and to the code that drew it. The
 companion is a text file, which any editor reads without figtools;
 `render-digest figure employment_slides.pdf` prints the companion of a PDF
-or of one of its variants. An editor can follow the source line from a
-figure in a paper to the line that saved it.
+or of one of its variants. An editor can follow the `created:` line from a
+figure in a paper to the code that drew it, or the `source:` line to the
+line that saved it.
 
 In version control, track the companions and ignore the PDFs. A change to a
 figure then shows as a diff of the values it plots, which can be reviewed
@@ -224,11 +230,11 @@ line by line, while the binary PDFs stay out of the history. The text is
 deterministic: it holds no time, values keep six significant digits, and
 every list keeps the figure's own order, so rerunning unchanged code gives
 the same bytes. `save` rewrites the companion only when its text changes
-other than in the line number of the call. Code moved within its file would
-otherwise change the companion of every figure saved below the move,
-though no figure looks different; the recorded line is therefore where the
-call was when the figure last changed, and an editor following it should
-look near it. `save` writes the companion on every call, also when it finds
+other than in the line numbers of the call and of the creation. Code moved
+within its file would otherwise change the companion of every figure saved
+below the move, though no figure looks different; each recorded line is
+therefore where the code was when the figure last changed, and an editor
+following it should look near it. `save` writes the companion on every call, also when it finds
 the PDFs current, so a deleted or stale companion comes back.
 
 The caller is the first stack frame outside figtools. A notebook kernel,
@@ -242,6 +248,16 @@ than none: a cell found in no document or in two places, or code run from a
 string, gets no `source:` line. A relative path holds when the project
 moves or syncs to another machine with its figures and code together; where
 none exists, as across two drives, the path is absolute.
+
+The creation is noted when pyplot creates the figure, through matplotlib's
+figure hooks, which `setup()` arms: the place is the innermost line of your
+code then running, past figtools, matplotlib and every other installed
+library, so a figure that `panels` or pandas' `plot` creates is placed at
+your call to it. It is placed in a notebook's document as the call to
+`save` is, and kept beside the figure rather than on it, so the figure's
+fingerprint does not move with the line. A figure created before `setup()`
+or other than through pyplot, or one whose place is not known for certain,
+gets no `created:` line.
 
 No document that includes a figure carries anything figtools wrote. A
 PDF's one figtools entry is the fingerprint `save` compares to leave a

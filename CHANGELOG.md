@@ -8,6 +8,21 @@ the steps to upgrade.
 
 ### Other changes
 
+- The companion `save` writes gains a line `created: <file>:<line>`, after
+  `source:`, giving where the figure was created: the innermost line of
+  your code that was running when pyplot created it (`plt.figure`,
+  `plt.subplots`, `panels`), past figtools, matplotlib and other
+  libraries, written as `source:` is and placed in a notebook's document
+  the same way. Figures drawn in functions of their own and saved in one
+  loop share their `source:` line, the loop's, while each `created:` line
+  names its function, so an editor can open the code that drew a figure.
+  `setup()` notes the place through matplotlib's figure hooks
+  (`rcParams['figure.hooks']`); a figure created before `setup()` or not
+  through pyplot, or whose place is not known for certain, has no such
+  line. As with `source:`, a change in the line number alone leaves the
+  companion as it is, and the place is kept off the figure, so it never
+  enters the fingerprint. Every companion gains the line on the first run
+  after upgrading, so tracked companions show it as a change.
 - The digest reads contour plots. Each layer a filled contour (`contourf`)
   colours is a `region` series, with the two levels it lies between and
   the rings of its outline, holes included; each contour line (`contour`)

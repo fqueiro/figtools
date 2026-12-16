@@ -11,12 +11,14 @@ store outside the project.
 
 Figures `save` writes. Beside the PDFs, each call writes one plain-text
 companion, `<path>.digest.txt` (`companion`): the figure's name; a line
-`source: <file>:<line>` giving where `save` was called, the file relative
-to the companion's folder, left out when the caller cannot be placed with
-certainty; a `file:` line per PDF with its size; and the digest, with every
-plotted value, one per line. The text is deterministic, and the file is
-rewritten only when its text changes other than in the line number of the
-call (`write_companion`), so it can be tracked in version control while
+`source: <file>:<line>` giving where `save` was called, and a line
+`created: <file>:<line>` giving where the figure was created, each file
+relative to the companion's folder and each line left out when its place
+cannot be known with certainty; a `file:` line per PDF with its size; and
+the digest, with every plotted value, one per line. The text is
+deterministic, and the file is rewritten only when its text changes other
+than in the line numbers of those two lines (`write_companion`), so it can
+be tracked in version control while
 the PDFs are ignored. `find_companion` goes from a PDF to its companion:
 `<name>.digest.txt` for `<name>.pdf`, the same file for a variant
 `<name>_<target>.pdf`. Each PDF carries one entry figtools wrote, the
@@ -1077,19 +1079,22 @@ def _panel_text(p, k):
     return lines
 
 
-def companion(name, source, files, d):
+def companion(name, source, files, d, created=None):
     """The text of the companion `save` writes for the figure saved as `name`.
 
     `source` is where `save` was called, `<file>:<line>`, or None when it is
     not known; `files` the PDFs written, as (file name, width, height) in
     inches; `d` the figure's digest read with no cap, or None when the
-    digest is off. The text holds nothing that changes between two runs of
-    the same code: values keep six significant digits, and every list keeps
-    the figure's own order.
+    digest is off; `created` where the figure was created, `<file>:<line>`,
+    or None when it is not known. The text holds nothing that changes
+    between two runs of the same code: values keep six significant digits,
+    and every list keeps the figure's own order.
     """
     lines = [f'figure: {name}']
     if source:
         lines.append(f'source: {source}')
+    if created:
+        lines.append(f'created: {created}')
     lines += [f'file: {f}, {_plain(round(w, 3))} x {_plain(round(h, 3))} in'
               for f, w, h in files]
     if d is None:
@@ -1110,7 +1115,9 @@ def companion_path(path):
     return path.with_name(path.name + COMPANION)
 
 
-_SOURCE_LINE = re.compile(r'^(source: .*):\d+$', re.MULTILINE)
+# The lines naming a place in the code, whose line numbers the comparison in
+# `write_companion` leaves out.
+_CODE_LINE = re.compile(r'^((?:source|created): .*):\d+$', re.MULTILINE)
 _FILE_LINE = re.compile(r'^file: (.+), \S+ x \S+ in$', re.MULTILINE)
 
 
@@ -1122,19 +1129,19 @@ def read_companion(path, errors='strict'):
 
 def _head(text):
     """A companion's lines before its first blank line: the name, the source,
-    the files and the digest line."""
+    the creation, the files and the digest line."""
     return text.split('\n\n', 1)[0]
 
 
 def _without_line_number(text):
     head, sep, body = text.partition('\n\n')
-    return _SOURCE_LINE.sub(r'\1:', head) + sep + body
+    return _CODE_LINE.sub(r'\1:', head) + sep + body
 
 
 def write_companion(path, text):
     """Write `text` to the companion at `path`, unless the file already holds
-    it but for the line number of the call and its line ends; return
-    whether it wrote.
+    it but for the line numbers of the call and of the creation and its line
+    ends; return whether it wrote.
 
     Code moved within its file changes nothing else, so the file, and the
     version control tracking it, stay as they were; the line recorded is

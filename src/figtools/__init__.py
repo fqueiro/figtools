@@ -81,8 +81,9 @@ Every figure has a digest of its plotted data (`digest`), so a reader that
 cannot see the image, a program or a language model working from the
 rendered document or the paper, can still read the figure: its series,
 values, rules and annotations, and after a Quarto render the document's
-tables and printed output beside them. `save` writes it, with the line of
-code that called it, into a plain-text companion beside the PDFs; a figure
+tables and printed output beside them. `save` writes it, with the lines of
+code that created the figure and that called `save`, into a plain-text
+companion beside the PDFs; a figure
 a notebook displays has it filed in a store outside the project under the
 hash of the image. No figure file carries it, so neither does a paper or a
 page that includes one. The digest holds the plotted values themselves, the
@@ -100,8 +101,10 @@ import os
 import pickle
 import re
 import sys
+import sysconfig
 import warnings
-from functools import partial
+import weakref
+from functools import cache, partial
 from itertools import combinations, pairwise
 from pathlib import Path
 from typing import NamedTuple
@@ -337,8 +340,10 @@ def setup(base=BASE_SIZE, digest=True):
     code draws: the rcParams change globally; matplotlib's linear scale is
     replaced by one that refuses fractional ticks on whole-number data (see
     `_WholeNumberLocator`), and every axes any library creates afterwards
-    gets it; and in a notebook kernel the formatters that display figures
-    are wrapped to file the digest. `style` applies the same inside a
+    gets it; every figure pyplot creates has the place in the code that
+    created it noted, through matplotlib's figure hooks, for the companion
+    `save` writes; and in a notebook kernel the formatters that display
+    figures are wrapped to file the digest. `style` applies the same inside a
     `with` block and undoes it on leaving.
     """
     global _digest_on
@@ -435,6 +440,13 @@ def setup(base=BASE_SIZE, digest=True):
         'legend.frameon': False,
         'legend.handlelength': 1.4,
         'legend.borderaxespad': 0.2,
+
+        # Where each figure is created, for its companion's `created:` line
+        # (`_note_creation`). Once, however often `setup` runs, and in a new
+        # list: `rc_context` keeps a shallow copy, so an entry appended in
+        # place would outlive `style`.
+        'figure.hooks': [*(h for h in mpl.rcParams['figure.hooks'] if h != _CREATION_HOOK),
+                         _CREATION_HOOK],
     })
 
 
@@ -2561,19 +2573,15 @@ def _in_package(frame):
     return name == __name__ or name.startswith(__name__ + '.')
 
 
-def _caller():
-    """The file and line that called `save`, from the first stack frame
-    outside figtools: an absolute path and a 1-based line, or None when they
-    cannot be known for certain, since a wrong record is worse than none.
+def _origin(frame):
+    """Where `frame` runs, for `_resolve` to place: ('file', path, line) for
+    a script or module, ('cell', the cell's lines, line) for a notebook
+    cell, or None for code with no file, such as a string run by `exec`.
 
-    A plain script or module is its own file. A notebook cell is compiled
-    from text under a temporary file's name, its lines counted from the top
-    of the cell, so its place is looked up in the document it came from
-    (`_cell_source`).
+    A notebook cell is compiled from text under a temporary file's name, its
+    lines counted from the top of the cell, so its place in the document it
+    came from is looked up later, by `_resolve`.
     """
-    frame = sys._getframe(1)
-    while frame is not None and _in_package(frame):
-        frame = frame.f_back
     if frame is None or frame.f_lineno is None:
         return None
     name, line = frame.f_code.co_filename, frame.f_lineno
@@ -2582,10 +2590,87 @@ def _caller():
         # Source registered as text with no modification time, as IPython
         # registers each cell it runs, whether or not a file of that name
         # exists: the debugger writes cells out under the same name.
-        return _cell_source(entry[2], line)
+        return 'cell', entry[2], line
     if os.path.isabs(name) and os.path.isfile(name):
-        return Path(name), line
+        return 'file', Path(name), line
     return None
+
+
+def _resolve(origin):
+    """An `_origin` as an absolute path and a 1-based line, or None when they
+    cannot be known for certain, since a wrong record is worse than none: a
+    cell is placed in its document by `_cell_source`."""
+    if origin is None:
+        return None
+    kind, where, line = origin
+    return _cell_source(where, line) if kind == 'cell' else (where, line)
+
+
+def _caller():
+    """The file and line that called `save`, from the first stack frame
+    outside figtools (see `_resolve`)."""
+    frame = sys._getframe(1)
+    while frame is not None and _in_package(frame):
+        frame = frame.f_back
+    return _resolve(_origin(frame))
+
+
+# The figure hook `setup` adds to matplotlib's, which pyplot calls with every
+# figure it creates (`plt.figure`, `plt.subplots`, `panels`).
+_CREATION_HOOK = f'{__name__}:_note_creation'
+
+# Where each figure was created, as `_origin` gives it, for the `created:`
+# line of its companion. Kept beside the figures rather than on them: the
+# fingerprint pickles the figure, so a line number stored on it would rewrite
+# the figure's PDFs whenever code above the figure moved.
+_created = weakref.WeakKeyDictionary()
+
+
+@cache
+def _library_roots():
+    """The folders of Python's standard library, resolved, as `_in_library`
+    compares them."""
+    paths = sysconfig.get_paths()
+    return {os.path.normcase(os.path.realpath(paths[k])) for k in ('stdlib', 'platstdlib')
+            if paths.get(k)}
+
+
+def _in_library(frame):
+    """Whether a stack frame runs library code rather than the user's:
+    figtools, matplotlib, any installed package, Python's standard library
+    or a frozen module.
+
+    An installed package is told by a `site-packages` or `dist-packages`
+    folder in its path, which holds however the environment is reached, as
+    through a link to a shared cache; the standard library by its folder,
+    both resolved.
+    """
+    if _in_package(frame):
+        return True
+    if frame.f_globals.get('__name__', '').split('.')[0] in ('matplotlib', 'mpl_toolkits'):
+        return True
+    name = frame.f_code.co_filename
+    if name.startswith('<frozen '):
+        return True
+    if {'site-packages', 'dist-packages'} & {p.lower() for p in Path(name).parts}:
+        return True
+    real = os.path.normcase(os.path.realpath(name))
+    return any(real.startswith(root + os.sep) for root in _library_roots())
+
+
+def _note_creation(fig):
+    """Note where `fig` is being created: the innermost frame of the user's
+    code, past figtools, matplotlib and every other library, so that a
+    figure `panels` or a library such as pandas creates for the user is
+    placed at the user's call. Run by pyplot through matplotlib's figure
+    hooks (`setup` adds it). Only the frame's place is kept; `save` looks a
+    notebook cell up in its document when it writes the companion."""
+    frame = sys._getframe(1)
+    while frame is not None and _in_library(frame):
+        frame = frame.f_back
+    origin = _origin(frame)
+    if origin is not None:
+        _created[fig] = origin
 
 
 def _source_lines(text):
@@ -2704,7 +2789,8 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
 
     Beside the PDFs, `save` writes a plain-text companion, `path`.digest.txt
     (see `figtools.digest.companion`): the figure's name; a line
-    `source: <file>:<line>` giving where `save` was called; a line per PDF
+    `source: <file>:<line>` giving where `save` was called, and one
+    `created: <file>:<line>` giving where the figure was created; a line per PDF
     with its size; and the figure's digest, its plotted data, with every
     value, one per line. The PDFs carry none of it, so a paper or a page
     that includes a figure carries nothing figtools wrote, and the
@@ -2725,11 +2811,21 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
     the caller cannot be placed with certainty (a cell found in no document
     or more than once, code run from a string), the line is left out.
 
+    After it, a line `created: <file>:<line>` gives where the figure was
+    created, written the same way: the innermost line of the calling code,
+    past figtools, matplotlib and other libraries, that was running when
+    pyplot created the figure (`plt.figure`, `plt.subplots`, `panels`), so
+    a figure drawn in a function of its own and saved in a loop is placed
+    in that function. It is noted through matplotlib's figure hooks, which
+    `setup` arms, so a figure created before `setup`, or other than through
+    pyplot, has no such line, nor has one whose place is not known for
+    certain.
+
     The companion is written on every call, through a temporary file, and
     only when its text differs from what the file holds other than in the
-    line number of the call, so rerunning unchanged code leaves it as it
-    is, and so does code moved within its file: its line is where the call
-    was when the figure last changed.
+    line numbers of the call and of the creation, so rerunning unchanged
+    code leaves it as it is, and so does code moved within its file: its
+    lines are where the code was when the figure last changed.
 
     `retouch=True` also pickles the live figure beside the PDFs, as
     `path`.pkl, stamped with this figtools version; `load` reopens it for
@@ -2808,6 +2904,7 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
     context = _write_context() if fingerprint else None
     caller = None if _checking else _caller()
     source = _recorded_path(caller[0], path.parent) if caller else None
+    creator = None if _checking else _resolve(_created.get(fig))
     described = _digest.describe(fig, cap=None) if keep_digest and not _checking else None
     written, files = [], []
     resized = False
@@ -2856,8 +2953,11 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None):
             fig.canvas.draw()
     if not _checking:
         record = f'{source}:{caller[1]}' if source else None
+        created = (f'{_recorded_path(creator[0], path.parent)}:{creator[1]}'
+                   if creator else None)
         _digest.write_companion(_digest.companion_path(path),
-                                _digest.companion(path.name, record, files, described))
+                                _digest.companion(path.name, record, files, described,
+                                                  created=created))
     if retouch and _checking:
         written.append(path.with_name(path.name + '.pkl'))
     elif retouch:

@@ -3,8 +3,8 @@
 figtools is a matplotlib style with helpers for research figures: direct
 labels in place of legends, a check that no label collides with anything,
 export at the physical size of a paper and of a slide, and a plain-text
-digest of each figure's data, with the line of code that saved it, kept
-beside the figure. This guide says what to do.
+digest of each figure's data, with the lines of code that created and
+saved it, kept beside the figure. This guide says what to do.
 `python -m figtools readme` prints the README, which gives the reasons, and
 `help(ft.<function>)` gives each function's full reference.
 
@@ -109,25 +109,32 @@ Regression coefficients:
   name every target `widths` gives. Include the PDFs in LaTeX with no
   `width=`: they already have their final size.
 - Beside the PDFs, `save(fig, path)` writes `path.digest.txt`, a plain-text
-  companion: the line `source: <file>:<line>` where `save` was called (the
-  file relative to the companion's folder), a `file:` line per PDF, and
-  every value the figure plots, one per line. Track the companions in git
+  companion: the line `source: <file>:<line>` where `save` was called, the
+  line `created: <file>:<line>` where the figure was created (each file
+  relative to the companion's folder), a `file:` line per PDF, and every
+  value the figure plots, one per line. Track the companions in git
   and ignore the PDFs (`*.pdf` in the figures folder's `.gitignore`), so a
   change to a figure shows as a diff of its values. Read a figure's data
   from its companion (`render-digest figure <file>.pdf` prints it for a
   PDF or a variant such as `path_slides.pdf`), never from the PDF, which
   holds none.
-- Call `save` in the cell or script that draws the figure: the source line
-  names the first caller outside figtools, so a wrapper of your own
-  records its own line. In a notebook kernel, as in a Quarto render, it
-  names the document holding the calling cell: the one Quarto names, else
-  a `.py` or `.qmd` in the working directory. A cell found in no document,
-  or in two places (two identical cells; outside Quarto, a copy of the
-  document in the same folder), gets no source line.
+- The source line names the first caller of `save` outside figtools, so a
+  wrapper of your own records its own line. The creation line names the
+  innermost line of your code that was running when pyplot created the
+  figure (`plt.subplots`, `panels`), past figtools, matplotlib and other
+  libraries, so figures drawn in functions of their own and saved in one
+  loop each name their function; a helper of your own that creates every
+  figure names itself. `setup()` arms the creation record: a figure created
+  before it, or not through pyplot, has no creation line. In a notebook
+  kernel, as in a Quarto render, both lines name the document holding the
+  cell: the one Quarto names, else a `.py` or `.qmd` in the working
+  directory. A cell found in no document, or in two places (two identical
+  cells; outside Quarto, a copy of the document in the same folder), gets
+  no line.
 - The companion is rewritten only when its text changes other than in the
-  line number of the call, so after code moves within its file the
-  recorded line is a hint: look near it for the `save` that names the
-  figure. Rerunning unchanged code leaves the companion as it is.
+  line numbers of the call and of the creation, so after code moves within
+  its file a recorded line is a hint: look near it. Rerunning unchanged
+  code leaves the companion as it is.
 - Each PDF carries a fingerprint of what drew it (the figure, the
   rcParams, the fonts, the matplotlib and figtools versions, the target,
   its width, the digest choice and the calling file), and `save` leaves a
