@@ -4,7 +4,7 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
-## Unreleased
+## 0.13.0 (2026-12-30)
 
 `label_lines_inside` names lines in the plot, each name beside its own line
 and all at the same distance from their lines, for figures whose right
