@@ -2500,6 +2500,439 @@ def test_a_continuous_contour_surface_is_a_field_to_other_labels():
     plt.close(fig)
 
 
+# --- naming lines inside the panel --------------------------------------------------
+
+def _white(name, line, half=True):
+    """The white between a drawn name and a line, in points, worked out from
+    the letters' outlines and the line's own points rather than from the
+    placement's grids: from each point's width of the letters, the distance
+    to the line's edge, averaged over the nearer half; the least with
+    `half=False`."""
+    fig, ax = name.get_figure(), name.axes
+    points = 72 / fig.dpi
+    x, y = name.get_transform().transform(name.get_position()) * points
+    path = matplotlib.textpath.TextPath((0, 0), name.get_text(), prop=name.get_fontproperties())
+    width = matplotlib.textpath.text_to_path.get_text_width_height_descent(
+        name.get_text(), name.get_fontproperties(), False)[0]
+    large = matplotlib.transforms.Affine2D().scale(50)   # curves are cut to the pixel
+    ink = np.vstack([ft._densify(r / 50, 0.2) for r in path.to_polygons(large)]) + (x - width / 2, y)
+    drawn = ft._densify(ax.transData.transform(line.get_xydata()) * points, 0.2)
+    gap = np.sqrt(((ink[:, None] - drawn[None]) ** 2).sum(axis=2)).min(axis=1) - line.get_linewidth() / 2
+    column = np.floor(ink[:, 0]).astype(int)
+    columns = np.sort([gap[column == c].min() for c in np.unique(column)])
+    return float(columns[:(len(columns) + 1) // 2].mean() if half else columns[0])
+
+
+def _lines(size=(5.9, 3.2), **named):
+    """A figure of the series given by name, over 2000 to 2024."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=size)
+    x = np.arange(2000, 2025)
+    for label, y in named.items():
+        ax.plot(x, np.broadcast_to(y, x.shape), label=label)
+    return fig, ax, x
+
+
+YEAR = np.arange(25.0)
+
+
+def test_names_sit_at_one_distance_from_level_and_sloping_lines():
+    """The complaint the function answers: at one offset, a name over a
+    level line looks much nearer than one touching a steep line at a corner.
+    The distances are measured here anew, and names with and without letters
+    below the baseline are among them."""
+    fig, ax, _ = _lines(Level=30, Gap=22, Rising=YEAR * 0.9, Falling=52 - YEAR * 0.8)
+    names = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    gaps = [_white(t, ln) for t, ln in zip(names, ax.lines)]
+    assert max(gaps) - min(gaps) < 0.8, gaps
+    assert all(5.8 < g < 7.5 for g in gaps), gaps   # 0.6 of the text size is 6.3
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('kink', [0, 0.5, 1, 2])
+def test_no_letter_comes_near_enough_its_line_to_seem_to_touch(kink):
+    """The common distance is an average, which a corner of a name on a
+    slope, or a kink in the line under one letter, can undercut: beside it,
+    no letter comes nearer than 0.4 of the text size. The kinks come every
+    third year, closer than any name is wide, so no place is free of them."""
+    bump = kink * (YEAR % 3 == 0)
+    fig, ax, _ = _lines(Unemployment=10 + bump, Inactivity=30 - bump,
+                        Rising=34 + YEAR * 1.3 + bump, Falling=100 - YEAR * 1.5)
+    names = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    for t, ln in zip(names, ax.lines):
+        assert _white(t, ln, half=False) > 0.4 * t.get_fontsize() - 0.15, t.get_text()
+    plt.close(fig)
+
+
+def test_a_line_end_pointing_at_the_middle_of_a_letter_is_kept_off_it():
+    """A name put by hand just past its line's end, level with it, would have
+    the tip between its first letter's foot and head: near, though far from
+    both. It moves up or down until the letter is clear."""
+    ft.setup()
+    fig = plt.figure(figsize=(6, 3), layout='none')
+    ax = fig.add_axes([0, 0, 1, 1])   # 432 points across, 43.2 to a unit
+    ax.axis('off')
+    ax.plot([0, 4], [5, 5], label='Hill')
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    font = matplotlib.font_manager.FontProperties(size=ft._text_size())
+    width = matplotlib.textpath.TextPath((0, 0), 'Hill', prop=font).get_extents().width
+    past = 4 + (3.5 + width / 2) / 43.2   # the first letter 3.5 points past the tip's middle
+    (name,) = ft.label_lines_inside(ax, at={'Hill': past})
+    assert ft.collisions(fig) == []
+    assert _white(name, ax.lines[0], half=False) > 0.4 * name.get_fontsize() - 0.15
+    plt.close(fig)
+
+
+def test_where_every_place_is_steep_the_other_names_stand_back_too():
+    """A name that cannot come near sets the distance of the rest, up to a
+    limit: the name of a level line stands farther off beside a steep line's
+    than alone, and never beyond the limit."""
+    fig, ax, _ = _lines(Level=5)
+    (alone,) = ft.label_lines_inside(ax)
+    fig.canvas.draw()
+    near = _white(alone, ax.lines[0])
+    plt.close(fig)
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.2))
+    ax.plot([0, 10], [5, 5], label='Level')
+    ax.plot([4, 5], [6, 60], label='A long name for a steep line')
+    level, steep = ft.label_lines_inside(ax)
+    fig.canvas.draw()
+    far = _white(level, ax.lines[0])
+    assert near + 1.5 < far < level.get_fontsize() + 0.5
+    assert _white(steep, ax.lines[1]) > far
+    plt.close(fig)
+
+
+def test_each_name_is_nearest_its_own_line_and_away_from_the_crossing():
+    fig, ax, _ = _lines(Exports=10 + YEAR * 0.8, Imports=30 - YEAR * 0.8, Services=12 + YEAR * 0.1)
+    names = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    for t, own in zip(names, ax.lines):
+        assert t.get_color() == own.get_color()
+        others = [_white(t, ln, half=False) for ln in ax.lines if ln is not own]
+        assert min(others) >= 1.4 * _white(t, own, half=False), t.get_text()
+    crossing = ax.transAxes.inverted().transform(ax.transData.transform((2012.5, 20)))
+    for t in names[:2]:
+        assert np.hypot(*(np.array(t.get_position()) - crossing)) > 0.15
+    plt.close(fig)
+
+
+def test_names_keep_clear_of_rules_spans_and_other_texts():
+    """Tighter than `collisions`, which lets a label across a rule or a
+    span's edge: a name in the plot has the whole line to choose from."""
+    fig, ax, _ = _lines(Services=100 + YEAR, Farming=100 - YEAR * 0.7)
+    names = ft.label_lines_inside(ax)   # before the furniture, which it still dodges
+    ft.refline(ax, 104, '2000 level')
+    ft.shade(ax, 2008, 2012, 'recession')
+    ax.text(2008.5, 119, 'a note over the line')
+    assert ft.collisions(fig) == []
+    r = fig.canvas.get_renderer()
+    boxes = [ft._box(t, r, ax.transAxes.inverted()) for t in names]
+    rule = ax.transAxes.inverted().transform(ax.transData.transform((2000, 104)))[1]
+    edges = [ax.transAxes.inverted().transform(ax.transData.transform((x, 100)))[0] for x in (2008, 2012)]
+    for b in boxes:
+        assert 0 < b.x0 and b.x1 < 1 and 0 < b.y0 and b.y1 < 1
+        assert not b.y0 < rule < b.y1
+        assert not any(b.x0 < e < b.x1 for e in edges)
+    plt.close(fig)
+
+
+def test_no_rule_runs_between_a_name_and_its_line():
+    """Above this line there is room only past the rule just over it, from
+    where the name would seem to be the rule's."""
+    fig, ax, _ = _lines(Coast=9.6, Capital=30)
+    ft.refline(ax, 10)
+    coast, _ = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    assert ax.transData.inverted().transform(ax.transAxes.transform(coast.get_position()))[1] < 9.6
+    plt.close(fig)
+
+
+def test_no_other_label_moves_for_a_name_inside():
+    """The names give way to every other text, whichever helper is called
+    first; were both to dodge, they would chase each other between draws."""
+    def draw(first):
+        fig, ax, x = _lines(North=YEAR * 0.5, South=10 - YEAR * 0.3)
+        if first:
+            ft.label_lines_inside(ax)
+        (shade,) = ft.band(ax, x, YEAR * 0 + 13, YEAR * 0 + 20, color='0.5')
+        texts = [ft.label_area(ax, shade, 'safe')[0], ft.refline(ax, 5, 'par')[1],
+                 *ft.key(ax, [('North', ft.PALETTE[0])]), *ft.label_lines(ax, texts=['12', '3'])]
+        assert ft.collisions(fig) == []
+        inv = ax.transAxes.inverted()
+        boxes = [ft._box(t, fig.canvas.get_renderer(), inv).extents for t in texts]
+        plt.close(fig)
+        return np.array(boxes)
+
+    np.testing.assert_allclose(draw(True), draw(False), atol=1e-3)
+
+
+def test_the_ends_take_values_while_the_names_stand_inside():
+    fig, ax, _ = _lines(North=YEAR * 0.5, South=10 - YEAR * 0.3)
+    names = ft.label_lines_inside(ax)
+    ends = ft.label_lines(ax, texts=['12.0', '2.8'])
+    assert ft.collisions(fig) == []
+    assert [t.get_text() for t in names] == ['North', 'South']
+    assert [t.get_text() for t in ends] == ['12.0', '2.8']
+    panel = digest.describe(fig)['panels'][0]
+    assert [s['label'] for s in panel['series']] == ['North', 'South']
+    assert 'points' not in panel and 'notes' not in panel   # the names are the series'
+    plt.close(fig)
+    # Naming each line in both places is refused, in either order.
+    fig, ax, _ = _lines(North=YEAR)
+    ft.label_lines_inside(ax)
+    with pytest.raises(ValueError, match='named twice; pass texts='):
+        ft.label_lines(ax)
+    plt.close(fig)
+    fig, ax, _ = _lines(North=YEAR)
+    ft.label_lines(ax)
+    with pytest.raises(ValueError, match='already names these lines'):
+        ft.label_lines_inside(ax)
+    plt.close(fig)
+
+
+def _bundle(apart=0.4):
+    """Five lines a few points apart: the middle ones leave a name no room."""
+    return _lines(size=(4, 2.4), **{n: YEAR * 0.5 + i * apart for i, n in
+                                    enumerate(['one', 'two', 'three', 'four', 'five'])})
+
+
+def test_a_name_with_no_place_is_reported_and_never_silent(tmp_path):
+    fig, ax, _ = _bundle()
+    ft.label_lines_inside(ax)
+    with pytest.warns(UserWarning) as caught:
+        fig.canvas.draw()   # a figure only shown, never checked
+    assert any(re.match(r"label_lines_inside: 'three' .*with at=", str(w.message)) for w in caught)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')   # the check and `save` report; they do not warn as well
+        found = ft.collisions(fig)
+        with pytest.raises(RuntimeError, match='label/place'):
+            ft.save(fig, tmp_path / 'bundle', targets=('paper',), widths={'paper': 4})
+    assert not list(tmp_path.glob('*.pdf'))
+    lost = [what for _, kind, what in found if kind == 'label/place']
+    assert any(what.startswith("'three' ") for what in lost)
+    assert not any(what.startswith(("'one' ", "'five' ")) for what in lost)   # the outer two have room
+    plt.close(fig)
+
+
+def test_collisions_measures_a_name_inside_as_any_other_label():
+    """Nothing about these names is taken on trust: moved over its own line,
+    or out of the panel, with its placement stopped, a name is reported."""
+    fig, ax, _ = _lines(North=YEAR, South=30 - YEAR)
+    north, _ = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    fig._figtools_jobs.clear()
+    on_line = ax.transAxes.inverted().transform(ax.transData.transform((2005, 5)))
+    north.set_position(on_line)
+    assert (0, 'label/line', "'North' over the 'North' line") in ft.collisions(fig)
+    north.set_position((0.5, 1.02))
+    assert 'label/outside' in {kind for _, kind, _ in ft.collisions(fig)}
+    plt.close(fig)
+
+
+def test_at_places_one_name_and_leaves_the_others_automatic():
+    def centres(at=None):
+        fig, ax, _ = _lines(North=20 + YEAR * 0.1, South=10 - YEAR * 0.1)
+        names = ft.label_lines_inside(ax, at=at)
+        assert ft.collisions(fig) == []
+        out = [ax.transData.inverted().transform(ax.transAxes.transform(t.get_position())) for t in names]
+        gap = _white(names[0], ax.lines[0])
+        plt.close(fig)
+        return out, gap
+
+    (_, south), gap = centres()
+    for at, side in (({'North': 2004}, None), ({'North': (2004, 'below')}, -1),
+                     ({'North': (2004, 'above')}, 1), ({'North': 'below'}, -1)):
+        (moved, other), by_hand = centres(at)
+        if at['North'] != 'below':
+            assert moved[0] == pytest.approx(2004, abs=0.05)
+        if side:
+            assert np.sign(moved[1] - (20 + (moved[0] - 2000) * 0.1)) == side
+        assert by_hand == pytest.approx(gap, abs=0.6)   # still at the common distance
+        np.testing.assert_allclose(other, south, atol=1e-6)
+
+
+def test_at_overrules_judgement_but_not_the_check():
+    """By hand a name may stand on a rule or by another line, where the
+    automatic placement would not put it; over a line it is still reported."""
+    fig, ax, _ = _lines(North=20, South=10)
+    ft.refline(ax, 2010, axis='x')
+    ft.label_lines_inside(ax, at={'North': 2010})
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    fig, ax, _ = _bundle(apart=1.2)   # nowhere at that year is clear of the lines
+    ft.label_lines_inside(ax, at={'three': 2012})
+    assert (0, 'label/place', "'three' has no room at the place given for it") in ft.collisions(fig)
+    plt.close(fig)
+
+
+def test_at_reads_dates_and_categories():
+    ft.setup()
+    fig, (a, b) = plt.subplots(1, 2, figsize=(7, 3))
+    days = np.arange('2020-01', '2022-01', dtype='datetime64[M]')
+    a.plot(days, np.exp(np.linspace(0, 5, 24)), label='Cases')
+    a.set_yscale('log')
+    a.xaxis.set_major_locator(matplotlib.dates.YearLocator())
+    b.plot(['20s', '30s', '40s', '50s'], [1, 2, 3, 3], label='Wages')
+    (cases,) = ft.label_lines_inside(a, at={'Cases': np.datetime64('2020-09-01')})
+    (wages,) = ft.label_lines_inside(b, at={'Wages': '40s'})
+    fig.canvas.draw()
+    x = a.transData.inverted().transform(a.transAxes.transform(cases.get_position()))[0]
+    assert x == pytest.approx(matplotlib.dates.date2num(np.datetime64('2020-09-01')), abs=6)
+    x = b.transData.inverted().transform(b.transAxes.transform(wages.get_position()))[0]
+    assert x == pytest.approx(2, abs=0.03)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('kw, error, message', [
+    ({'at': [2004]}, TypeError, 'at is a dict'),
+    ({'at': {'West': 2004}}, ValueError, "'West', the label of 0 lines; the lines are"),
+    ({'at': {'North': (2004, 'left')}}, ValueError, "'above' or 'below'"),
+    ({'at': {'North': (2004, 'below', 3)}}, ValueError, "'above' or 'below'"),
+    ({'at': {'North': 'middle'}}, ValueError, 'is no position on the x-axis'),
+    ({'texts': ['one']}, ValueError, '1 texts for 2 lines'),
+    ({'texts': ['one', ' ']}, ValueError, 'a blank name'),
+])
+def test_label_lines_inside_refuses_what_it_cannot_place(kw, error, message):
+    fig, ax, _ = _lines(North=1, South=2)
+    with pytest.raises(error, match=message):
+        ft.label_lines_inside(ax, **kw)
+    assert not ax.texts   # refused before anything was drawn
+    plt.close(fig)
+
+
+def test_label_lines_inside_refuses_what_label_lines_does():
+    fig, ax, x = _lines()
+    with pytest.raises(ValueError, match='no labelled lines'):
+        ft.label_lines_inside(ax)
+    ax.plot(x, YEAR, color='#0077BB', label='a')
+    ax.plot(x, YEAR + 9, color='#0077BB', label='b')
+    with pytest.raises(ValueError, match=r"label_lines_inside: series 'a' and 'b' are drawn alike"):
+        ft.label_lines_inside(ax)
+    ax.lines[1].set_linestyle('--')
+    ft.label_lines_inside(ax)
+    with pytest.raises(ValueError, match='already labelled'):
+        ft.label_lines_inside(ax)
+    plt.close(fig)
+
+
+def test_the_limits_make_room_only_while_they_autoscale():
+    """Autoscale leaves 5% of the panel above the top line, less than a name
+    needs, and lines close beneath may leave the top as the only place."""
+    def draw(by_hand):
+        fig, ax, _ = _lines(size=(5.9, 2.2), top=1.0, under=0.94, bottom=0.0)
+        if by_hand:
+            ax.set_ylim(-0.05, 1.05)
+        (top, *_) = ft.label_lines_inside(ax)
+        kinds = {kind for _, kind, _ in ft.collisions(fig)}
+        return fig, ax, top, kinds
+
+    fig, ax, top, kinds = draw(by_hand=False)
+    assert not kinds
+    assert ax.get_ylim()[1] > 1.06
+    above = ax.transData.inverted().transform(ax.transAxes.transform(top.get_position()))[1]
+    assert 1.0 < above < ax.get_ylim()[1]
+    limits = ax.get_ylim()
+    for _ in range(3):   # settled: another draw asks for no more
+        fig.canvas.draw()
+    assert ax.get_ylim() == limits
+    plt.close(fig)
+    fig, ax, top, kinds = draw(by_hand=True)
+    assert ax.get_ylim() == (-0.05, 1.05)
+    assert 'label/place' in kinds
+    plt.close(fig)
+
+
+def test_beside_a_line_with_a_band_the_distance_is_to_the_band():
+    fig, ax, x = _lines(Wages=YEAR * 0 + 10)
+    ax.plot(x, YEAR * 0 + 30, label='Hours')
+    ft.band(ax, x, YEAR * 0 + 28.5, YEAR * 0 + 31.5)   # no room for a name within
+    wages, hours = ft.label_lines_inside(ax, at={'Hours': 'below'})
+    assert ft.collisions(fig) == []
+    edge = matplotlib.lines.Line2D(x, YEAR * 0 + 28.5, lw=0)
+    assert _white(hours, edge) == pytest.approx(_white(wages, ax.lines[0]), abs=0.4)
+    plt.close(fig)
+
+
+def test_a_name_stands_beside_what_its_line_draws_not_across_a_gap():
+    """Between two stretches parted by missing values nothing is drawn, so a
+    name there would name nothing."""
+    y = np.where((YEAR > 5) & (YEAR < 21), np.nan, 10.0)
+    fig, ax, _ = _lines(Survey=y, Register=YEAR * 0.2)
+    survey, _ = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    b = ft._box(survey, fig.canvas.get_renderer(), ax.transAxes.inverted())
+    x0, x1 = (ax.transData.inverted().transform(ax.transAxes.transform((x, 0)))[0] for x in (b.x0, b.x1))
+    assert x0 < 2005 or x1 > 2021
+    plt.close(fig)
+
+
+def test_a_long_name_breaks_where_it_has_no_room_whole():
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(2.6, 2.6))
+    ax.plot([0, 1, 2], [0, 3, 0], label='Employment of the self-employed')
+    ax.set_ylim(0, 6)
+    (name,) = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    assert '\n' in name.get_text()
+    assert ' '.join(name.get_text().split()) == 'Employment of the self-employed'
+    plt.close(fig)
+
+
+def test_save_places_the_names_at_each_size_and_leaves_the_files_current(tmp_path, monkeypatch):
+    def draw():
+        plt.close('all')
+        fig, ax, _ = _lines(Exports=10 + YEAR * 0.8, Imports=30 - YEAR * 0.8, Services=2 + YEAR * 0.1)
+        ft.label_lines_inside(ax)
+        return fig
+
+    def state(f):
+        return [(t.get_text(), t.get_position()) for t in f.axes[0].texts]
+
+    seen = []   # (width drawn, for a file, before, after)
+    plain = matplotlib.figure.Figure.draw
+
+    def spy(self, renderer):
+        before = state(self)
+        drawn = plain(self, renderer)
+        seen.append((self.get_size_inches()[0], self in ft._writing, before, state(self)))
+        return drawn
+
+    fig = draw()
+    monkeypatch.setattr(matplotlib.figure.Figure, 'draw', spy)
+    paths = ft.save(fig, tmp_path / 'trade', png=100, retouch=True)
+    monkeypatch.setattr(matplotlib.figure.Figure, 'draw', plain)
+    files = {w: [s for s in seen if s[0] == w and s[1]] for w in (5.9, 4.1)}
+    for drawn in files.values():   # each file shows the names where the check put them
+        assert len(drawn) >= 2 and all(before == after == drawn[0][2] for *_, before, after in drawn)
+    assert files[5.9][0][2] != files[4.1][0][2]   # worked out anew at each size
+    before = {p: p.stat().st_mtime_ns for p in paths[:4]}
+    ft.save(draw(), tmp_path / 'trade', png=100)
+    assert {p: p.stat().st_mtime_ns for p in paths[:4]} == before
+    reopened = ft.load(tmp_path / 'trade.pkl')
+    ft.save(reopened, tmp_path / 'reopened', targets=('slides',))
+    plt.close('all')
+
+
+def test_the_grids_the_names_are_placed_on_agree_with_direct_computation():
+    rng = np.random.default_rng(0)
+    pts = rng.uniform(0, 30, (12, 2)).round()
+    grid = ft._distances(pts, (31, 31), 40)
+    gx, gy = np.meshgrid(np.arange(31), np.arange(31))
+    direct = np.sqrt((gx[..., None] - pts[:, 0]) ** 2 + (gy[..., None] - pts[:, 1]) ** 2).min(axis=2)
+    np.testing.assert_allclose(grid, direct, atol=1e-4)
+    star = rng.uniform(-5, 35, (15, 2))   # crosses itself and the grid's edge
+    hole = np.array([[10.3, 10.2], [20.1, 10.4], [20.2, 20.3], [10.1, 20.4]])
+    rings = [np.vstack([r, r[:1]]) for r in (star, hole)]
+    inside = ft._inside([matplotlib.path.Path(r) for r in rings], np.column_stack([gx.ravel(), gy.ravel()]))
+    assert (ft._filled(rings, (31, 31)) == inside.reshape(31, 31)).all()
+
+
 # --- palette ----------------------------------------------------------------------
 
 def test_the_colour_cycle_runs_through_all_seven_colours():

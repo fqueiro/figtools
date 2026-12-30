@@ -103,6 +103,7 @@ The scripts run with the tests, which fail if any label collides.
 | ![Raw and adjusted pay gaps by industry, a filled and a hollow dot joined by a line in each row](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/dumbbell.png)<br>Dumbbell: two measurements per row, told apart by fill ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/dumbbell.py)) | ![Bin means of log wages against firm size, with a fitted line](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/binned_scatter.png)<br>Binned scatter net of a control, with the fitted slope ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/binned_scatter.py)) |
 | ![Sixteen industry names placed at their values, with a fitted line and a note giving N and R squared](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/labelled_scatter.png)<br>Scatter in which each name is the mark ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/labelled_scatter.py)) | ![A scatter of regions with six of them named, one name joined to its point by a leader](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/named_points.png)<br>A few points named, each label clear of every point ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/named_points.py)) |
 | ![Four panels of unemployment by age group, the three groups named once by coloured words in the first panel](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/small_multiples.png)<br>Small multiples with the series named once ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/small_multiples.py)) | ![Occupational choice by wealth and ability: wage work, credit-constrained entrepreneurs and entrepreneurs at full scale, each region named inside it](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/region_map.png)<br>A region map, each region named inside it ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/region_map.py)) |
+| ![Output per person in three regions relative to the national average, each region named beside its line in the plot and its last value printed in the margin](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/names_inside.png)<br>Lines named in the plot, their end values in the margin ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/names_inside.py)) | |
 
 ## Direct labels
 
@@ -118,6 +119,29 @@ such a figure warns and switches the layout engine off. A label wider than
 a fifth of the figure is broken at spaces into two or three balanced
 lines, decided again at each output size; a label broken by hand, with a
 newline, is kept as written.
+
+The margin is sometimes wanted for something else, such as the lines' end
+values, and `label_lines_inside` then names the lines in the plot, each
+name beside its own line. Placing such names by hand gives uneven results:
+at one offset, a name over a level line sits close along its whole width,
+while one beside a steep line touches at a corner and leaves the rest far
+away, so the first looks much nearer. The function therefore measures the
+distance as the eye seems to, as the white between the letters and the
+line, averaged over the half of the name nearest the line, and gives every
+name in the panel the same one, 0.6 of the text size. An average can hide
+a corner of the name, or a kink in the line, that all but touches, so no
+letter comes nearer its line than 0.4 of the text size either. A name goes
+where its line lets it come that near, which favours level stretches;
+where some line has none, the other names stand back to match, up to the
+text size. A name is
+accepted only where every other line is at least half as far again as its
+own, so never at a crossing, and where it clears the texts, rules, shaded
+spans and shapes already there. One that has no such place is drawn where
+it comes closest, with a warning, and `collisions` reports it. `at` gives
+one name its place by hand, `at={'North': 2004}` or
+`{'North': (2004, 'below')}`, and leaves the distance and the other names
+automatic. `label_lines(ax, texts=values)` writes the end values beside
+names placed this way.
 
 Where line ends crowd, as in small multiples, `key` stacks the names in a
 free corner, each word in its series' colour. `label_points` names some
@@ -141,7 +165,9 @@ measures it. It returns one `(panel, kind, description)` tuple per problem,
 and an empty list when the figure is clean. The kinds are
 `'label/label'`, `'label/line'`, `'label/marker'`, `'label/shape'`,
 `'label/outside'` (a rule's label outside its panel), `'label/area'` (an
-area's name that found no spot, its area showing nowhere in the panel) and
+area's name that found no spot, its area showing nowhere in the panel),
+`'label/place'` (a line's name that `label_lines_inside` found no
+acceptable place for, even if it touches nothing) and
 `'text/edge'` (text that runs off the figure). It measures every piece of text, a legend
 or a key built from offset boxes counting as one label, against other
 text, plotted lines and contour lines, scatter markers at their drawn size
@@ -477,8 +503,8 @@ with colour-blindness can tell apart, with black in place of its grey:
 seven colours, which series receive in the same order in every figure.
 Up to four series, the colour alone identifies each; past four, the labels
 carry the identification. Since a label names its series by colour,
-`label_lines` raises an error when two lines it would name cannot be told
-apart by colour, line style and marker, as happens to the eighth series of
+`label_lines` and `label_lines_inside` raise an error when two lines they
+would name cannot be told apart by colour, line style and marker, as happens to the eighth series of
 an unstyled plot. A `key`'s colours are chosen by hand, and its entries may
 share a colour when their words tell them apart. Grey is kept for
 everything that is not data: rules, the grid, shaded periods, notes.
@@ -521,8 +547,10 @@ with `ax.set_title`, names what tells the panels of a figure apart, such
 as a group or a scenario, which the caption names only once.
 
 **Limits left to autoscale.** A helper moves an axis limit only while that
-limit autoscales: `label_lines` ends the panel at the data, and a rule's
-label at the top of the data raises the top to fit. A limit set by hand,
+limit autoscales: `label_lines` ends the panel at the data, a rule's
+label at the top of the data raises the top to fit, and
+`label_lines_inside` makes room above the top line or below the bottom one
+when a name has no place elsewhere. A limit set by hand,
 such as a scale shared across figures, is never moved. A rule's label that
 then does not fit on its usual side goes to the other side of the rule, or
 stays outside the panel for the check to report.
@@ -558,6 +586,7 @@ work as they are.
 | `setup(base=11, digest=True)` | Applies the style to the whole process. Call it once, before any figure. |
 | `style(base=11, digest=True)` | The same as `setup` inside a `with` block, undone on leaving. |
 | `label_lines(ax)` | Names each line at its end, in its colour, in the margin. Call it once per axes, after every series. |
+| `label_lines_inside(ax, at=None)` | Names each line in the plot, beside the line, every name at the same distance; `at={'North': 2004}` places one by hand. For figures whose margin holds the lines' end values, or whose line ends crowd. |
 | `label_points(ax, x, y, labels)` | Names some points of a scatter, each label moved clear of the others, of the points and of the lines. |
 | `label_last(ax, x, y, text, color)` | One direct label, for a series drawn without a line. |
 | `key(ax, entries)` | Coloured names stacked in a free corner, for small multiples or crowded line ends. |

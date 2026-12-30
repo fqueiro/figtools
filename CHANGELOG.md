@@ -4,6 +4,48 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
+## Unreleased
+
+`label_lines_inside` names lines in the plot, each name beside its own line
+and all at the same distance from their lines, for figures whose right
+margin is wanted for the lines' end values or whose line ends crowd. Code
+written for 0.12 runs unchanged.
+
+### Changes that alter figures
+
+- None alters a figure drawn with 0.12. The first run after upgrading writes
+  every PDF once more, as after any upgrade, since the fingerprint `save`
+  compares includes figtools' version.
+
+### Other changes
+
+- `label_lines_inside(ax, at=None, texts=None, fontsize=None)` names each
+  line that carries a label inside the panel, horizontally, in the line's
+  colour. The distance between a name and its line is the white between the
+  letters and the line's edge, averaged over the half of the name nearest
+  the line, so that a name over a level line and one beside a sloping line
+  look equally near; it is 0.6 of the text size, or more for the whole
+  panel, up to the text size, where some line has no stretch level enough.
+  No letter comes nearer its line than 0.4 of the text size, so that no
+  corner of a name and no kink in a line seems to touch. A name is
+  accepted only where every other line is at least half as far again as its
+  own, clear of lines, markers, texts, shapes, rules and the edges of shaded
+  spans. The names are placed when the figure is drawn and again at each
+  size `save` writes, give way to every other label, and break into two or
+  three lines where they have no room whole. Where a name has no place
+  elsewhere, the limit above the top line or below the bottom one makes room
+  for it while the y-axis autoscales.
+- A name with no acceptable place is drawn where it comes closest and
+  reported: drawing the figure warns, `collisions` lists it under a new
+  kind, `'label/place'`, and `save` refuses the figure.
+- `at` places one name by hand and leaves the others automatic:
+  `at={'North': 2004}`, `'above'`, `'below'` or `(2004, 'below')`.
+- `label_lines(ax, texts=values)` writes the lines' end values in the margin
+  of a figure whose names are inside; without `texts` it raises there, since
+  each line would be named twice.
+- The gallery gains a figure with the names inside and the end values in the
+  margin.
+
 ## 0.12.0 (2026-12-16)
 
 `label_area` names a filled area in place: a band, or a region of a map of

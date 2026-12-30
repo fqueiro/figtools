@@ -597,8 +597,9 @@ def _panel(ax, cap=SERIES_CAP):
         if not t.get_visible():
             continue
         txt = ' '.join(str(t.get_text()).split())
-        # Direct line labels (label_lines) repeat the series names, and an
-        # area's name (label_area) is the name of its series.
+        # Direct line labels (label_lines, label_lines_inside) repeat the
+        # series names, and an area's name (label_area) is the name of its
+        # series.
         if (not txt or getattr(t, '_figtools_text', None) is not None
                 or getattr(t, '_figtools_area', False)):
             continue

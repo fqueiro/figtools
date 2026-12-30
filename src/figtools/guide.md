@@ -73,6 +73,21 @@ Regression coefficients:
   without a line, and `key` stacks coloured names in a corner where line
   ends crowd, as in small multiples (name the series once, in the first
   panel).
+- `label_lines_inside(ax)` names each line in the plot instead, beside the
+  line. Use it where the right margin is wanted for the lines' end values,
+  `ft.label_lines(ax, texts=['12%', '−3%'])` in the order plotted, or where
+  the line ends crowd. It finds each name a place clear of everything drawn
+  and nearest its own line, all at one distance from their lines (0.6 of the
+  text size on average, no letter nearer than 0.4), at each size `save`
+  writes. A name between two lines needs them about 23 points apart at the
+  default text size, so in short panels, as in small multiples, use `key` or
+  a taller figure. Never place a line's name by hand with `ax.text` or
+  `ax.annotate`. To move one name, give its place and leave the rest
+  automatic: `at={'North': 2004}` (the x to centre it on), `'below'`,
+  `'above'` or `(2004, 'below')`, under the line's label. When a name has no
+  acceptable place, drawing the figure warns, the check reports
+  `'label/place'` and `save` refuses the figure: go back to `label_lines`
+  or `key`, make the figure larger, or place that name with `at`.
 - Name a filled area inside it with `label_area`: a band,
   `ft.label_area(ax, shade, 'gap')` with `(shade,) = ft.band(...)` or the
   result of `fill_between`, or a layer of a filled contour map,
@@ -83,17 +98,17 @@ Regression coefficients:
   Never place an area's name by hand with `ax.text`, and never name it
   with a key entry in a colour of its own: the digest would give the name
   to whichever series is drawn in that colour.
-- Series take the seven colours of `ft.PALETTE` in order. `label_lines`
-  raises when two lines it names cannot be told apart, so past seven series
-  give each line its own colour, dash pattern or marker. `key` entries may
-  share a colour when their words tell them apart ('WCDE, solid';
-  'census rounds, dashed').
+- Series take the seven colours of `ft.PALETTE` in order. `label_lines` and
+  `label_lines_inside` raise when two lines they name cannot be told apart,
+  so past seven series give each line its own colour, dash pattern or
+  marker. `key` entries may share a colour when their words tell them apart
+  ('WCDE, solid'; 'census rounds, dashed').
 - Text sizes come from `setup(base=...)` alone; pass no font size by hand.
   For slides, raise the base.
 - Axis limits are left to autoscale; a limit set by hand states its reason
   in a comment. Helpers move a limit only while it autoscales (ending the
   panel at the data for direct labels, raising the top to fit a rule's
-  label); a limit set by hand, such as a scale shared across figures, is
+  label, making room above or below for a line's name inside); a limit set by hand, such as a scale shared across figures, is
   never moved. A rule's label that then does not fit on its usual side goes
   to the other side of the rule, or is left outside the panel for the check
   to report.

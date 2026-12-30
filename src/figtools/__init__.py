@@ -22,7 +22,9 @@ The choices are inspired by Kieran Healy's *Data Visualization*:
     hang in the figure margin beyond the panel, the way ggplot draws them
     with clipping off: the panel stays the data region, and the layout
     engine reserves the space the labels need rather than the axis being
-    stretched to hold them.
+    stretched to hold them. Where that margin is wanted for the lines' end
+    values, `label_lines_inside` puts the names in the plot, each beside its
+    line.
   * Reference lines, shaded bands and filled areas annotated in place
     ("parity", "fragile data", the regions of a map) rather than left for
     the reader to infer.
@@ -133,6 +135,7 @@ __all__ = [
     'label_area',
     'label_last',
     'label_lines',
+    'label_lines_inside',
     'label_points',
     'label_scatter',
     'load',
@@ -539,6 +542,19 @@ def _data_lines(ax):
             and not getattr(ln, '_figtools_refcurve', False)]
 
 
+def _settled_texts(ax):
+    """The texts on `ax` that a label being placed keeps clear of: all but
+    the names `label_lines_inside` wrote.
+
+    Those have the whole length of their line to choose from, where a rule's
+    label, an area's name or a margin label has a few spots, so they are the
+    ones that give way: they dodge every other text, and no other text
+    dodges them. Were both to dodge, the two would chase each other from
+    one draw to the next.
+    """
+    return [t for t in ax.texts if not getattr(t, '_figtools_beside', False)]
+
+
 def refcurve(ax, x: ArrayLike, y: ArrayLike, lw=1.0, **kw):
     """Draw a background reference curve: a fit, a 45-degree line, a bound.
 
@@ -895,7 +911,14 @@ def _box(artist, renderer, inv):
     has been moved off its line would measure as tall as its own leader and
     then dodge things it does not touch. Only the text occupies space a reader
     can collide with, so only the text is measured.
+
+    A name `label_lines_inside` wrote is measured by its letters as drawn,
+    since it is placed by them: matplotlib's extent keeps room under every
+    text for a p or a g, which would hold a name without one a step farther
+    above its line than the rest.
     """
+    if getattr(artist, '_figtools_beside', False):
+        return Bbox.union(_letter_boxes(artist, renderer, inv))
     if isinstance(artist, mpl.text.Annotation):
         artist.update_positions(renderer)
     return mpl.text.Text.get_window_extent(artist, renderer).transformed(inv)
@@ -1096,6 +1119,8 @@ def _on_draw(event):
             fig.canvas.draw()
     finally:
         fig._figtools_depth = depth
+    if depth == 0 and fig not in _quiet:
+        _warn_astray(fig)
 
 
 def _defer(ax, job):
@@ -1212,6 +1237,22 @@ def _look(line):
             None if dashes is None else tuple(dashes), str(marker))
 
 
+def _refuse_alike(lines, helper):
+    """Raise ValueError when two of `lines` are drawn alike, since a name in
+    a line's colour could then mean either; `helper` is who asks."""
+    drawn = {}
+    for ln in lines:
+        look = _look(ln)
+        if look in drawn:
+            raise ValueError(
+                f'{helper}: series {drawn[look].get_label()!r} and '
+                f'{ln.get_label()!r} are drawn alike ({look[0]}, line style '
+                f'{look[1]!r}, marker {look[3]!r}), so their labels cannot '
+                'tell them apart; pass colours explicitly when plotting them '
+                '(or a line style or marker that differs)')
+        drawn[look] = ln
+
+
 def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     """Label each data line at its right-hand end, in the line's own colour.
 
@@ -1249,7 +1290,9 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     `gap` sets a minimum separation (axes fraction) over the measured one, for
     the occasional figure that wants the labels further apart than they
     strictly need to be. `texts` overrides the labels; `x` forces a common
-    label position.
+    label position. To write the lines' end values here and their names
+    beside the lines, call `label_lines_inside` as well and pass the values
+    as `texts`.
 
     Each label names its line by colour, so two lines drawn alike (one
     colour, one line style, one marker) are an error: past the seventh
@@ -1272,17 +1315,15 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     if texts is not None and len(texts) != len(lines):
         raise ValueError(f'label_lines: {len(texts)} texts for '
                          f'{len(lines)} lines')
-    drawn = {}
-    for ln in lines:
-        look = _look(ln)
-        if look in drawn:
-            raise ValueError(
-                f'label_lines: series {drawn[look].get_label()!r} and '
-                f'{ln.get_label()!r} are drawn alike ({look[0]}, line style '
-                f'{look[1]!r}, marker {look[3]!r}), so their labels cannot '
-                'tell them apart; pass colours explicitly when plotting them '
-                '(or a line style or marker that differs)')
-        drawn[look] = ln
+    # The names inside the panel do the naming, so the margin is free for
+    # something else, such as the lines' end values, but not for the names
+    # again.
+    if texts is None and any(getattr(t, '_figtools_beside', False) for t in ax.texts):
+        raise ValueError('label_lines: label_lines_inside already names these '
+                         'lines, and each would be named twice; pass texts= '
+                         'to write something else at their ends, such as '
+                         'their last values')
+    _refuse_alike(lines, 'label_lines')
 
     ends, starts = [], []
     for ln in lines:
@@ -1322,7 +1363,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     # avoid, so capture it before adding any of our own. The y-range is left
     # to autoscale: placement re-solves from the data anchors at every draw,
     # so a rule or a sibling panel's series added later just widens it.
-    fixed = list(ax.texts)
+    fixed = _settled_texts(ax)
 
     ax._figtools_labelled = True
     anns = []
@@ -1473,7 +1514,7 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
         raise ValueError(f'label_points: {len(colors)} colours for '
                          f'{len(labels)} labels')
 
-    fixed = list(ax.texts)
+    fixed = _settled_texts(ax)
     anns = []
     for xi, yi, text, c in zip(x, y, labels, colors):
         ann = ax.annotate(
@@ -1576,7 +1617,7 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     entries = list(entries)
     auto = loc == 'auto'
     order = _CORNERS if auto else [loc]
-    fixed = list(ax.texts)
+    fixed = _settled_texts(ax)
     # Provisional step for the pre-draw positions; the deferred placement
     # re-derives it from the measured text on every draw.
     ha, va, x0, y0, step = _corner(order[0], 0, 0, lineheight or 0.075,
@@ -1773,7 +1814,7 @@ def refline(ax, value, label=None, axis='y', where='auto', fontsize=None,
         return _Drawn([rule])
     auto = where == 'auto'
     start = (0.02 if axis == 'y' else 0.9) if auto else where
-    fixed = list(ax.texts)
+    fixed = _settled_texts(ax)
     if axis == 'y':
         ann = ax.annotate(label, xy=(start, value),
                           xycoords=('axes fraction', 'data'),
@@ -1819,7 +1860,7 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
     if label is None:
         return _Drawn([span])
     auto = where == 'auto'
-    fixed = list(ax.texts)
+    fixed = _settled_texts(ax)
     ann = ax.annotate(label, xy=(x0 + 0.5 * (x1 - x0), 0.97 if auto else where),
                       xycoords=('data', 'axes fraction'),
                       xytext=(0, 0), textcoords='offset points',
@@ -1958,25 +1999,44 @@ def _area_obstacles(ax, renderer, label, reach, scale):
     for _, _, outline in _shapes(ax) + _contour_layers(ax):
         curves += [_densify(ring) for ring in outline.to_polygons(closed_only=False)]
     for c in curves:
-        if not len(c):
-            continue
-        p = np.round(ax.transAxes.transform(c) * scale).astype(int) - (x0, y0)
-        p = p[(p[:, 0] >= 0) & (p[:, 0] < cols) & (p[:, 1] >= 0) & (p[:, 1] < rows)]
-        grid[p[:, 1], p[:, 0]] = True
+        if len(c):
+            _mark_points(grid, ax.transAxes.transform(c) * scale, x0, y0)
     pixels = mpl.transforms.IdentityTransform()
-    boxes = [_box(t, renderer, pixels).extents for t in ax.texts
+    boxes = [_box(t, renderer, pixels).extents for t in _settled_texts(ax)
              if t is not label and t.get_visible() and t.get_text().strip()]
     boxes += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]).extents
               for _, parts in _text_blocks(ax.get_children())]
     boxes += [b.transformed(ax.transAxes).extents for b in _marker_boxes(ax)]
-    for bx0, by0, bx1, by1 in np.array(boxes, float).reshape(-1, 4) * scale:
+    _mark_boxes(grid, np.array(boxes, float).reshape(-1, 4) * scale, x0, y0)
+    return _counts(grid), x0, y0
+
+
+def _mark_points(grid, pts, x0, y0):
+    """Mark in `grid` the cells holding `pts` (points); its first cell stands
+    for the point (x0, y0). What falls outside the grid is left out."""
+    rows, cols = grid.shape
+    p = np.round(pts).astype(int) - (x0, y0)
+    p = p[(p[:, 0] >= 0) & (p[:, 0] < cols) & (p[:, 1] >= 0) & (p[:, 1] < rows)]
+    grid[p[:, 1], p[:, 0]] = True
+
+
+def _mark_boxes(grid, boxes, x0, y0):
+    """Mark in `grid` every cell each box (left, bottom, right, top, in
+    points) touches, as `_mark_points` marks points."""
+    rows, cols = grid.shape
+    for bx0, by0, bx1, by1 in boxes:
         a, b = max(int(np.floor(bx0)) - x0, 0), min(int(np.ceil(bx1)) - x0, cols - 1)
         c, d = max(int(np.floor(by0)) - y0, 0), min(int(np.ceil(by1)) - y0, rows - 1)
         if a <= b and c <= d:
             grid[c:d + 1, a:b + 1] = True
+
+
+def _counts(grid):
+    """The summed-area table of a grid of marked cells."""
+    rows, cols = grid.shape
     table = np.zeros((rows + 1, cols + 1), np.int32)
     table[1:, 1:] = grid.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32)
-    return table, x0, y0
+    return table
 
 
 def _clear(field, cx, cy, hw, hh):
@@ -2140,10 +2200,11 @@ def _callout(w, h, anchor, outlines, field, panel, clear):
     return float(room[j]), float(x[j]), float(y[j])
 
 
-# Figures `save` is writing: while it draws a file, an area's name stays where
-# the check before it placed the name, so the PDF and the PNG show the
-# placement that passed, however each renderer lays the figure out. Kept
-# beside the figures, off them, so the fingerprint never sees it.
+# Figures `save` is writing: while it draws a file, an area's name, or a
+# line's inside the panel, stays where the check before it placed it, so the
+# PDF and the PNG show the placement that passed, however each renderer lays
+# the figure out. Kept beside the figures, off them, so the fingerprint never
+# sees it.
 _writing = weakref.WeakSet()
 
 
@@ -2216,6 +2277,797 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     return (text != before[2] or (anchor is not None) != before[3]
             or float(np.hypot(px - before[0][0], py - before[0][1])) > 0.5
             or float(np.hypot(tip[0] - before[1][0], tip[1] - before[1][1])) > 0.5)
+
+
+# How far a line's name inside the panel sits from its line, as a share of the
+# text size, by the measure of `_name_gap`: 6.3 points at the default size,
+# a little over the height of a small letter, near enough to belong to the
+# line and far enough to be read apart from it at print size. Where a line
+# leaves no level stretch a name cannot come that near, and the panel's other
+# names stand back with it, up to the second share, so that all look equally
+# far; farther than its own size a name over a level line would seem to float.
+_NAME_GAP = 0.6
+_NAME_GAP_MOST = 1.0
+
+# The least white between any letter of a name and its own line, as a share of
+# the text size: 4.2 points at the default size. The gap above is an average,
+# which a corner of the name on a slope, or a kink in the line under one
+# letter, can undercut by half and seem to touch. Chosen by eye on figures
+# enlarged five times: at 3 points, less than twice the width of a line, the
+# nearest letter still reads as joined to it, and at 4 it stands free. It is
+# larger than what `collisions` asks of a label, which only rules out an
+# overlap. Together with the gap, a name on a slope, held off by this, and one
+# over a level line, held off by that, come to about the same average.
+_NAME_LEAST = 0.4
+
+# The least points a name keeps from the panel's edge.
+_NAME_EDGE = 2.0
+
+
+def label_lines_inside(ax, at=None, texts=None, fontsize=None):
+    """Name each data line inside the panel, beside the line and in its
+    colour, every name at the same distance from its line.
+
+    The alternative to `label_lines`, for a figure whose right margin is
+    wanted for something else, such as the lines' end values
+    (`label_lines(ax, texts=values)` writes those), or whose line ends
+    crowd. Call it once per axes, after plotting every series. It names the
+    lines that carry a label, as `label_lines` does, and refuses two drawn
+    alike for the same reason.
+
+    The distance between a name and its line is the white between the
+    letters and the line's edge, averaged over the half of the name nearest
+    the line. Over a level line that is the plain gap. Against a sloping
+    line, where a name can touch at one corner and leave the rest far away,
+    it counts more than the corner, so equal distances look equal. It is 0.6
+    of the text size. No letter comes nearer its line than 0.4 of the text
+    size, whatever the average, so that neither a corner of the name nor a
+    kink in the line seems to touch. Letters are measured as drawn, so a
+    name with nothing below its baseline sits no farther above its line than
+    one with a p or a g. Each name goes where its line lets it come to the
+    common distance, which favours level stretches; when some line has none,
+    the other names stand back to match, up to the text size.
+
+    A name is accepted only where it is unmistakably its own line's, at
+    least half as far again from every other line as from its own, so never
+    at a crossing, and where it keeps clear of everything drawn: lines,
+    markers, the edges of shapes and shaded spans, reference rules and
+    curves, tick labels and every other text, which it dodges and which
+    never dodges it; nor may a rule run between it and its line. Beside a
+    line with a band in its colour, the band's edge stands for the line.
+    Among accepted places it prefers those away from other lines and texts
+    and off shaded ground. The names are placed
+    when the figure is drawn, and again at each size `save` writes. Where a
+    line runs along the top or the bottom of the panel, the limit there
+    moves to make room while the y-axis autoscales; a limit set by hand
+    stays. A name with no room on one line is broken into two or three.
+
+    A name with no acceptable place is drawn where it comes closest and
+    reported: drawing the figure warns, `collisions` lists it as
+    'label/place' and `save` refuses the figure. Name the lines at their
+    ends or in a `key` instead, make the figure larger, or place that name
+    by hand.
+
+    `at` places names by hand, as {line's label: place}, and leaves the
+    others automatic. A place is the x to centre the name on, in the units
+    plotted (a number, a date, a category), 'above' or 'below' the line, or
+    both, as (2004, 'below'). The distance to the line stays automatic. A
+    name given an x may stand on a rule, as near to another line as to its
+    own or, where the place is tight, nearer its line than the least above,
+    since the author has looked, but not over anything `collisions` measures. `texts` overrides the names, one per line in the order
+    plotted.
+
+    Returns the names.
+    """
+    fontsize = _text_size() if fontsize is None else fontsize
+    if any(getattr(t, '_figtools_beside', False) for t in ax.texts):
+        raise ValueError('label_lines_inside: this axes is already labelled; '
+                         'call label_lines_inside once per axes, after '
+                         'plotting every series')
+    lines = _plotted_lines(ax)
+    if not lines:
+        raise ValueError('label_lines_inside: no labelled lines on this axes')
+    if texts is not None and len(texts) != len(lines):
+        raise ValueError(f'label_lines_inside: {len(texts)} texts for '
+                         f'{len(lines)} lines')
+    words = [str(t) for t in (texts if texts is not None else [ln.get_label() for ln in lines])]
+    if not all(w.strip() for w in words):
+        raise ValueError(f'label_lines_inside: a blank name among {words}; to '
+                         'leave a line unnamed, plot it without a label')
+    if {getattr(t, '_figtools_text', None) for t in ax.texts} & {ln.get_label() for ln in lines}:
+        raise ValueError('label_lines_inside: label_lines already names these '
+                         'lines at their ends, and each would be named twice; '
+                         'give label_lines texts= to write something else '
+                         'there, such as their last values')
+    _refuse_alike(lines, 'label_lines_inside')
+    for ln in lines:
+        if not np.isfinite(np.asarray(ln.get_xydata(), float)).all(axis=1).any():
+            raise ValueError(f'label_lines_inside: series {ln.get_label()!r} is empty')
+    places = _places(ax, lines, at)
+    names = []
+    for ln, text in zip(lines, words):
+        # In fractions of the panel, where the placement works. Kept out of
+        # the layout engine's sums: a name never needs room outside the panel.
+        name = ax.text(0.5, 0.5, text, color=ln.get_color(), fontsize=fontsize,
+                       ha='center', va='baseline', transform=ax.transAxes)
+        name.set_in_layout(False)
+        name._figtools_text = text      # as given: broken anew at every draw
+        name._figtools_beside = True    # gives way to other texts (`_settled_texts`)
+        name._figtools_inside = True    # belongs in the panel (`collisions`)
+        name._figtools_astray = None    # why it has no acceptable place, if so
+        names.append(name)
+    _defer(ax, partial(_place_beside, ax=ax, names=names, lines=lines, places=places))
+    return _Drawn(names)
+
+
+def _places(ax, lines, at):
+    """The places `label_lines_inside` was given by hand, one (x as plotted
+    or None, side or None) per line."""
+    if at is None:
+        at = {}
+    if not isinstance(at, dict):
+        raise TypeError(f"label_lines_inside: at is a dict from a line's label "
+                        f"to its place, such as {{'North': 2004}}, not "
+                        f'{type(at).__name__}')
+    labels = [ln.get_label() for ln in lines]
+    for label in at:
+        if labels.count(label) != 1:
+            raise ValueError(f'label_lines_inside: at places {label!r}, the label of '
+                             f'{labels.count(label)} lines; the lines are {labels}')
+    out = []
+    for label in labels:
+        place = at.get(label)
+        pair = place if isinstance(place, tuple) else (
+            (None, place) if place in ('above', 'below') else (place, None))
+        if len(pair) != 2 or pair[1] not in (None, 'above', 'below'):
+            raise ValueError(f"label_lines_inside: the place of {label!r} is an x, "
+                             f"'above' or 'below', or both as (x, 'below'), not "
+                             f'{place!r}')
+        x, side = pair
+        if x is not None:
+            try:
+                x = float(np.ravel(ax.convert_xunits(x))[0])
+            except (TypeError, ValueError) as e:
+                raise ValueError(f'label_lines_inside: {x!r}, the place of {label!r}, '
+                                 f'is no position on the x-axis') from e
+        out.append((x, side))
+    return out
+
+
+def _line_ink(ax, line, w, h):
+    """What a line draws inside a panel `w` by `h` points: a list of (points,
+    radius), its stroke and then its markers, each point standing for a disc
+    of that radius. In points from the panel's lower left corner.
+
+    Read from the drawn path, so a step is a step and a gap left by a missing
+    value is a gap, where `_curve` runs straight across both.
+    """
+    to_points = (line.get_transform() + ax.transAxes.inverted()
+                 + mpl.transforms.Affine2D().scale(w, h)).transform
+    pts = to_points(np.asarray(line.get_path().vertices, float))
+    out = []
+    if line.get_linestyle() not in ('None', ' ', '') and line.get_linewidth():
+        ok = np.isfinite(pts).all(axis=1).astype(int)
+        turns = np.flatnonzero(np.diff(np.concatenate([[0], ok, [0]])))
+        runs = [_densify(pts[a:b], 0.5) for a, b in zip(turns[::2], turns[1::2]) if b - a > 1]
+        if runs:
+            out.append((np.vstack(runs), line.get_linewidth() / 2))
+    if line.get_marker() not in (None, '', ' ', 'None', 'none'):
+        out.append((to_points(np.asarray(line.get_xydata(), float)),
+                    (line.get_markersize() + line.get_markeredgewidth()) / 2))
+    shown = [(p[(p >= 0).all(axis=1) & (p <= (w, h)).all(axis=1)], r) for p, r in out]
+    # A line through thousands of observations passes the same point many
+    # times over; to an eighth of a point, once is enough.
+    return [(np.unique(np.round(p * 8), axis=0) / 8, r) for p, r in shown if len(p)]
+
+
+def _distances(pts, shape, reach):
+    """The distance from each cell of a grid to the nearest of `pts`, given
+    in cells, up to `reach`.
+
+    In two passes: along each column first, then across the columns, whose
+    results combine by Pythagoras. The points keep their heights to the
+    fraction and only their columns are rounded, so a level line is measured
+    exactly.
+    """
+    rows, cols = shape
+    row = np.arange(rows, dtype=np.float32)[:, None]
+    at = np.round(pts).astype(int)
+    inside = (at >= 0).all(axis=1) & (at < (cols, rows)).all(axis=1)
+    at, height = (at[inside, 1], at[inside, 0]), pts[inside, 1].astype(np.float32)
+    under, over = np.full(shape, -1e6, np.float32), np.full(shape, 1e6, np.float32)
+    np.maximum.at(under, at, height)
+    np.minimum.at(over, at, height)
+    under = np.maximum.accumulate(under, axis=0)
+    over = np.minimum.accumulate(over[::-1], axis=0)[::-1]
+    column = np.minimum(np.minimum(np.abs(row - under), np.abs(over - row)), reach) ** 2
+    out = column.copy()
+    for k in range(1, min(reach, cols - 1) + 1):
+        out[:, k:] = np.minimum(out[:, k:], column[:, :-k] + k * k)
+        out[:, :-k] = np.minimum(out[:, :-k], column[:, k:] + k * k)
+    return np.sqrt(np.minimum(out, reach ** 2))
+
+
+def _filled(rings, shape):
+    """The cells of a grid inside the area whose outline is `rings`, closed
+    and in cells, by the even-odd rule of `_inside`: a cell is inside when an
+    odd number of edges cross its column below it. The work grows with the
+    length of the outline, not with its corners times the cells, which a band
+    over thousands of observations would make slow."""
+    rows, cols = shape
+    turns = np.zeros((rows + 1, cols), np.int32)
+    for ring in rings:
+        a, b = ring[:-1], ring[1:]
+        back = a[:, 0] > b[:, 0]
+        a, b = np.where(back[:, None], b, a), np.where(back[:, None], a, b)
+        first, last = (np.clip(np.ceil(p[:, 0]), 0, cols).astype(int) for p in (a, b))
+        n = last - first   # the columns each edge crosses
+        edge = np.repeat(np.arange(len(n)), n)
+        column = first[edge] + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
+        slope = (b[edge, 1] - a[edge, 1]) / (b[edge, 0] - a[edge, 0])
+        y = a[edge, 1] + (column - a[edge, 0]) * slope
+        np.add.at(turns, (np.clip(np.ceil(y), 0, rows).astype(int), column), 1)
+    return turns[:-1].cumsum(axis=0) % 2 == 1
+
+
+def _letters(name, text, lead):
+    """The letters of a name column by column, a point to a column: how far
+    each column lies from the name's middle, and its lowest and highest ink
+    above the last baseline. Columns with no ink, as between words, are left
+    out. `lead` is the distance between two baselines."""
+    font = name.get_fontproperties()
+    rows = text.split('\n')
+    ink = []
+    for k, row in enumerate(rows):
+        path = mpl.textpath.TextPath((0, 0), row, prop=font, usetex=name.get_usetex())
+        ismath = 'TeX' if name.get_usetex() else mpl.cbook.is_math_text(row)
+        width = mpl.textpath.text_to_path.get_text_width_height_descent(row, font, ismath)[0]
+        # Enlarged while its curves are cut into segments, which matplotlib
+        # does to the pixel.
+        large = mpl.transforms.Affine2D().scale(20)
+        ink += [_densify(ring / 20, 0.25) + (-width / 2, lead * (len(rows) - 1 - k))
+                for ring in path.to_polygons(large, closed_only=False)]
+    ink = np.vstack(ink)
+    column = np.floor(ink[:, 0]).astype(int)
+    first = column.min()
+    low = np.full(column.max() - first + 1, np.inf)
+    high = -low
+    np.minimum.at(low, column - first, ink[:, 1])
+    np.maximum.at(high, column - first, ink[:, 1])
+    some = np.isfinite(low)
+    return (np.arange(len(low)) + first + 0.5)[some], low[some], high[some]
+
+
+def _letters_box(letters):
+    """The box around `_letters`: left, bottom, right, top from the anchor,
+    in points."""
+    dx, low, high = letters
+    return float(dx[0]) - 0.5, float(low.min()), float(dx[-1]) + 0.5, float(high.max())
+
+
+def _letter_boxes(name, renderer, inv):
+    """The boxes of a drawn name's letters, a point's width each, in axes
+    fraction."""
+    dx, low, high = _letters(name, name.get_text(), _lead(renderer, name))
+    unit = renderer.points_to_pixels(1.0)
+    anchor = name.get_transform().transform(name.get_position())
+    corners = [inv.transform(anchor + np.column_stack(xy) * unit)
+               for xy in ((dx - 0.5, low), (dx + 0.5, high))]
+    return [Bbox(pair) for pair in zip(*corners)]
+
+
+def _lead(renderer, name):
+    """The distance between two baselines of a name broken into lines, in
+    points: what a third line adds to two, since matplotlib spaces a single
+    line differently."""
+    heights = []
+    for rows in (2, 3):
+        probe = mpl.text.Text(0, 0, '\n'.join('l' * rows), usetex=name.get_usetex(),
+                              fontproperties=name.get_fontproperties())
+        probe.set_figure(name.get_figure())
+        heights.append(probe.get_window_extent(renderer).height)
+    return (heights[1] - heights[0]) / renderer.points_to_pixels(1.0)
+
+
+def _name_gap(columns):
+    """How far a name looks from a line, one value per row of `columns`,
+    which holds the distance from each column of its letters to the line:
+    the mean over the nearer half of them.
+
+    The least distance would call a name touching a steep line at one corner
+    as near as one lying along a level line, which looks much nearer. The
+    mean over the whole name errs the other way, since the far end of a
+    long name on a slope hardly weighs on where it seems to be.
+    """
+    half = (columns.shape[1] + 1) // 2
+    return np.partition(columns, half - 1, axis=1)[:, :half].mean(axis=1)
+
+
+class _Ground(NamedTuple):
+    """What a panel holds, as `label_lines_inside` sees it: grids of points
+    whose first cell stands for (x0, y0), measured from the panel's lower left
+    corner."""
+
+    w: float             # the panel's size
+    h: float
+    x0: int
+    y0: int
+    pad: tuple           # what a name's box keeps clear around it: x, y
+    least: float         # the least the check allows a letter to any line
+    touch: float         # the least a name keeps to its own (`_NAME_LEAST`)
+    spare: int           # how far past its top and bottom names may ask for
+    marks: tuple         # what else than the lines `collisions` measures, as
+    ruled: tuple         # a table for `_clear`; rules, spans' edges and tick
+    other: tuple         # labels; and the two together
+    ink: dict            # each line's ink (`_line_ink`), by id
+    near: dict           # the distance to each line's edge, or its band's
+    band: dict           # for a line with a band: (ink of both, inside it)
+    tint: np.ndarray     # what standing on shaded or filled ground costs
+
+
+class _Spots(NamedTuple):
+    """The places one wording of a name may take: arrays, one entry each."""
+
+    text: str
+    box: tuple           # its drawn box around its anchor: x0, y0, x1, y1
+    letters: tuple       # `_letters`
+    x: np.ndarray        # the anchor: the middle of its last baseline
+    y: np.ndarray
+    gap: np.ndarray      # `_name_gap` to its line
+    cost: np.ndarray     # what speaks against the place, in points of gap
+    astray: str | None   # why none is acceptable, when none is
+
+
+def _ground(renderer, ax, names, lines, size, spare):
+    """The `_Ground` of a panel, its own names left out."""
+    scale = 1 / renderer.points_to_pixels(1.0)
+    extent = ax.get_window_extent(renderer)
+    w, h = extent.width * scale, extent.height * scale
+    inv = ax.transAxes.inverted()
+    # Past the panel's edge by enough to see the tick labels.
+    x0, y0 = -4, -max(spare, 16)
+    shape = (int(np.ceil(h)) - 2 * y0 + 1, int(np.ceil(w)) - 2 * x0 + 1)
+
+    def outline(path):
+        return [_densify(ring) for ring in path.to_polygons(closed_only=False)]
+
+    def grid(curves=(), boxes=()):
+        out = np.zeros(shape, bool)
+        for c in curves:
+            if len(c):
+                _mark_points(out, c * (w, h), x0, y0)
+        _mark_boxes(out, [(b.x0 * w, b.y0 * h, b.x1 * w, b.y1 * h) for b in boxes], x0, y0)
+        return out
+
+    def filled(path):
+        return _filled([ring * (w, h) - (x0, y0) for ring in path.to_polygons()], shape)
+
+    drawn_lines = _data_lines(ax)
+    every = {id(ln): ln for ln in [*drawn_lines, *lines]}
+    ink = {k: _line_ink(ax, ln, w, h) for k, ln in every.items()}
+    reach = int(np.ceil(3 * size))
+
+    def distance(parts):
+        out = np.full(shape, reach, np.float32)
+        for p, r in parts:
+            out = np.minimum(out, _distances(p - (x0, y0), shape, reach) - r)
+        return np.maximum(out, 0)
+
+    near = {k: distance(parts) for k, parts in ink.items()}
+
+    # A band in a line's colour is that line's (`band` draws it so): from
+    # outside it, the band's edge is where the line seems to begin. Of two
+    # lines in one colour, told apart by their dashes, it is the one's it
+    # holds more of.
+    def held(k, inside):
+        if not ink[k]:
+            return 0.0
+        at = np.round(np.vstack([p for p, _ in ink[k]])).astype(int) - (x0, y0)
+        return inside[at[:, 1], at[:, 0]].mean()
+
+    band = {}
+    for c in ax.collections:
+        if (not isinstance(c, mpl.collections.PolyCollection) or not c.get_visible()
+                or not len(c.get_facecolor())):
+            continue
+        alike = [k for k, ln in every.items()
+                 if np.allclose(mpl.colors.to_rgb(ln.get_color()), c.get_facecolor()[0][:3])]
+        for p in c.get_paths() if alike else ():
+            path = inv.transform_path(c.get_transform().transform_path(p))
+            inside, edge = filled(path), outline(path)
+            if edge:
+                k = max(alike, key=lambda k: held(k, inside))
+                parts, before = band.get(k, (ink[k], np.zeros(shape, bool)))
+                band[k] = [*parts, (np.vstack(edge) * (w, h), 0.0)], before | inside
+    for k, (parts, inside) in band.items():
+        near[k] = np.where(inside, near[k], distance(parts))
+    # Shaded ground is a cost to stand on, a filled shape more so: a name
+    # in its line's colour reads best on white.
+    tint = np.zeros(shape, np.float32)
+    for _, _, path in _shapes(ax):
+        tint = np.maximum(tint, 8.0 * filled(path))
+    for _, inside in band.values():
+        tint = np.where(inside, 3.0, tint)
+    spans = [inv.transform_path(pa.get_transform().transform_path(pa.get_path()))
+             for pa in ax.patches if pa.get_visible() and _is_span(pa, ax)]
+    for path in spans:
+        tint = np.maximum(tint, 3.0 * filled(path))
+
+    texts = [_box(t, renderer, inv) for t in _settled_texts(ax)
+             if t.get_visible() and t.get_text().strip()]
+    texts += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]
+                         ).transformed(inv) for _, parts in _text_blocks(ax.get_children())]
+    marks = grid([c for _, _, path in _shapes(ax) for c in outline(path)] + _collection_curves(ax),
+                 texts + _marker_boxes(ax))
+    # The lines themselves are kept clear of by the distance to the letters.
+    # `collisions` reads a line as running straight across a missing value
+    # and from step to step, so there its reading is kept clear of as well.
+    marks |= grid([_curve(ax, ln) for ln in drawn_lines
+                   if ln.get_drawstyle() != 'default'
+                   or not np.isfinite(np.asarray(ln.get_xydata(), float)).all()])
+    ruled = grid(_rule_curves(ax) + [c for path in spans for c in outline(path)]
+                 + [_curve(ax, ln) for ln in ax.get_lines()
+                    if getattr(ln, '_figtools_refcurve', False)],
+                 [_box(t, renderer, inv) for t in _axis_texts(ax)
+                  if t.get_visible() and t.get_text().strip()])
+    # The check's own padding and a little over, for text that another
+    # renderer draws a hair wider.
+    pad = 0.004 * w + 0.5, 0.004 * h + 0.5
+    least = max(2.0, float(np.hypot(*pad)))
+    touch = max(least, _NAME_LEAST * size)
+    return _Ground(w, h, x0, y0, pad, least, touch, spare, (_counts(marks), x0, y0), (_counts(ruled), x0, y0),
+                   (_counts(marks | ruled), x0, y0), ink, near, band, tint)
+
+
+def _spots(ground, line, wording, place, size, spare=False, by_hand=False):
+    """The acceptable places for one wording of a line's name, as `_Spots`.
+
+    `spare` looks past the panel's top and bottom instead of inside it.
+    `by_hand` takes any place clear of what `collisions` measures. When there
+    is none, what comes back is the places that fail only by standing too
+    near another line, if any, with the reason in `astray`.
+    """
+    text, box, letters = wording
+    left, low, right, high = box
+    g, key = ground, id(line)
+    hw, hh, mx, my = (right - left) / 2, (high - low) / 2, (left + right) / 2, (low + high) / 2
+    at, side = place
+    extra = g.spare if spare else 0
+    # Half a point in, so that the letters' columns fall on the grid's.
+    gx = (np.arange(_NAME_EDGE - left + 0.5, g.w - _NAME_EDGE - right + 1e-9, 2.0) if at is None
+          else np.array([at - mx]))
+    gy = np.arange(_NAME_EDGE - low - extra, g.h - _NAME_EDGE - high + extra + 1e-9)
+    x, y = (v.ravel() for v in np.meshgrid(gx, gy))
+    if at is not None:
+        x, y = x[(x + left >= 0) & (x + right <= g.w)], y[(x + left >= 0) & (x + right <= g.w)]
+    if spare:
+        out = (y + low < _NAME_EDGE) | (y + high > g.h - _NAME_EDGE)
+        x, y = x[out], y[out]
+
+    # The line's height at the middle of the name tells above from below.
+    ink = np.vstack([p for p, _ in g.ink[key]])
+    order = np.argsort(ink[:, 0], kind='stable')
+    level = np.interp(x + mx, ink[order, 0], ink[order, 1])
+    if side is not None:
+        keep = (y + my > level) == (side == 'above')
+        x, y, level = x[keep], y[keep], level[keep]
+
+    reached = np.zeros(g.tint.shape, bool)
+    for p, _ in (g.band[key][0] if key in g.band else g.ink[key]):
+        _mark_points(reached, p, g.x0, g.y0)
+    keep = ~_clear((_counts(reached), g.x0, g.y0), x + mx, y + my, hw + size, hh + size)
+    x, y, level = x[keep], y[keep], level[keep]
+    around = x + mx, y + my, hw + g.pad[0], hh + g.pad[1]
+    clear = _clear(g.marks, *around)
+    if not by_hand and not spare:
+        clear &= _clear(g.ruled, *around)
+        # Nor may a rule run between the name and its line, parting the two.
+        edge = np.where(y + my > level, y + low, y + high)
+        clear &= _clear(g.ruled, x + mx, (edge + level) / 2, hw / 2, np.abs(edge - level) / 2)
+    x, y, level = x[clear], y[clear], level[clear]
+    own, rival, centre = _seen(g, line, letters, x, y, mx, my)
+    clear = np.minimum(own, rival).min(axis=1) >= g.least
+    if not clear.any():
+        none = np.empty(0)
+        return _Spots(text, box, letters, none, none, none, none,
+                      'touches something everywhere beside its line')
+    x, y, level, own, rival = x[clear], y[clear], level[clear], own[clear], rival[clear]
+    centre = centre[0][clear], centre[1][clear]
+    nearest, gap = own.min(axis=1), _name_gap(own)
+    others, away = rival.min(axis=1), _name_gap(rival)
+    ok = np.ones(len(x), bool)
+    if not by_hand:
+        ok = ((nearest >= g.touch) & (nearest <= size) & (others >= 1.5 * nearest)
+              & (others >= nearest + 2) & (away >= 1.2 * gap))
+    cost = 0.15 * np.maximum(0, 3 * size - away) + g.tint[centre]
+    cost += 3 * np.maximum(0, g.touch - nearest)   # for a tight place given by hand
+    for margin, price in ((3, 1.0), (6, 0.7), (9, 0.5)):
+        cost += np.where(_clear(g.other, x + mx, y + my, hw + margin, hh + margin), 0, price)
+    # Between places as good, near the line's middle, and over it.
+    cost += np.abs(x + mx - (ink[:, 0].min() + ink[:, 0].max()) / 2) / 100
+    cost += 0.5 * (y + my < level)
+    astray = None
+    if not ok.any():
+        astray = 'would stand too near a line, or too far from its own, wherever it is clear'
+        ok = (nearest <= size) & (others >= nearest)
+        cost += 3 * np.maximum(0, 1.5 * nearest - others)
+    return _Spots(text, box, letters, x[ok], y[ok], gap[ok], cost[ok], astray)
+
+
+def _seen(ground, line, letters, x, y, mx, my):
+    """For a name at each (x, y): the distance from each column of its
+    letters to its own line and to the nearest other line, one row per place,
+    and the cell under the name's middle."""
+    g, key = ground, id(line)
+    dx, low, high = letters
+    if len(dx) > 40:   # enough columns to tell the shape of a long name
+        pick = np.linspace(0, len(dx) - 1, 40).astype(int)
+        dx, low, high = dx[pick], low[pick], high[pick]
+    rows, cols = g.tint.shape
+    column = np.clip(np.round(x[:, None] + dx).astype(int) - g.x0, 0, cols - 1)
+
+    # A letter is near a line where any of its height is, not only its foot or
+    # its head: the tip of a line may point at its middle. So a column reads
+    # the least distance along itself, from two windows of 2^k cells, one up
+    # from its foot and one down from its head, that between them cover it.
+    size = np.floor(np.log2(np.maximum(high - low, 0) + 1)).astype(int)
+
+    def between(height):
+        # The cells above and below a height, and how near it is to the upper:
+        # read between the two, a place's distances change smoothly with it.
+        height = np.clip(height - g.y0, 0, rows - 1.001)
+        under = np.floor(height).astype(int)
+        return (size * rows + under) * cols + column, (height - under).astype(np.float32)
+
+    ends = [between(y[:, None] + low), between(y[:, None] + high + 1 - 2 ** size)]
+
+    def read(field):
+        windows = [field]   # the least of the field over 1, 2, 4, ... cells up
+        for k in range(size.max()):
+            up = np.roll(windows[-1], -2 ** k, axis=0)
+            up[-2 ** k:] = np.inf
+            windows.append(np.minimum(windows[-1], up))
+        flat = np.concatenate(windows).ravel()
+        return np.minimum(*(flat[i] * (1 - part) + flat[i + cols] * part for i, part in ends))
+
+    centre = (np.clip(np.round(y + my).astype(int) - g.y0, 0, rows - 1),
+              np.clip(np.round(x + mx).astype(int) - g.x0, 0, cols - 1))
+    own = read(g.near[key])
+    rivals = [f for k, f in g.near.items() if k != key]
+    rival = (read(np.minimum.reduce(rivals)) if rivals
+             else np.full(own.shape, g.near[key].max(), np.float32))
+    return own, rival, centre
+
+
+def _prices(spots, i, taken, goal):
+    """What each place of name `i` costs: its own cost and how far its gap is
+    from `goal`; infinity where another name stands, by `taken`, the place
+    each name placed so far holds. The gap weighs most, since equal distances
+    are what the names are placed for; half a point either way is free, as
+    places are a point apart in height and `_settle` makes that up."""
+    s = spots[i]
+    price = 1.5 * np.maximum(np.abs(s.gap - goal) - 0.5, 0) + s.cost
+    for j, k in taken.items():
+        if j != i:
+            o = spots[j]
+            # Names side by side would read as one phrase, so they keep
+            # farther apart along the line than across it.
+            price[(s.x + s.box[0] - 6 < o.x[k] + o.box[2]) & (s.x + s.box[2] + 6 > o.x[k] + o.box[0])
+                  & (s.y + s.box[1] - 3 < o.y[k] + o.box[3])
+                  & (s.y + s.box[3] + 3 > o.y[k] + o.box[1])] = np.inf
+    return price
+
+
+def _assign(spots, goal):
+    """Which of its places each name takes, as {name: place}: the cheapest
+    where no other name stands (`_prices`). The name with the fewest places
+    chooses first, and each then chooses again with the others in place; a
+    name left with none goes first in another round. `spots` maps each name
+    to its places."""
+    order = sorted(spots, key=lambda i: len(spots[i].x))
+    best = {}
+    for _ in range(len(spots)):
+        taken = {}
+        for _ in range(3):
+            last = dict(taken)
+            for i in order:
+                price = _prices(spots, i, taken, goal)
+                k = int(np.argmin(price))
+                if np.isfinite(price[k]):
+                    taken[i] = k
+                else:
+                    taken.pop(i, None)
+            if taken == last:
+                break
+        if len(taken) > len(best):
+            best = taken
+        left = [i for i in order if i not in taken]
+        if not left:
+            break
+        order = left + [i for i in order if i in taken]
+    return best
+
+
+def _place_beside(renderer, ax, names, lines, places):
+    """Put each line's name beside its line (`label_lines_inside`); return
+    whether a name moved or the panel's limits did.
+
+    Everything is measured in points from the panel's lower left corner, so
+    the check's render and the files' find the same places.
+    """
+    if ax.figure in _writing:
+        return False
+    before = [(t.get_text(), t.get_position(), t._figtools_astray) for t in names]
+    size = max(t.get_fontsize() for t in names)
+    # Room past the top and the bottom may be asked for while the limits
+    # autoscale, twice at each figure size: the second time for what the
+    # rescaling took back of the first.
+    inches = tuple(ax.figure.get_size_inches())
+    asked = getattr(ax, '_figtools_asked', (inches, 0))
+    times = asked[1] if asked[0] == inches else 0
+    spare = int(np.ceil((2.5 + _NAME_GAP_MOST) * size)) if _may_move(ax, 'y') and times < 2 else 0
+    ground = _ground(renderer, ax, names, lines, size, spare)
+    w, h = ground.w, ground.h
+
+    spots = {}   # by name; a line that shows nowhere has none
+    for i, (name, line, (x, side)) in enumerate(zip(names, lines, places)):
+        if ground.ink[id(line)]:
+            place = (None if x is None else _x_frac(ax, x) * w, side)
+            spots[i] = _name_spots(ground, line, _name_wordings(renderer, name), place, size)
+
+    held = {i: s for i, s in spots.items() if s.astray is None}
+    goal = _NAME_GAP * size
+    # The gap each name would have if it chose alone, less the half point that
+    # is free. One placed by hand does not set the distance of the others.
+    alone = [s.gap[np.argmin(_prices(held, i, {}, goal))] - 0.5 for i, s in held.items()
+             if places[i][0] is None]
+    if alone:
+        goal = float(np.clip(max(alone), goal, _NAME_GAP_MOST * size))
+    taken = _assign(held, goal)
+
+    more = np.zeros(2)   # room asked for below and above the panel
+    for i, (name, line) in enumerate(zip(names, lines)):
+        if i not in spots:
+            text, x, y, astray = name._figtools_text, w / 2, h / 2, 'names a line that shows nowhere in the panel'
+        elif i in taken:
+            s = spots[i]
+            x, y = float(s.x[taken[i]]), _settle(ground, line, s, taken[i], goal)
+            text, astray = s.text, None
+            for end, over, reach in ((0, _NAME_EDGE - y - s.box[1], y + s.box[3]),
+                                     (1, y + s.box[3] + _NAME_EDGE - h, h - y - s.box[1])):
+                if over > 0:
+                    # Moving the limit by `more` shrinks everything drawn, the
+                    # room already there between the line and the edge with it.
+                    need = over + max(reach, 0) + goal
+                    more[end] = max(more[end], over * h / max(h - need, h / 4) + 1)
+        else:
+            s = spots[i]
+            price = _prices(spots, i, taken, goal)
+            k = int(np.argmin(price if np.isfinite(price).any() else _prices(spots, i, {}, goal)))
+            text, x, y = s.text, float(s.x[k]), float(s.y[k])
+            astray = s.astray or 'has room beside its line only where another name stands'
+            taken[i] = k
+        name.set_text(text)
+        name.set_position((x / w, y / h))
+        name._figtools_astray = astray
+    if more.any():
+        lo, hi = _to_data(ax, [(0.0, -more[0] / h), (0.0, 1 + more[1] / h)])[:, 1]
+        _set_lim(ax, 'y', lo, hi)
+        ax._figtools_asked = (inches, times + 1)
+        return True
+    return any(text != t.get_text() or astray != t._figtools_astray
+               or abs(x - t.get_position()[0]) * w > 0.4 or abs(y - t.get_position()[1]) * h > 0.4
+               for t, (text, (x, y), astray) in zip(names, before))
+
+
+def _name_wordings(renderer, name):
+    """The ways to set a line's name, whole and then on two and three lines,
+    each as (text, box around its anchor, letters), in points."""
+    lead = _lead(renderer, name)
+    out = []
+    for text, _, _ in _wordings(renderer, name, name._figtools_text):
+        letters = _letters(name, text, lead)
+        out.append((text, _letters_box(letters), letters))
+    return out
+
+
+def _name_spots(ground, line, wordings, place, size):
+    """The places of a line's name, in the first of its wordings and the
+    first way of looking that give an acceptable one: whole before broken,
+    and inside the panel before past its edge. When none does, the places
+    that come closest, whole if it can be."""
+    ways = [{}]
+    if place[0] is not None:
+        ways.append({'by_hand': True})
+    if ground.spare:
+        ways.append({'spare': True})
+    tries = [(wording, how) for wording in wordings for how in ways]
+    found = []
+    for wording, how in tries:
+        s = _spots(ground, line, wording, place, size, **how)
+        if s.astray is None:
+            return s
+        if not how.get('spare'):
+            found.append(s)
+    for s in found:
+        if len(s.x):
+            return s
+    # It touches something wherever it stands: over the middle of its line,
+    # or at the x given for it, kept in the panel.
+    left, low, right, high = wordings[0][1]
+    ink = np.vstack([p for p, _ in ground.ink[id(line)]])
+    x = (ink[:, 0].min() + ink[:, 0].max()) / 2 if place[0] is None else place[0]
+    x = np.clip(x, -left, max(ground.w - right, -left))
+    y = ink[np.argmin(np.abs(ink[:, 0] - x)), 1] + _NAME_EDGE - low
+    y = np.clip(y, -low, max(ground.h - high, -low))
+    return found[0]._replace(
+        x=np.array([x]), y=np.array([y]), gap=np.zeros(1), cost=np.zeros(1),
+        astray=found[0].astray if place[0] is None else 'has no room at the place given for it')
+
+
+def _settle(ground, line, spots, k, goal):
+    """The height at which a name's gap comes nearest `goal`, within two
+    points of its place `k`, whose distances were read off a grid of whole
+    points: here they are measured, so that the names of a panel agree to a
+    fraction of a point."""
+    g, key = ground, id(line)
+    left, low, right, high = spots.box
+    dx, foot, head = spots.letters
+    x, y = float(spots.x[k]), spots.y[k] + np.arange(-2, 2.01, 0.25)
+    mx, my = (left + right) / 2, (low + high) / 2
+    _, rival, centre = _seen(g, line, spots.letters, np.full(len(y), x), y, mx, my)
+    ink = g.ink[key]
+    if key in g.band and not g.band[key][1][centre][0]:
+        ink = g.band[key][0]
+    own = np.full((len(y), len(dx)), np.inf)
+    for p, r in ink:
+        p = p[np.abs(p[:, 0] - x) < (right - left) / 2 + 3 * goal]
+        if len(p):
+            # To the nearest edge of each column of letters, a point wide.
+            across = np.maximum(np.abs((x + dx)[None, :, None] - p[:, 0]) - 0.5, 0)
+            along = np.maximum(np.maximum((y[:, None] + foot)[:, :, None] - p[:, 1],
+                                          p[:, 1] - (y[:, None] + head)[:, :, None]), 0)
+            own = np.minimum(own, np.hypot(across, along).min(axis=2) - r)
+    nearest = own.min(axis=1)
+    around = (np.full(len(y), x + mx), y + my, (right - left) / 2 + g.pad[0], (high - low) / 2 + g.pad[1])
+    ok = (_clear(g.marks, *around) & _clear(g.ruled, *around) & (nearest >= g.least)
+          & (rival.min(axis=1) >= 1.5 * nearest)
+          & (y + low >= _NAME_EDGE - 0.01) & (y + high <= g.h - _NAME_EDGE + 0.01))
+    if not ok.any():   # a place given by hand, or one past the panel's edge
+        return float(spots.y[k])
+    # The common distance, once every letter is clear of the line; where a
+    # place given by hand is too tight for that, as clear as it can be.
+    short = np.maximum(g.touch - nearest, 0)
+    ok &= short <= short[ok].min()
+    return float(y[int(np.argmin(np.where(ok, np.abs(_name_gap(own) - goal), np.inf)))])
+
+
+# Figures being drawn by a caller that reports the names left without a place
+# itself, so that the drawing does not warn of them as well.
+_quiet = weakref.WeakSet()
+
+
+def _draw_quietly(fig):
+    """Draw `fig` without the warnings of `_warn_astray`."""
+    _quiet.add(fig)
+    try:
+        fig.canvas.draw()
+    finally:
+        _quiet.discard(fig)
+
+
+def _warn_astray(fig):
+    """Warn about each name `label_lines_inside` found no acceptable place
+    for, so that a figure shown without being saved or checked does not pass
+    for a good one."""
+    for ax in fig.axes:
+        for t in ax.texts:
+            astray = getattr(t, '_figtools_astray', None)
+            if astray and t.get_visible():
+                warnings.warn(f'label_lines_inside: {t._figtools_text!r} {astray}, so it is '
+                              f'drawn where it comes closest. Name the lines at their ends '
+                              f'(label_lines) or in a key, make the figure larger, or place '
+                              f'this name by hand with at=.', stacklevel=2)
 
 
 def dotplot(ax, labels: ArrayLike, values: ArrayLike,
@@ -2349,14 +3201,21 @@ def _drawn_texts(fig):
         for _, texts in _text_blocks(ax.get_children()):
             for t in texts:
                 yield n, t
-        for axis in (ax.xaxis, ax.yaxis):
-            yield n, axis.label
-            yield n, axis.offsetText
-            lo, hi = sorted(axis.get_view_interval())
-            for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
-                if lo <= tick.get_loc() <= hi:
-                    yield n, tick.label1
-                    yield n, tick.label2
+        for t in _axis_texts(ax):
+            yield n, t
+
+
+def _axis_texts(ax):
+    """The axis labels, offset texts and tick labels of `ax` inside the
+    view."""
+    for axis in (ax.xaxis, ax.yaxis):
+        yield axis.label
+        yield axis.offsetText
+        lo, hi = sorted(axis.get_view_interval())
+        for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
+            if lo <= tick.get_loc() <= hi:
+                yield tick.label1
+                yield tick.label2
 
 
 def collisions(fig, pad=0.004):
@@ -2397,6 +3256,12 @@ def collisions(fig, pad=0.004):
     that sits outside its panel is reported too: no helper moves a limit
     set by hand to make room for it.
 
+    A line's name inside the panel (`label_lines_inside`) is measured by its
+    letters as drawn, its own line included, with no allowance near an
+    anchor, since it has none. It too is reported outside its panel, and
+    where it stands for want of an acceptable place, even one that touches
+    nothing.
+
     The names `label_scatter` prints are the marks themselves. They may
     overprint one another, which is overlapping observations, and sit on
     lines, shapes and markers as a dot would, so neither is reported; any
@@ -2406,9 +3271,10 @@ def collisions(fig, pad=0.004):
     Returns a list of (panel, kind, description) tuples, empty when clean.
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
     'label/outside', 'label/area' (an area's name that found no spot, its
-    area showing nowhere in the panel) or 'text/edge'.
+    area showing nowhere in the panel), 'label/place' (a line's name that
+    `label_lines_inside` found no acceptable place for) or 'text/edge'.
     """
-    fig.canvas.draw()
+    _draw_quietly(fig)
     r = _renderer(fig)
     if r is None:
         raise RuntimeError('collisions: this backend exposes no renderer')
@@ -2438,6 +3304,8 @@ def collisions(fig, pad=0.004):
         # a collision. An area's name (`label_area`) is anchored in its
         # area, not on a line, so no line is excused near it.
         areas = [getattr(t, '_figtools_area', False) for t in texts]
+        letters = [_letter_boxes(t, r, inv) if getattr(t, '_figtools_beside', False) else None
+                   for t in texts]
         anchors = [_to_axes(ax, [_plotted(ax, t.xy)])[0]
                    if isinstance(t, mpl.text.Annotation) and t.xycoords == 'data'
                    and not area else None for t, area in zip(texts, areas)]
@@ -2459,6 +3327,7 @@ def collisions(fig, pad=0.004):
             homes.append(None)
             named.append(False)
             areas.append(False)
+            letters.append(None)
 
         for i, j in combinations(range(len(boxes)), 2):
             if named[i] and named[j]:
@@ -2473,6 +3342,8 @@ def collisions(fig, pad=0.004):
             if getattr(t, '_figtools_unplaced', False):
                 found.append((n, 'label/area', f'{name!r} found no spot in or beside '
                               f'its area, nothing of which shows in the panel'))
+            if getattr(t, '_figtools_astray', None):
+                found.append((n, 'label/place', f'{name!r} {t._figtools_astray}'))
 
         curves = [(ln.get_label() if not ln.get_label().startswith('_')
                    else 'unlabelled', _curve(ax, ln))
@@ -2484,7 +3355,12 @@ def collisions(fig, pad=0.004):
             for name, c in curves:
                 away = c if anchor is None else c[
                     np.hypot(c[:, 0] - anchor[0], c[:, 1] - anchor[1]) > 0.025]
-                if _crosses(_pad_box(boxes[i], pad), away):
+                # A name placed by its letters (`label_lines_inside`) is
+                # checked by them: on a slope the line may pass the empty
+                # corner of its box, under a short letter's end.
+                if _crosses(_pad_box(boxes[i], pad), away) and (
+                        letters[i] is None
+                        or any(_crosses(_pad_box(b, pad), away) for b in letters[i])):
                     found.append((n, 'label/line',
                                   f'{flat[i]!r} over the {name!r} line'))
 
@@ -3459,7 +4335,8 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
             # bbox_inches=None would not do: savefig reads None as the
             # rcParam. A file already current is left as it is; the PNG,
             # which carries its fingerprint as it is written, goes first.
-            # Areas' names are held where the check above placed them (see
+            # The names of areas, and of lines inside the panel, are held
+            # where the check above placed them (see
             # `_writing`), so the files show what passed.
             _writing.add(fig)
             try:
@@ -3479,7 +4356,7 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
         # here, and is left as the document handed it over.
         if resized:
             fig.set_size_inches(w0, h0)
-            fig.canvas.draw()
+            _draw_quietly(fig)
     if not _checking:
         record = f'{source}:{caller[1]}' if source else None
         created = (f'{_recorded_path(creator[0], path.parent)}:{creator[1]}'
