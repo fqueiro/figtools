@@ -1,5 +1,5 @@
-"""Lines named in the plot, each name beside its line, with their end values
-in the margin, from synthetic data.
+"""Lines named in the plot, each name beside its line, with their first and
+last values in the margins, from synthetic data.
 
     uv run python docs/gallery/names_inside.py
 
@@ -31,15 +31,17 @@ def main():
     }
 
     fig, ax = plt.subplots(figsize=(5.9, 3.4))
-    ends = []
+    first, last = [], []
     for name, path in regions.items():
         y = path + rng.normal(0, 0.8, len(years))
         ax.plot(years, y, label=name)
-        ends.append(f'{y[-1]:+.0f}%'.replace('-', '−'))
+        first.append(f'{y[0]:+.0f}%'.replace('-', '−'))
+        last.append(f'{y[-1]:+.0f}%'.replace('-', '−'))
     ft.refline(ax, 0, 'national average')
-    ax.set_ylabel('Output per person, gap to average (%)')
+    ax.set_yticks([])   # the values at the lines' ends stand in for the axis
     ft.label_lines_inside(ax)
-    ft.label_lines(ax, texts=ends)
+    ft.label_lines(ax, texts=first, side='left')
+    ft.label_lines(ax, texts=last)
 
     found = ft.collisions(fig)
     if found:

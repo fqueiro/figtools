@@ -69,10 +69,17 @@ Regression coefficients:
   scatter of two variables. A panel title (`ax.set_title`) names what
   tells the panels apart, such as a group or a scenario. `label_lines`
   names each line at its end; call it once per axes, after plotting every
-  series, since a second call raises. `label_last` names a series drawn
+  series, since a second call for the same side raises. `label_last` names a series drawn
   without a line, and `key` stacks coloured names in a corner where line
   ends crowd, as in small multiples (name the series once, in the first
   panel).
+- For the lines' first values in the left margin, add
+  `ft.label_lines(ax, texts=first, side='left')`, `first` in the order
+  plotted, with or without a call for the right. Hide the y-axis's tick
+  labels before it, `ax.set_yticks([])`, or `ax.tick_params(labelleft=False)`
+  to keep the grid, and set no y label: the call raises while the axis writes
+  in that margin. To keep the axis, make room between it and the lines with
+  `ax.set_xlim`. Never space such values by hand.
 - `label_lines_inside(ax)` names each line in the plot instead, beside the
   line. Use it where the right margin is wanted for the lines' end values,
   `ft.label_lines(ax, texts=['12%', '−3%'])` in the order plotted, or where

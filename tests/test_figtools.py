@@ -359,10 +359,182 @@ def test_label_lines_refuses_a_second_call_on_one_axes():
     ax.plot([0, 1], [0, 1], label='a')
     first = ft.label_lines(ax)
     ax.plot([0, 1], [1, 0], label='b')
-    with pytest.raises(ValueError, match='already labelled; call label_lines '
-                                         'once per axes'):
+    with pytest.raises(ValueError, match='already labelled on the right; call '
+                                         'label_lines once per side'):
         ft.label_lines(ax)
     assert ax.texts[:] == first
+    plt.close(fig)
+
+
+# --- labels at the lines' starts ----------------------------------------------------
+
+def _firsts_and_lasts(ax):
+    values = [ln.get_ydata() for ln in ax.lines]
+    return [f'{v[0]:.0f}' for v in values], [f'{v[-1]:.0f}' for v in values]
+
+
+def test_labels_at_the_starts_mirror_those_at_the_ends():
+    """The same series drawn backwards and labelled on the right give the
+    same ladder, distances and leaders, seen in a mirror."""
+    ft.setup()
+    rng = np.random.default_rng(5)
+    x = np.arange(35)
+    series = [100 + np.cumsum(rng.normal(0.25 * (i - 3), 1.6, 35)) for i in range(7)]
+    fig, axes = plt.subplots(1, 2, figsize=(7, 3.4), sharey=True, layout='none')
+    fig.subplots_adjust(left=0.1, right=0.9, wspace=0.5)
+    labels = {}
+    for ax, side in zip(axes, ('left', 'right')):
+        for i, y in enumerate(series):
+            ax.plot(x, y if side == 'left' else y[::-1], label=str(i))
+        ax.tick_params(labelleft=False)
+        labels[side] = ft.label_lines(ax, texts=[f'{y[0]:.0f}' for y in series], side=side)
+    assert ft.collisions(fig) == []
+    r = fig.canvas.get_renderer()
+    for a, b in zip(labels['left'], labels['right']):
+        left, right = (ft._box(t, r, t.axes.transAxes.inverted()) for t in (a, b))
+        np.testing.assert_allclose([left.x1, left.y0, left.y1], [1 - right.x0, right.y0, right.y1], atol=2e-3)
+        assert a.arrow_patch.get_visible() == b.arrow_patch.get_visible()
+        assert a.get_color() == b.get_color()
+        assert a.get_fontsize() == b.get_fontsize() == ft._text_size()
+    assert any(a.arrow_patch.get_visible() for a in labels['left'])   # the starts crowd
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('order', [('left', 'right'), ('right', 'left')])
+def test_values_at_both_ends_with_the_names_inside(tmp_path, order):
+    """The case the argument is for: no y-axis, first values on the left, last
+    ones on the right, the names in the plot, at each size `save` writes."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 2.7))
+    x = np.arange(1996, 2024)
+    for name, start, end in (('East', 69, -3), ('North', -38, -38), ('South', -30, -22), ('Union', -23, -27)):
+        ax.plot(x, np.linspace(start, end, len(x)), label=name)
+    ax.set_yticks([])
+    texts = dict(zip(('left', 'right'), _firsts_and_lasts(ax)))
+    ft.label_lines_inside(ax)
+    drawn = {side: ft.label_lines(ax, texts=texts[side], side=side) for side in order}
+    ft.save(fig, tmp_path / 'gaps')
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 2.7 / 5.9)
+        assert ft.collisions(fig) == []
+        r = fig.canvas.get_renderer()
+        panel = ax.get_window_extent(r)
+        starts, ends = (ax.transData.transform([(year, 0)])[0, 0] for year in (1996, 2023))
+        # The panel is the data's, and the labels hang beyond it in the figure.
+        assert 0 < starts - panel.x0 < 0.03 * panel.width and 0 < panel.x1 - ends < 0.03 * panel.width
+        for t in drawn['left']:
+            box = _text_box(t, fig)
+            assert 0 <= box.x0 and box.x1 < panel.x0
+        for t in drawn['right']:
+            box = _text_box(t, fig)
+            assert panel.x1 < box.x0 and box.x1 <= fig.bbox.width
+    panel = digest.describe(fig)['panels'][0]
+    assert 'points' not in panel and 'notes' not in panel   # the values are the series' own
+    plt.close(fig)
+
+
+def test_labels_at_the_starts_alone_leave_the_right_as_it_was():
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.plot([0, 10], [1, 2], label='a')
+    ax.plot([4, 10], [2, 1], label='begins later')
+    ax.set_yticks([])
+    right = ax.get_xlim()[1]
+    a, late = ft.label_lines(ax, side='left')   # names, as on the right
+    assert ft.collisions(fig) == []
+    assert ax.get_xlim()[1] == right
+    assert (a.get_text(), late.get_text()) == ('a', 'begins later')
+    # A series that begins inside the panel is labelled where it begins.
+    x = ax.transData.inverted().transform(_text_box(late, fig).get_points())[:, 0]
+    assert 0 < x[0] < x[1] < 4
+    plt.close(fig)
+
+
+def test_the_left_is_the_left_as_drawn_on_an_inverted_axis():
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.plot([0, 10], [1, 2], label='a')
+    ax.invert_xaxis()
+    ax.set_yticks([])
+    (label,) = ft.label_lines(ax, texts=['two'], side='left')
+    assert ft.collisions(fig) == []
+    assert label.xy == (10, 2)
+    assert _text_box(label, fig).x1 < ax.get_window_extent().x0
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('occupy, says', [
+    (lambda ax: None, r"writes in the left margin \('0', '1'\), .*labelleft=False"),
+    (lambda ax: (ax.tick_params(labelleft=False), ax.set_ylabel('Share')), r"\('Share'\)"),
+])
+def test_the_starts_are_refused_where_the_y_axis_writes(occupy, says):
+    """Said when it is asked for, before anything is drawn."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label='a')
+    occupy(ax)
+    limits = ax.get_xlim()
+    with pytest.raises(ValueError, match=says):
+        ft.label_lines(ax, texts=['0'], side='left')
+    assert not ax.texts and ax.get_xlim() == limits
+    ft.label_lines(ax, texts=['1'])   # the right is another margin
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('clear', [
+    lambda ax: ax.tick_params(labelleft=False), lambda ax: ax.set_yticks([]),
+    lambda ax: ax.axis('off'), lambda ax: ax.yaxis.tick_right(),
+])
+def test_the_starts_are_taken_where_the_y_axis_writes_nothing(clear):
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label='a')
+    clear(ax)
+    ft.label_lines(ax, texts=['0'], side='left')
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+def test_with_the_axis_kept_the_check_sees_labels_that_meet_it():
+    """A limit set by hand can leave the labels room between the axis and
+    the lines; where it does not, and where tick labels come back after the
+    call, the figure is refused like any other overlap."""
+    def draw(left, hide=False):
+        ft.setup()
+        fig, ax = plt.subplots()
+        ax.plot([0, 10], [20, 30], label='a')
+        ax.set_ylim(15, 35)
+        ax.set_yticks([20, 30])
+        if left is not None:
+            ax.set_xlim(left, 10)
+        if hide:
+            ax.tick_params(labelleft=False)
+        ft.label_lines(ax, texts=['20'], side='left')
+        if hide:
+            ax.tick_params(labelleft=True)
+        found = ft.collisions(fig)
+        plt.close(fig)
+        return found
+
+    assert draw(-1.5) == []
+    assert draw(0) == [(0, 'label/label', "'20' over the y-axis's '20'")]
+    assert draw(None, hide=True) == [(0, 'label/label', "'20' over the y-axis's '20'")]
+
+
+def test_each_side_is_labelled_once_and_each_line_named_once():
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label='a')
+    ax.set_yticks([])
+    with pytest.raises(ValueError, match="side must be 'left' or 'right', not 'both'"):
+        ft.label_lines(ax, side='both')
+    ft.label_lines(ax)
+    with pytest.raises(ValueError, match='already named, .*named twice; pass texts='):
+        ft.label_lines(ax, side='left')
+    ft.label_lines(ax, texts=['0'], side='left')
+    with pytest.raises(ValueError, match='already labelled on the left'):
+        ft.label_lines(ax, texts=['0'], side='left')
+    assert len(ax.texts) == 2
     plt.close(fig)
 
 
@@ -2563,6 +2735,49 @@ def test_no_letter_comes_near_enough_its_line_to_seem_to_touch(kink):
     assert ft.collisions(fig) == []
     for t, ln in zip(names, ax.lines):
         assert _white(t, ln, half=False) > 0.4 * t.get_fontsize() - 0.15, t.get_text()
+    plt.close(fig)
+
+
+def _past(name):
+    """The white past a drawn name, to the nearer of the panel's top and
+    bottom, in points."""
+    fig, ax = name.get_figure(), name.axes
+    box, panel = ft._box(name, fig.canvas.get_renderer(), ax.transAxes.inverted()), ax.get_window_extent()
+    return min(box.y0, 1 - box.y1) * panel.height * 72 / fig.dpi
+
+
+def test_a_name_is_not_squeezed_between_its_line_and_the_axis():
+    """Most of the line runs so low that a name under it stands against the
+    axis and its tick labels; further along, it leaves the name as near it
+    and with room to spare."""
+    fig, ax, _ = _lines(size=(5.9, 2.9), Investment=np.where(YEAR < 19, 2.2, 12))
+    ax.set_ylim(0, 25)
+    (name,) = ft.label_lines_inside(ax, at={'Investment': 'below'})
+    assert ft.collisions(fig) == []
+    assert _past(name) > 20
+    assert 5.8 < _white(name, ax.lines[0]) < 7.5
+    plt.close(fig)
+
+
+def test_a_little_less_room_does_not_cost_a_name_a_good_place():
+    """These names stand at the lines' ends, a point or two short of the room
+    past them that would be ideal, and nowhere else would they stand as near
+    their lines: they keep the place."""
+    fig, ax, _ = _lines(Exports=10 + YEAR * 0.8, Imports=30 - YEAR * 0.8)
+    for t in ft.label_lines_inside(ax):
+        fig.canvas.draw()
+        assert t.get_position()[0] > 0.8
+        assert _past(t) > 3
+    plt.close(fig)
+
+
+def test_the_room_a_name_asks_for_leaves_white_past_it():
+    """Where the limits make room, a name does not end up against the axis."""
+    fig, ax, _ = _lines(size=(5.9, 2.2), top=1.0, under=0.94, above=0.06, bottom=0.0)
+    top, *_, bottom = ft.label_lines_inside(ax)
+    assert ft.collisions(fig) == []
+    for name, line in ((top, ax.lines[0]), (bottom, ax.lines[-1])):
+        assert _past(name) > 0.8 * _white(name, line)
     plt.close(fig)
 
 

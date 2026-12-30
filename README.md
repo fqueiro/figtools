@@ -103,7 +103,7 @@ The scripts run with the tests, which fail if any label collides.
 | ![Raw and adjusted pay gaps by industry, a filled and a hollow dot joined by a line in each row](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/dumbbell.png)<br>Dumbbell: two measurements per row, told apart by fill ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/dumbbell.py)) | ![Bin means of log wages against firm size, with a fitted line](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/binned_scatter.png)<br>Binned scatter net of a control, with the fitted slope ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/binned_scatter.py)) |
 | ![Sixteen industry names placed at their values, with a fitted line and a note giving N and R squared](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/labelled_scatter.png)<br>Scatter in which each name is the mark ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/labelled_scatter.py)) | ![A scatter of regions with six of them named, one name joined to its point by a leader](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/named_points.png)<br>A few points named, each label clear of every point ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/named_points.py)) |
 | ![Four panels of unemployment by age group, the three groups named once by coloured words in the first panel](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/small_multiples.png)<br>Small multiples with the series named once ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/small_multiples.py)) | ![Occupational choice by wealth and ability: wage work, credit-constrained entrepreneurs and entrepreneurs at full scale, each region named inside it](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/region_map.png)<br>A region map, each region named inside it ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/region_map.py)) |
-| ![Output per person in three regions relative to the national average, each region named beside its line in the plot and its last value printed in the margin](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/names_inside.png)<br>Lines named in the plot, their end values in the margin ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/names_inside.py)) | |
+| ![Output per person in three regions relative to the national average, each region named beside its line in the plot and its first and last values printed in the margins](https://raw.githubusercontent.com/fqueiro/figtools/main/docs/gallery/names_inside.png)<br>Lines named in the plot, their first and last values in the margins ([script](https://github.com/fqueiro/figtools/blob/main/docs/gallery/names_inside.py)) | |
 
 ## Direct labels
 
@@ -120,6 +120,14 @@ a fifth of the figure is broken at spaces into two or three balanced
 lines, decided again at each output size; a label broken by hand, with a
 newline, is kept as written.
 
+`label_lines(ax, texts=first, side='left')` does the same at the lines'
+starts, in the left margin: values spread apart, right-aligned against the
+lines, with leaders and room made for them. A call per side keeps every
+argument meaning one thing. Values at both ends say more than a y-axis
+does, and take its place: while the axis has tick labels or a label of its
+own in that margin the call raises, and says how to hide them, since the
+two would overprint.
+
 The margin is sometimes wanted for something else, such as the lines' end
 values, and `label_lines_inside` then names the lines in the plot, each
 name beside its own line. Placing such names by hand gives uneven results:
@@ -133,10 +141,12 @@ a corner of the name, or a kink in the line, that all but touches, so no
 letter comes nearer its line than 0.4 of the text size either. A name goes
 where its line lets it come that near, which favours level stretches;
 where some line has none, the other names stand back to match, up to the
-text size. A name is
-accepted only where every other line is at least half as far again as its
-own, so never at a crossing, and where it clears the texts, rules, shaded
-spans and shapes already there. One that has no such place is drawn where
+text size. A name is accepted only where every other line is at least half
+as far again as its own, so never at a crossing, and where it clears the
+texts, rules, shaded spans and shapes already there. Among such places it
+prefers one with room on its far side too, two thirds of the white between
+it and its line or more: pressed between its line and the axis, a name
+reads as part of the axis. One that has no acceptable place is drawn where
 it comes closest, with a warning, and `collisions` reports it. `at` gives
 one name its place by hand, `at={'North': 2004}` or
 `{'North': (2004, 'below')}`, and leaves the distance and the other names
@@ -585,7 +595,7 @@ work as they are.
 |---|---|
 | `setup(base=11, digest=True)` | Applies the style to the whole process. Call it once, before any figure. |
 | `style(base=11, digest=True)` | The same as `setup` inside a `with` block, undone on leaving. |
-| `label_lines(ax)` | Names each line at its end, in its colour, in the margin. Call it once per axes, after every series. |
+| `label_lines(ax, texts=None, side='right')` | Names each line at its end, in its colour, in the margin, or writes `texts` there, such as the last values; `side='left'` does so at the lines' starts. Call it once per side, after every series. |
 | `label_lines_inside(ax, at=None)` | Names each line in the plot, beside the line, every name at the same distance; `at={'North': 2004}` places one by hand. For figures whose margin holds the lines' end values, or whose line ends crowd. |
 | `label_points(ax, x, y, labels)` | Names some points of a scatter, each label moved clear of the others, of the points and of the lines. |
 | `label_last(ax, x, y, text, color)` | One direct label, for a series drawn without a line. |

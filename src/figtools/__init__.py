@@ -958,8 +958,9 @@ def _wrapped(renderer, ann, text, cap):
     return '\n'.join(best[1])
 
 
-def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap):
-    """Position every direct label on `ax`; return whether anything moved.
+def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap, side='right'):
+    """Position every direct label on one `side` of `ax`; return whether
+    anything moved.
 
     Two things have to be true of a finished label: it does not sit on another
     label, and it does not sit on a plotted line. Both are properties of the
@@ -995,9 +996,14 @@ def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap):
     # A series finishing within a tenth of the panel width of the right edge
     # belongs to the margin group and is spread against the rest of it; one
     # stopping earlier is labelled where it actually ends, since dragging it
-    # to the margin would strand it in the middle of the data.
-    xmax = max(xf)
-    at_edge = [i for i, v in enumerate(xf) if v >= xmax - 0.1]
+    # to the margin would strand it in the middle of the data. On the left,
+    # the same holds of the series' starts.
+    if side == 'right':
+        xmax = max(xf)
+        at_edge = [i for i, v in enumerate(xf) if v >= xmax - 0.1]
+    else:
+        xmin = min(xf)
+        at_edge = [i for i, v in enumerate(xf) if v <= xmin + 0.1]
 
     # The separation that actually clears is the height of the labels
     # themselves, which is measurable; `gap` only raises that floor. Deriving
@@ -1197,8 +1203,9 @@ def _set_lim(ax, axis, lo, hi):
                 tuple(a.get_xlim() if axis == 'x' else a.get_ylim()))
 
 
-def _end_panel_at(ax, xend, xstart):
-    """End the panel a hair past `xend`, unless the x-limit was set by hand.
+def _end_panel_at(ax, xend, xstart, side='right'):
+    """End the panel a hair past `xend`, or begin it a hair before `xstart`
+    on the left `side`, unless the x-limit was set by hand.
 
     Matplotlib's autoscale pads the data by 5% on each side, and a label hung
     past the last point would straddle that strip: gridlines under its first
@@ -1209,19 +1216,40 @@ def _end_panel_at(ax, xend, xstart):
     hand is the figure's own decision (a horizon drawn past the data) and
     stays. Shared x-axes are treated as one: every panel ends at the
     rightmost end asked of any of them, so a panel labelled later cannot
-    clip the lines of one labelled earlier.
+    clip the lines of one labelled earlier. The left side is the mirror
+    image.
     """
     if not _may_move(ax, 'x'):
         return
     span = _x_frac(ax, xend) - _x_frac(ax, xstart)
     shared = ax.get_shared_x_axes().get_siblings(ax)
-    xend = max([xend, *(a._figtools_xend for a in shared
-                        if hasattr(a, '_figtools_xend'))],
-               key=partial(_x_frac, ax))
+    kept, farthest, out = (('_figtools_xend', max, 1) if side == 'right'
+                           else ('_figtools_xstart', min, -1))
+    x = farthest([xend if side == 'right' else xstart,
+                  *(getattr(a, kept) for a in shared if hasattr(a, kept))],
+                 key=partial(_x_frac, ax))
     for a in shared:
-        a._figtools_xend = xend
-    _set_lim(ax, 'x', ax.get_xlim()[0],
-             _x_at(ax, _x_frac(ax, xend) + _END_PAD * span))
+        setattr(a, kept, x)
+    edge = _x_at(ax, _x_frac(ax, x) + out * _END_PAD * span)
+    left, right = ax.get_xlim()
+    _set_lim(ax, 'x', *((left, edge) if side == 'right' else (edge, right)))
+
+
+def _left_axis_texts(ax):
+    """What the y-axis writes in the left margin: its tick labels in view,
+    its label and its offset text, those with something to show."""
+    axis = ax.yaxis
+    if not ax.axison or not axis.get_visible():
+        return []
+    axis.get_majorticklabels()   # matplotlib writes the ticks' texts on asking
+    lo, hi = sorted(axis.get_view_interval())
+    texts = [tick.label1 for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]
+             if lo <= tick.get_loc() <= hi]
+    if axis.get_label_position() == 'left':
+        texts.append(axis.label)
+    if axis.get_offset_text().get_ha() == 'left':
+        texts.append(axis.get_offset_text())
+    return [t for t in texts if t.get_visible() and t.get_text().strip()]
 
 
 def _look(line):
@@ -1253,11 +1281,13 @@ def _refuse_alike(lines, helper):
         drawn[look] = ln
 
 
-def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
-    """Label each data line at its right-hand end, in the line's own colour.
+def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side='right'):
+    """Label each data line at its right-hand end, in the line's own colour,
+    or at its left-hand start.
 
     Replaces `ax.legend()`. Call it once per axes, after plotting every
-    series; a second call is an error. Places one coloured label per line
+    series, or once for each `side` (below); a second call for the same side
+    is an error. Places one coloured label per line
     just past the end of the line that is rightmost as drawn (its last
     finite point when x runs left to right, its first on an inverted
     axis), hanging in the figure margin beyond the panel: the panel stays
@@ -1294,6 +1324,23 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     beside the lines, call `label_lines_inside` as well and pass the values
     as `texts`.
 
+    `side='left'` does all of this at the lines' starts, the ends leftmost
+    as drawn: the labels hang in the left margin, right-aligned against the
+    lines, and the panel begins a hair before the data. With values as
+    `texts` it writes the lines' first values, beside or without a call for
+    the right-hand side:
+
+        ft.label_lines(ax, texts=first, side='left')
+        ft.label_lines(ax, texts=last)
+
+    The left margin is the y-axis's, whose tick labels the values stand in
+    for, so while the y-axis writes anything there the call is an error;
+    hide the tick labels with `ax.tick_params(labelleft=False)`, which keeps
+    the grid, or `ax.set_yticks([])`, which drops it. To keep the axis, make
+    room for the labels between it and the lines by setting the left-hand
+    limit by hand; `collisions` reports a label that still meets the axis.
+    Each line is named once, so without `texts` a second side is an error.
+
     Each label names its line by colour, so two lines drawn alike (one
     colour, one line style, one marker) are an error: past the seventh
     series the colour cycle comes round again. A line dashed or marked in
@@ -1301,28 +1348,33 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
 
     Returns the labels.
     """
+    if side not in ('left', 'right'):
+        raise ValueError(f"label_lines: side must be 'left' or 'right', not {side!r}")
     fontsize = _text_size() if fontsize is None else fontsize
     # A second call would label every line again, and its labels would
     # dodge the first call's, so the figure would pass `collisions` with
     # each series named twice.
-    if getattr(ax, '_figtools_labelled', False):
-        raise ValueError('label_lines: this axes is already labelled; call '
-                         'label_lines once per axes, after plotting every '
-                         'series')
+    sides = getattr(ax, '_figtools_labelled', ())
+    if side in sides:
+        raise ValueError(f'label_lines: this axes is already labelled on the {side}; '
+                         'call label_lines once per side of an axes, after '
+                         'plotting every series')
     lines = _plotted_lines(ax)
     if not lines:
         raise ValueError('label_lines: no labelled lines on this axes')
     if texts is not None and len(texts) != len(lines):
         raise ValueError(f'label_lines: {len(texts)} texts for '
                          f'{len(lines)} lines')
-    # The names inside the panel do the naming, so the margin is free for
-    # something else, such as the lines' end values, but not for the names
-    # again.
-    if texts is None and any(getattr(t, '_figtools_beside', False) for t in ax.texts):
-        raise ValueError('label_lines: label_lines_inside already names these '
-                         'lines, and each would be named twice; pass texts= '
-                         'to write something else at their ends, such as '
-                         'their last values')
+    # The names inside the panel, or on the other side, do the naming, so the
+    # margin is free for something else, such as the lines' end values, but
+    # not for the names again.
+    labels = {ln.get_label() for ln in lines}
+    if texts is None and any(getattr(t, '_figtools_beside', False)
+                             or getattr(t, '_figtools_text', None) in labels for t in ax.texts):
+        raise ValueError('label_lines: these lines are already named, inside the '
+                         'panel or on its other side, and each would be named '
+                         'twice; pass texts= to write something else here, such '
+                         "as the lines' first or last values")
     _refuse_alike(lines, 'label_lines')
 
     ends, starts = [], []
@@ -1336,15 +1388,37 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
             raise ValueError(f'label_lines: series {ln.get_label()!r} is empty')
         # The end labelled is the one rightmost as drawn: the last point of
         # a series stored left to right, the first of one stored the other
-        # way round or drawn on an inverted axis. Ties go to the last.
+        # way round or drawn on an inverted axis. Ties go to the last. On
+        # the left it is the other one, the leftmost, ties to the first.
         k = np.flatnonzero(ok)
-        j = max((k[-1], k[0]), key=lambda i: _x_frac(ax, xd[i]))
+        j = (max((k[-1], k[0]), key=lambda i: _x_frac(ax, xd[i])) if side == 'right'
+             else min((k[0], k[-1]), key=lambda i: _x_frac(ax, xd[i])))
         ends.append((xd[j], yd[j]))
-        starts.append(min((xd[ok].min(), xd[ok].max()),
-                          key=partial(_x_frac, ax)))
+        # How far the series reaches the other way, for the panel's span.
+        other = min if side == 'right' else max
+        starts.append(other((xd[ok].min(), xd[ok].max()),
+                            key=partial(_x_frac, ax)))
 
-    _end_panel_at(ax, max((xe for xe, _ in ends), key=partial(_x_frac, ax)),
-                  min(starts, key=partial(_x_frac, ax)))
+    # Said before anything is drawn. Limits set by hand may leave the labels
+    # room inside the panel, so there it is left for `collisions` to see.
+    if side == 'left' and _may_move(ax, 'x'):
+        taken = [' '.join(t.get_text().split()) for t in _left_axis_texts(ax)]
+        if taken:
+            shown = ', '.join(repr(t) for t in taken[:3]) + (', ...' if len(taken) > 3 else '')
+            raise ValueError(
+                f'label_lines: the y-axis writes in the left margin ({shown}), where '
+                "side='left' puts its labels. Hide the tick labels, which values at "
+                "the lines' starts replace, with ax.tick_params(labelleft=False), or "
+                'with ax.set_yticks([]) to drop the grid too, and leave out '
+                'ax.set_ylabel; or keep the axis and make room for the labels between '
+                'it and the lines with ax.set_xlim(left=...)')
+
+    if side == 'right':
+        _end_panel_at(ax, max((xe for xe, _ in ends), key=partial(_x_frac, ax)),
+                      min(starts, key=partial(_x_frac, ax)))
+    else:
+        _end_panel_at(ax, max(starts, key=partial(_x_frac, ax)),
+                      min((xe for xe, _ in ends), key=partial(_x_frac, ax)), side)
 
     # A line whose end the limits clip off cannot be labelled at its end:
     # the anchor sits outside the panel and the label would name a line that
@@ -1355,7 +1429,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     for ln, (xe, ye) in zip(lines, ends):
         if not (xlo <= xe <= xhi and ylo <= ye <= yhi):
             raise ValueError(
-                f'label_lines: series {ln.get_label()!r} ends at '
+                f'label_lines: series {ln.get_label()!r} '
+                f'{"ends" if side == "right" else "starts"} at '
                 f'({xe:g}, {ye:g}), outside the axes limits; widen the '
                 'limits or drop the series')
 
@@ -1365,7 +1440,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
     # so a rule or a sibling panel's series added later just widens it.
     fixed = _settled_texts(ax)
 
-    ax._figtools_labelled = True
+    ax._figtools_labelled = (*sides, side)
+    out = 1 if side == 'right' else -1
     anns = []
     for i, (ln, (xe, ye)) in enumerate(zip(lines, ends)):
         # relpos attaches the stroke to the label's near edge. Aimed at the
@@ -1375,24 +1451,27 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2):
         # the gutter beside the column.
         leader = {'arrowstyle': '-', 'color': ln.get_color(), 'lw': 0.6,
                   'alpha': 0.55, 'shrinkA': 0, 'shrinkB': 3,
-                  'relpos': (0, 0.5), 'connectionstyle': 'arc3,rad=0'}
-        start = _x_frac(ax, x if x is not None else xe) + _LABEL_GAP
+                  'relpos': (0 if side == 'right' else 1, 0.5),
+                  'connectionstyle': 'arc3,rad=0'}
+        start = _x_frac(ax, x if x is not None else xe) + out * _LABEL_GAP
         ann = ax.annotate(
             texts[i] if texts is not None else ln.get_label(),
             xy=(xe, ye),
             xytext=(_x_at(ax, start), ye),
             color=ln.get_color(), fontsize=fontsize,
-            va='center', ha='left', clip_on=False, annotation_clip=False,
-            arrowprops=leader,
+            va='center', ha='left' if side == 'right' else 'right',
+            clip_on=False, annotation_clip=False, arrowprops=leader,
         )
         ann.arrow_patch.set_visible(False)
+        if side == 'left':
+            ann._figtools_left = True   # shares the y-axis's margin (`collisions`)
         # The text as given: wrapping is re-decided from it at every draw,
         # so a label wrapped at one size can go back to one line at another.
         ann._figtools_text = ann.get_text()
         anns.append(ann)
 
     _defer(ax, partial(_place, ax=ax, anns=anns, lines=lines, ends=ends,
-                       fixed=fixed, gap=gap, wrap=wrap))
+                       fixed=fixed, gap=gap, wrap=wrap, side=side))
     return _Drawn(anns)
 
 
@@ -2335,12 +2414,16 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
     curves, tick labels and every other text, which it dodges and which
     never dodges it; nor may a rule run between it and its line. Beside a
     line with a band in its colour, the band's edge stands for the line.
-    Among accepted places it prefers those away from other lines and texts
-    and off shaded ground. The names are placed
-    when the figure is drawn, and again at each size `save` writes. Where a
-    line runs along the top or the bottom of the panel, the limit there
-    moves to make room while the y-axis autoscales; a limit set by hand
-    stays. A name with no room on one line is broken into two or three.
+    Among accepted places it prefers those away from other lines, off shaded
+    ground, and with room on the name's far side: at least two thirds as
+    much white to the panel's top or bottom, where the axis and its tick
+    labels run, or to a text or a rule, as between the name and its line. So
+    a name moves along its line rather than stand squeezed between the line
+    and the axis. The names are placed when the figure is drawn, and again
+    at each size `save` writes. Where a line runs along the top or the
+    bottom of the panel, the limit there moves to make room, as much past
+    the name as between it and its line, while the y-axis autoscales; a
+    limit set by hand stays. A name with no room on one line is broken into two or three.
 
     A name with no acceptable place is drawn where it comes closest and
     reported: drawing the figure warns, `collisions` lists it as
@@ -2697,8 +2780,8 @@ def _ground(renderer, ax, names, lines, size, spare):
              if t.get_visible() and t.get_text().strip()]
     texts += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]
                          ).transformed(inv) for _, parts in _text_blocks(ax.get_children())]
-    marks = grid([c for _, _, path in _shapes(ax) for c in outline(path)] + _collection_curves(ax),
-                 texts + _marker_boxes(ax))
+    shapes = grid([c for _, _, path in _shapes(ax) for c in outline(path)])
+    marks = shapes | grid(_collection_curves(ax), texts + _marker_boxes(ax))
     # The lines themselves are kept clear of by the distance to the letters.
     # `collisions` reads a line as running straight across a missing value
     # and from step to step, so there its reading is kept clear of as well.
@@ -2715,8 +2798,12 @@ def _ground(renderer, ax, names, lines, size, spare):
     pad = 0.004 * w + 0.5, 0.004 * h + 0.5
     least = max(2.0, float(np.hypot(*pad)))
     touch = max(least, _NAME_LEAST * size)
+    # A line's band is the line's, near as it is.
+    bands = grid([edge / (w, h) for k, (parts, _) in band.items() for edge, _ in parts[len(ink[k]):]])
+    other = marks | ruled
+    other[shapes & bands] = False
     return _Ground(w, h, x0, y0, pad, least, touch, spare, (_counts(marks), x0, y0), (_counts(ruled), x0, y0),
-                   (_counts(marks | ruled), x0, y0), ink, near, band, tint)
+                   (_counts(other), x0, y0), ink, near, band, tint)
 
 
 def _spots(ground, line, wording, place, size, spare=False, by_hand=False):
@@ -2781,8 +2868,17 @@ def _spots(ground, line, wording, place, size, spare=False, by_hand=False):
               & (others >= nearest + 2) & (away >= 1.2 * gap))
     cost = 0.15 * np.maximum(0, 3 * size - away) + g.tint[centre]
     cost += 3 * np.maximum(0, g.touch - nearest)   # for a tight place given by hand
-    for margin, price in ((3, 1.0), (6, 0.7), (9, 0.5)):
-        cost += np.where(_clear(g.other, x + mx, y + my, hw + margin, hh + margin), 0, price)
+    # The white on the name's other sides: to whatever is not a line, and to
+    # the panel's top and bottom, along which the axis and its tick labels
+    # run. With much less of it than there is between the name and its line,
+    # the name looks squeezed in. A little less hardly shows and should not
+    # cost a name a good place, so nothing is charged down to two thirds of
+    # it, and from there up to the text size for a name with none.
+    most = int(np.ceil(size))
+    white = sum(_clear(g.other, x + mx, y + my, hw + m, hh + m).astype(int) for m in range(1, most + 1))
+    if not spare:
+        white = np.minimum(white, np.minimum(y + low, g.h - y - high))
+    cost += size * np.maximum(0, 1 - 1.5 * white / np.minimum(gap, most))
     # Between places as good, near the line's middle, and over it.
     cost += np.abs(x + mx - (ink[:, 0].min() + ink[:, 0].max()) / 2) / 100
     cost += 0.5 * (y + my < level)
@@ -2933,11 +3029,13 @@ def _place_beside(renderer, ax, names, lines, places):
             s = spots[i]
             x, y = float(s.x[taken[i]]), _settle(ground, line, s, taken[i], goal)
             text, astray = s.text, None
-            for end, over, reach in ((0, _NAME_EDGE - y - s.box[1], y + s.box[3]),
-                                     (1, y + s.box[3] + _NAME_EDGE - h, h - y - s.box[1])):
-                if over > 0:
+            for end, over, reach in ((0, -y - s.box[1], y + s.box[3]),
+                                     (1, y + s.box[3] - h, h - y - s.box[1])):
+                if over > -_NAME_EDGE:
+                    # As much white past the name as between it and its line.
                     # Moving the limit by `more` shrinks everything drawn, the
                     # room already there between the line and the edge with it.
+                    over += goal
                     need = over + max(reach, 0) + goal
                     more[end] = max(more[end], over * h / max(h - need, h / 4) + 1)
         else:
@@ -3256,6 +3354,10 @@ def collisions(fig, pad=0.004):
     that sits outside its panel is reported too: no helper moves a limit
     set by hand to make room for it.
 
+    A label at a line's start (`label_lines` with `side='left'`) shares the
+    left margin with the y-axis, so it is also measured against the axis's
+    tick labels and its label.
+
     A line's name inside the panel (`label_lines_inside`) is measured by its
     letters as drawn, its own line included, with no allowance near an
     anchor, since it has none. It too is reported outside its panel, and
@@ -3334,6 +3436,15 @@ def collisions(fig, pad=0.004):
                 continue
             if _pad_box(boxes[i], pad).overlaps(boxes[j]):
                 found.append((n, 'label/label', f'{flat[i]!r} over {flat[j]!r}'))
+        # Labels at the lines' starts share the left margin with the y-axis,
+        # which other labels have no cause to reach.
+        left = [i for i, t in enumerate(texts) if getattr(t, '_figtools_left', False)]
+        for t in _left_axis_texts(ax) if left else ():
+            axis_box = _box(t, r, inv)
+            for i in left:
+                if _pad_box(boxes[i], pad).overlaps(axis_box):
+                    what = ' '.join(t.get_text().split())
+                    found.append((n, 'label/label', f"{flat[i]!r} over the y-axis's {what!r}"))
         # A label naming a rule in place hovers over nothing outside the panel.
         for t, b, name in zip(texts, boxes, flat):
             if getattr(t, '_figtools_inside', False) and (

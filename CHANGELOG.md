@@ -4,6 +4,42 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
+## Unreleased
+
+`label_lines` writes at the lines' starts too, in the left margin, and
+`label_lines_inside` keeps names from being squeezed between their line and
+the axis. Code written for 0.13 runs unchanged.
+
+### Changes that alter figures
+
+- Names `label_lines_inside` places may move. A name now prefers a place
+  with room on its far side: at least two thirds as much white to the
+  panel's top or bottom, where the axis and its tick labels run, or to a
+  text or a rule, as between the name and its line. In 0.13 a name could
+  stand pressed against the axis though its line left it room further
+  along. Its distance to its line and the rule on other lines are as they
+  were. Where the y-limits make room for a name, they make as much past it
+  as between it and its line, so such a panel's range is a little wider.
+- Figures without `label_lines_inside` are drawn as before. The first run
+  after upgrading writes every PDF once more, as after any upgrade, since
+  the fingerprint `save` compares includes figtools' version.
+
+### Other changes
+
+- `label_lines(ax, texts=values, side='left')` labels the lines at their
+  starts, alone or beside a call for the right-hand side: the same type
+  size, colours, spreading apart, wrapping and leaders, right-aligned in the
+  left margin, with room made for them and the panel beginning at the data.
+  While the y-axis has tick labels or a label in that margin the call
+  raises and says how to hide them; with the axis kept and room made by a
+  left-hand limit set by hand, `collisions` reports a label that still meets
+  the axis.
+- `label_lines` may be called once per side of an axes. Without `texts` it
+  raises when the lines are already named, on the other side as well as
+  inside the panel.
+- The gallery's figure with the names inside prints the lines' first values
+  as well as their last, in place of a y-axis.
+
 ## 0.13.0 (2026-12-30)
 
 `label_lines_inside` names lines in the plot, each name beside its own line
