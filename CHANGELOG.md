@@ -4,7 +4,7 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
-## Unreleased
+## 0.14.0 (2026-12-30)
 
 `label_lines` writes at the lines' starts too, in the left margin, and
 `label_lines_inside` keeps names from being squeezed between their line and
