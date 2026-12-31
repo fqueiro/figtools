@@ -273,6 +273,154 @@ def _error_bars(s, coll, X, Y, xd, yd, missing):
     s[lo], s[hi] = [along(a) for a, _ in ends], [along(b) for _, b in ends]
 
 
+def _errorbar_series(c, X, Y, missing):
+    """One call of `errorbar` as a series, listing its points and the range
+    each bar shows; none when it drew neither."""
+    line, _, bars = c.lines
+    s = {'kind': 'errorbar', 'label': _label(c)}
+    xd = yd = None
+    if line is not None:
+        xd = np.asarray(line.get_xdata(orig=False), float)
+        yd = np.asarray(line.get_ydata(orig=False), float)
+        s |= {'color': _color(line.get_color()),
+              'x': [X(v) for v in xd], 'y': [Y(v) for v in yd]}
+    else:
+        # Bars without their points: each bar's position and range are
+        # all the figure shows. With both a vertical and a horizontal
+        # one the point is known.
+        s |= {'color': _first_color(bars[0].get_colors()) if bars else None,
+              'note': 'error bars drawn without their points'}
+    for coll in bars:
+        _error_bars(s, coll, X, Y, xd, yd, missing)
+    return [s] if 'x' in s or 'y' in s else []
+
+
+def _bar_series(c, X, Y):
+    """One call of `bar` or `barh` as a series, listing the bars that show:
+    where each stands, its length, and its base when any starts away from
+    zero."""
+    rects = [r for r in c.patches if r.get_visible()]
+    if not rects:
+        return []
+    horizontal = getattr(c, 'orientation', 'vertical') == 'horizontal'
+    s = {'kind': 'bars', 'label': _label(c), 'color': _color(rects[0].get_facecolor()),
+         'orientation': 'horizontal' if horizontal else 'vertical'}
+    if horizontal:
+        s['category'] = [Y(r.get_y() + r.get_height() / 2) for r in rects]
+        s['value'] = [_num(float(r.get_width())) for r in rects]
+        base = [float(r.get_x()) for r in rects]
+    else:
+        s['category'] = [X(r.get_x() + r.get_width() / 2) for r in rects]
+        s['value'] = [_num(float(r.get_height())) for r in rects]
+        base = [float(r.get_y()) for r in rects]
+    if any(abs(b) > 1e-12 for b in base):
+        s['base'] = [_num(b) for b in base]
+    return [s]
+
+
+def _loose_bar_series(rects, X):
+    """The rectangles of a panel that no call of `bar` drew, all as one
+    series of vertical bars."""
+    s = {'kind': 'bars', 'label': None, 'color': _color(rects[0].get_facecolor()),
+         'orientation': 'vertical',
+         'category': [X(r.get_x() + r.get_width() / 2) for r in rects],
+         'value': [_num(float(r.get_height())) for r in rects],
+         'note': 'rectangles drawn without a bar container, read as vertical bars'}
+    base = [float(r.get_y()) for r in rects]
+    if any(abs(b) > 1e-12 for b in base):
+        s['base'] = [_num(b) for b in base]
+    return [s]
+
+
+def _point_series(coll, X, Y):
+    """The points of one `scatter` as a series, in the colour of their faces,
+    or of their edges when they are hollow. A colour or a size that varies
+    by point is remarked on and not listed."""
+    off = np.asarray(coll.get_offsets(), float)
+    if len(off) == 0:
+        return []
+    faces = np.atleast_2d(np.asarray(coll.get_facecolors()))
+    colors = {_color(c) for c in faces} if faces.size else set()
+    if not colors or colors == {None}:
+        edges = np.atleast_2d(np.asarray(coll.get_edgecolors()))
+        colors = {_color(c) for c in edges} if edges.size else set()
+    s = {'kind': 'points', 'label': _label(coll),
+         'color': colors.pop() if len(colors) == 1 else None,
+         'x': [X(v) for v in off[:, 0]], 'y': [Y(v) for v in off[:, 1]]}
+    remarks = []
+    if len(colors) > 1:
+        remarks.append('colour varies by point; not digested')
+    sizes = np.asarray(coll.get_sizes(), float)
+    if len(sizes) > 1 and np.ptp(sizes) > 0:
+        remarks.append('marker size varies by point; not digested')
+    if remarks:
+        s['note'] = '; '.join(remarks)
+    return [s]
+
+
+def _stroke_series(coll, X, Y):
+    """The strokes of one collection, as `vlines` and `hlines` draw them, as
+    a series of intervals: where each vertical or horizontal one stands and
+    what it spans. One at a slant is listed by its two ends, under
+    `segments`."""
+    if _first_color(coll.get_colors()) == _color(GREY['grid']):
+        return []   # dot-plot stems: furniture in the grid's grey, not data
+    at, lo, hi, orient, other = [], [], [], set(), []
+    for sg in coll.get_segments():
+        sg = np.asarray(sg, float)
+        if len(sg) < 2 or not np.isfinite(sg).all():
+            continue
+        (x0, y0), (x1, y1) = sg[0], sg[-1]
+        if abs(x0 - x1) < 1e-12:
+            orient.add('vertical')
+            at.append(X(x0))
+            lo.append(Y(min(y0, y1)))
+            hi.append(Y(max(y0, y1)))
+        elif abs(y0 - y1) < 1e-12:
+            orient.add('horizontal')
+            at.append(Y(y0))
+            lo.append(X(min(x0, x1)))
+            hi.append(X(max(x0, x1)))
+        else:
+            other.append([X(x0), Y(y0), X(x1), Y(y1)])
+    if not at and not other:
+        return []
+    s = {'kind': 'intervals', 'label': _label(coll),
+         'color': _first_color(coll.get_colors()),
+         'orientation': orient.pop() if len(orient) == 1 else 'mixed'}
+    if at:
+        s['at'], s['lo'], s['hi'] = at, lo, hi
+    if other:
+        s['segments'] = other
+    return [s]
+
+
+def _band_series(coll, X, Y, around):
+    """The polygons of one collection, as `fill_between` draws them, as
+    series, a `band` per polygon: the lowest and the highest y of its
+    outline at each x. `around` is the series of the line `band` drew it
+    around, None when that is not known; `_name_bands` names it from there."""
+    out = []
+    for path in coll.get_paths():
+        v = np.asarray(path.vertices, float)
+        v = v[np.isfinite(v).all(axis=1)]
+        if len(v) == 0:
+            continue
+        at = {}   # the outline's y values at each x
+        for x, y in v:
+            at.setdefault(round(float(x), 9), []).append(float(y))
+        xs = sorted(at)
+        s = {'kind': 'band', 'label': _label(coll),
+             'color': _first_color(coll.get_facecolors()),
+             'x': [X(x) for x in xs],
+             'lo': [Y(min(at[x])) for x in xs],
+             'hi': [Y(max(at[x])) for x in xs],
+             '_around': around}
+        _name_in_place(s, coll, None)
+        out.append(s)
+    return out
+
+
 def _contour_series(cs, X, Y, missing):
     """A contour set as series, one per level that draws anything.
 
@@ -343,78 +491,70 @@ def _levels_text(s):
     return f'levels {_plain(lo)} to {_plain(hi)}'
 
 
-def _panel(ax):
-    """One axes as a dict: its axes, series, rules, shades, points and notes."""
-    xk, xmap = _axis_kind(ax.xaxis)
-    yk, ymap = _axis_kind(ax.yaxis)
-    X, Y = _reader(xk, xmap), _reader(yk, ymap)
-    p = {'title': next((t for t in (ax.get_title(loc) for loc in ('left', 'center', 'right')) if t), None),
-         'xlabel': ax.get_xlabel() or None, 'ylabel': ax.get_ylabel() or None,
-         'xkind': xk, 'ykind': yk}
-    for name, scale in (('xscale', ax.get_xscale()), ('yscale', ax.get_yscale())):
-        if scale != 'linear':
-            p[name] = scale
-    series, rules, shades, points, notes, images, missing = [], [], [], [], [], [], []
-    claimed = set()
-    of_line = {}   # each line's series, by the line's id, for the bands drawn around it
+class _Reading:
+    """One axes while it is read, `panel` in the functions below: the
+    `_read_...` functions, one per list of artists the axes keeps, add what
+    they find to its lists, and the `_name_...` functions then complete the
+    entries.
 
-    # `refline` and `shade` leave the label they wrote on the rule or the
-    # span, which is thus known to be its name wherever another stands.
-    written = set()
+    `X` and `Y` turn a coordinate into the value recorded. The lists hold
+    the digest's entries in the order they are found, and `missing` the
+    remarks on what could not be read. A key that starts with an underscore
+    is a mark an entry carries for the naming; `found` takes it off.
+    """
 
-    def name_written(artist):
+    def __init__(self, ax, X, Y):
+        self.ax, self.X, self.Y = ax, X, Y
+        self.series, self.rules, self.shades = [], [], []
+        self.points, self.notes, self.images, self.missing = [], [], [], []
+        self.claimed = set()   # the artists read with their container, by id
+        self.of_line = {}   # each line's series, by the line's id, for the bands drawn around it
+        self.written = set()   # the labels that named a rule or a span, by id
+
+    def name_written(self, artist):
+        """The label `refline` or `shade` wrote for a rule or a span, as what
+        to add to its entry. They leave it on the artist, so it is known to
+        be its name wherever another stands."""
         label = getattr(artist, '_figtools_named', None)
-        if label is None or label not in ax.texts:
+        if label is None or label not in self.ax.texts:
             return {}
-        written.add(id(label))
+        self.written.add(id(label))
         text = ' '.join(label.get_text().split())
         return {'label': text} if text and label.get_visible() else {}
 
-    # Containers first: their artists also sit in the generic lists below.
-    for c in ax.containers:
+    def found(self):
+        """The lists that hold anything, by their names in the digest, their
+        entries without the marks."""
+        for entry in (*self.series, *self.rules, *self.shades, *self.notes):
+            for mark in [key for key in entry if key.startswith('_')]:
+                del entry[mark]
+        lists = {'series': self.series, 'rules': self.rules, 'shades': self.shades,
+                 'points': self.points, 'notes': self.notes, 'images': self.images,
+                 'incomplete': self.missing}
+        return {name: entries for name, entries in lists.items() if entries}
+
+
+def _read_containers(panel):
+    """The bars and the error bars, as series. The axes lists their artists
+    again one by one, among its lines, collections and patches: they are
+    claimed here, for the readers of those to pass over."""
+    for c in panel.ax.containers:
         if isinstance(c, mpl.container.BarContainer):
-            rects = [r for r in c.patches if r.get_visible()]
-            claimed.update(id(r) for r in rects)
-            if not rects:
-                continue
-            horizontal = getattr(c, 'orientation', 'vertical') == 'horizontal'
-            s = {'kind': 'bars', 'label': _label(c), 'color': _color(rects[0].get_facecolor()),
-                 'orientation': 'horizontal' if horizontal else 'vertical'}
-            if horizontal:
-                s['category'] = [Y(r.get_y() + r.get_height() / 2) for r in rects]
-                s['value'] = [_num(float(r.get_width())) for r in rects]
-                base = [float(r.get_x()) for r in rects]
-            else:
-                s['category'] = [X(r.get_x() + r.get_width() / 2) for r in rects]
-                s['value'] = [_num(float(r.get_height())) for r in rects]
-                base = [float(r.get_y()) for r in rects]
-            if any(abs(b) > 1e-12 for b in base):
-                s['base'] = [_num(b) for b in base]
-            series.append(s)
+            panel.claimed.update(id(r) for r in c.patches)
+            panel.series += _bar_series(c, panel.X, panel.Y)
         elif isinstance(c, mpl.container.ErrorbarContainer):
             line, caps, bars = c.lines
-            claimed.update(id(a) for a in (line, *caps, *bars) if a is not None)
-            s = {'kind': 'errorbar', 'label': _label(c)}
-            xd = yd = None
-            if line is not None:
-                xd = np.asarray(line.get_xdata(orig=False), float)
-                yd = np.asarray(line.get_ydata(orig=False), float)
-                s |= {'color': _color(line.get_color()),
-                      'x': [X(v) for v in xd], 'y': [Y(v) for v in yd]}
-            else:
-                # Bars without their points: each bar's position and range are
-                # all the figure shows. With both a vertical and a horizontal
-                # one the point is known.
-                s |= {'color': _first_color(bars[0].get_colors()) if bars else None,
-                      'note': 'error bars drawn without their points'}
-            for coll in bars:
-                _error_bars(s, coll, X, Y, xd, yd, missing)
-            if 'x' not in s and 'y' not in s:
-                continue   # neither points nor bars: nothing was drawn
-            series.append(s)
+            panel.claimed.update(id(a) for a in (line, *caps, *bars) if a is not None)
+            panel.series += _errorbar_series(c, panel.X, panel.Y, panel.missing)
 
+
+def _read_lines(panel):
+    """The lines: as series those in data coordinates, `points` when they
+    show their markers alone; as rules those that `axhline` and `axvline`
+    draw, at one value of an axis and along a fraction of the other."""
+    ax, X, Y = panel.ax, panel.X, panel.Y
     for ln in ax.get_lines():
-        if id(ln) in claimed or not ln.get_visible():
+        if id(ln) in panel.claimed or not ln.get_visible():
             continue
         xd = np.asarray(ln.get_xdata(orig=False), float)
         yd = np.asarray(ln.get_ydata(orig=False), float)
@@ -427,94 +567,42 @@ def _panel(ax):
                  'x': [X(v) for v in xd], 'y': [Y(v) for v in yd]}
             if getattr(ln, '_figtools_refcurve', False):
                 s['role'] = 'guide'
-            series.append(s)
-            of_line[id(ln)] = s
+            panel.series.append(s)
+            panel.of_line[id(ln)] = s
         elif len(xd) >= 2 and np.allclose(yd, yd[0]) and xd.min() >= 0 and xd.max() <= 1:
-            rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0]), **name_written(ln)})
+            panel.rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0]),
+                                **panel.name_written(ln)})
         elif len(yd) >= 2 and np.allclose(xd, xd[0]) and yd.min() >= 0 and yd.max() <= 1:
-            rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0]), **name_written(ln)})
+            panel.rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0]),
+                                **panel.name_written(ln)})
         else:
-            missing.append('a line drawn outside data coordinates')
+            panel.missing.append('a line drawn outside data coordinates')
 
-    for coll in ax.collections:
-        if id(coll) in claimed or not coll.get_visible():
+
+def _read_collections(panel):
+    """The collections, as series, each kind by its own function; a kind that
+    has none is remarked on."""
+    X, Y = panel.X, panel.Y
+    for coll in panel.ax.collections:
+        if id(coll) in panel.claimed or not coll.get_visible():
             continue
         if isinstance(coll, mpl.collections.PathCollection):
-            off = np.asarray(coll.get_offsets(), float)
-            if len(off) == 0:
-                continue
-            faces = np.atleast_2d(np.asarray(coll.get_facecolors()))
-            cols = {_color(c) for c in faces} if faces.size else set()
-            if not cols or cols == {None}:
-                edges = np.atleast_2d(np.asarray(coll.get_edgecolors()))
-                cols = {_color(c) for c in edges} if edges.size else set()
-            s = {'kind': 'points', 'label': _label(coll),
-                 'color': cols.pop() if len(cols) == 1 else None,
-                 'x': [X(v) for v in off[:, 0]], 'y': [Y(v) for v in off[:, 1]]}
-            remarks = []
-            if len(cols) > 1:
-                remarks.append('colour varies by point; not digested')
-            sizes = np.asarray(coll.get_sizes(), float)
-            if len(sizes) > 1 and np.ptp(sizes) > 0:
-                remarks.append('marker size varies by point; not digested')
-            if remarks:
-                s['note'] = '; '.join(remarks)
-            series.append(s)
+            panel.series += _point_series(coll, X, Y)
         elif isinstance(coll, mpl.collections.LineCollection):
-            if _first_color(coll.get_colors()) == _color(GREY['grid']):
-                continue   # dot-plot stems: furniture in the grid's grey, not data
-            at, lo, hi, orient, other = [], [], [], set(), []
-            for sg in coll.get_segments():
-                sg = np.asarray(sg, float)
-                if len(sg) < 2 or not np.isfinite(sg).all():
-                    continue
-                (x0, y0), (x1, y1) = sg[0], sg[-1]
-                if abs(x0 - x1) < 1e-12:
-                    orient.add('vertical')
-                    at.append(X(x0))
-                    lo.append(Y(min(y0, y1)))
-                    hi.append(Y(max(y0, y1)))
-                elif abs(y0 - y1) < 1e-12:
-                    orient.add('horizontal')
-                    at.append(Y(y0))
-                    lo.append(X(min(x0, x1)))
-                    hi.append(X(max(x0, x1)))
-                else:
-                    other.append([X(x0), Y(y0), X(x1), Y(y1)])
-            if not at and not other:
-                continue
-            s = {'kind': 'intervals', 'label': _label(coll),
-                 'color': _first_color(coll.get_colors()),
-                 'orientation': orient.pop() if len(orient) == 1 else 'mixed'}
-            if at:
-                s['at'], s['lo'], s['hi'] = at, lo, hi
-            if other:
-                s['segments'] = other
-            series.append(s)
+            panel.series += _stroke_series(coll, X, Y)
         elif isinstance(coll, mpl.contour.ContourSet):
-            series += _contour_series(coll, X, Y, missing)
+            panel.series += _contour_series(coll, X, Y, panel.missing)
         elif isinstance(coll, mpl.collections.PolyCollection):
-            for path in coll.get_paths():
-                v = np.asarray(path.vertices, float)
-                v = v[np.isfinite(v).all(axis=1)]
-                if len(v) == 0:
-                    continue
-                cols = {}
-                for x, y in v:
-                    cols.setdefault(round(float(x), 9), []).append(float(y))
-                keys = sorted(cols)
-                s = {'kind': 'band', 'label': _label(coll),
-                     'color': _first_color(coll.get_facecolors()),
-                     'x': [X(k) for k in keys],
-                     'lo': [Y(min(cols[k])) for k in keys],
-                     'hi': [Y(max(cols[k])) for k in keys],
-                     '_around': of_line.get(id(getattr(coll, '_figtools_around', None)))}
-                _name_in_place(s, coll, None)
-                series.append(s)
+            around = panel.of_line.get(id(getattr(coll, '_figtools_around', None)))
+            panel.series += _band_series(coll, X, Y, around)
         else:
-            missing.append(f'{type(coll).__name__} not digested; see the image')
+            panel.missing.append(f'{type(coll).__name__} not digested; see the image')
 
-    for im in ax.images:
+
+def _read_images(panel):
+    """The image grids: their shape, extent and range, and the values of a
+    small one."""
+    for im in panel.ax.images:
         if not im.get_visible():
             continue
         a = np.ma.filled(np.ma.asarray(im.get_array(), dtype=float), np.nan)
@@ -526,47 +614,62 @@ def _panel(ax):
             entry['values'] = [[None if not np.isfinite(v) else _num(float(v)) for v in row]
                                for row in a]
         else:
-            missing.append(f'image grid of shape {list(a.shape)} not digested; see the image')
-        images.append(entry)
+            panel.missing.append(f'image grid of shape {list(a.shape)} not digested; see the image')
+        panel.images.append(entry)
 
+
+def _read_patches(panel):
+    """The patches: as shaded spans the rectangles `axvspan` and `axhspan`
+    draw, across the whole of an axis; as one series of bars, after all
+    others, the rectangles in data coordinates; any other is remarked on."""
+    ax, X, Y = panel.ax, panel.X, panel.Y
     loose = []
     for pa in ax.patches:
-        if id(pa) in claimed or not pa.get_visible():
+        if id(pa) in panel.claimed or not pa.get_visible():
             continue
         tr = mpl.artist.Artist.get_transform(pa)
         if isinstance(pa, mpl.patches.Rectangle):
             if tr is ax.get_xaxis_transform(which='grid'):
                 x0, x1 = sorted((float(pa.get_x()), float(pa.get_x() + pa.get_width())))
-                shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1,
-                               **name_written(pa)})
+                panel.shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1,
+                                     **panel.name_written(pa)})
                 continue
             if tr is ax.get_yaxis_transform(which='grid'):
                 y0, y1 = sorted((float(pa.get_y()), float(pa.get_y() + pa.get_height())))
-                shades.append({'axis': 'y', 'from': Y(y0), 'to': Y(y1), '_lo': y0, '_hi': y1})
+                panel.shades.append({'axis': 'y', 'from': Y(y0), 'to': Y(y1), '_lo': y0, '_hi': y1})
                 continue
             if tr is ax.transData:
                 loose.append(pa)
                 continue
-        missing.append(f'{type(pa).__name__} not digested; see the image')
+        panel.missing.append(f'{type(pa).__name__} not digested; see the image')
     if loose:
-        s = {'kind': 'bars', 'label': None, 'color': _color(loose[0].get_facecolor()),
-             'orientation': 'vertical',
-             'category': [X(r.get_x() + r.get_width() / 2) for r in loose],
-             'value': [_num(float(r.get_height())) for r in loose],
-             'note': 'rectangles drawn without a bar container, read as vertical bars'}
-        base = [float(r.get_y()) for r in loose]
-        if any(abs(b) > 1e-12 for b in base):
-            s['base'] = [_num(b) for b in base]
-        series.append(s)
+        panel.series += _loose_bar_series(loose, X)
 
-    # An anchor is kept as the caller gave it, a date or a category's name
-    # included; the readers take the number it is plotted at.
-    def plotted(v, convert):
-        return float(np.ravel(convert(v))[0])
 
-    ylabels, xlabels = [], []
+def _plotted_at(v, convert):
+    """The number an anchor is plotted at, which the axis readers take. A
+    text keeps its anchor as the caller gave it, a date or a category's name
+    included."""
+    return float(np.ravel(convert(v))[0])
+
+
+def _read_texts(panel):
+    """The texts: as points those pinned to data coordinates, as notes the
+    others. Left out are the names that other entries carry.
+
+    A text placed by a value of one axis and a fraction of the other was
+    written beside a rule or in a span: these are returned for `_name_rules`,
+    as (value, text), by the axis the value is on.
+    """
+    ax = panel.ax
+
+    def pin(text, x, y, color):
+        panel.points.append({'text': text, 'x': panel.X(_plotted_at(x, ax.convert_xunits)),
+                             'y': panel.Y(_plotted_at(y, ax.convert_yunits)), 'color': color})
+
+    beside = {'x': [], 'y': []}
     for t in ax.texts:
-        if not t.get_visible() or id(t) in written:
+        if not t.get_visible() or id(t) in panel.written:
             continue
         txt = ' '.join(str(t.get_text()).split())
         # Direct line labels (label_lines, label_lines_inside) repeat the
@@ -578,33 +681,34 @@ def _panel(ax):
         color = _color(t.get_color())
         if getattr(t, '_figtools_key', False):
             # An entry of `key`: the only annotation whose colour names a
-            # series. `_names` marks such notes until the naming below.
-            notes.append({'text': txt, 'color': color, '_names': True})
+            # series. `_names` marks such notes for `_name_by_key`.
+            panel.notes.append({'text': txt, 'color': color, '_names': True})
         elif isinstance(t, mpl.text.Annotation):
             xc = t.xycoords
             x, y = t.xy
             if xc == 'data':
-                points.append({'text': txt, 'x': X(plotted(x, ax.convert_xunits)),
-                               'y': Y(plotted(y, ax.convert_yunits)), 'color': color})
+                pin(txt, x, y, color)
             elif isinstance(xc, tuple) and tuple(xc) == ('axes fraction', 'data'):
-                ylabels.append((plotted(y, ax.convert_yunits), txt))
+                beside['y'].append((_plotted_at(y, ax.convert_yunits), txt))
             elif isinstance(xc, tuple) and tuple(xc) == ('data', 'axes fraction'):
-                xlabels.append((plotted(x, ax.convert_xunits), txt))
+                beside['x'].append((_plotted_at(x, ax.convert_xunits), txt))
             else:
-                notes.append({'text': txt, 'color': color})
+                panel.notes.append({'text': txt, 'color': color})
         elif t.get_transform() is ax.transData:
             x, y = t.get_position()
-            points.append({'text': txt, 'x': X(plotted(x, ax.convert_xunits)),
-                           'y': Y(plotted(y, ax.convert_yunits)), 'color': color})
+            pin(txt, x, y, color)
         else:
-            notes.append({'text': txt, 'color': color})
+            panel.notes.append({'text': txt, 'color': color})
+    return beside
 
-    # Text drawn inside other artists: a key packed from offset boxes,
-    # `AnchoredText`, an annotation box. A box pinned to a data point names
-    # that point, as an annotation does. The lines of a box that packs its
-    # text are a key's entries; a lone text, such as a panel letter in
-    # `AnchoredText`, is a note that names nothing.
-    for a in ax.artists:
+
+def _read_boxes(panel):
+    """The text drawn inside other artists: a key packed from offset boxes,
+    `AnchoredText`, an annotation box. A box pinned to a data point names
+    that point, as an annotation does; the lines of any other are notes.
+    Those of a box that packs its text are a key's entries; a lone text, such
+    as a panel letter in `AnchoredText`, names nothing."""
+    for a in panel.ax.artists:
         if not a.get_visible():
             continue
         lines = [n for n in map(_line_note, _text_lines(a)) if n['text']]
@@ -613,82 +717,116 @@ def _panel(ax):
         if isinstance(a, mpl.offsetbox.AnnotationBbox) and a.xycoords == 'data':
             x, y = a.xy
             colors = {n.get('color') for n in lines}
-            points.append({'text': ' '.join(n['text'] for n in lines), 'x': X(x), 'y': Y(y),
-                           'color': colors.pop() if len(colors) == 1 else None})
+            panel.points.append({'text': ' '.join(n['text'] for n in lines),
+                                 'x': panel.X(x), 'y': panel.Y(y),
+                                 'color': colors.pop() if len(colors) == 1 else None})
         else:
             if _packs(a):
                 for n in lines:
                     n['_names'] = True
-            notes += lines
-    # A legend's entries are the labels of the series they stand for, which
-    # the series already carry; an entry naming no series is a note in its
-    # handle's colour, and names the unlabelled series drawn in it, since
-    # the handle is drawn from that series.
-    leg = ax.get_legend()
-    if leg is not None and leg.get_visible():
-        title = ' '.join(leg.get_title().get_text().split())
-        if title and leg.get_title().get_visible():
-            notes.append({'text': title})
-        labels = {' '.join(s['label'].split()) for s in series if s.get('label')}
-        for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
-            txt = ' '.join(t.get_text().split())
-            if txt and t.get_visible() and txt not in labels:
-                notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
+            panel.notes += lines
 
+
+def _read_legend(panel):
+    """The legend, as notes: its title, and the entries that name no series.
+
+    A legend's entries are the labels of the series they stand for, which
+    the series already carry; an entry naming no series is a note in its
+    handle's colour, and names the unlabelled series drawn in it, since the
+    handle is drawn from that series.
+    """
+    leg = panel.ax.get_legend()
+    if leg is None or not leg.get_visible():
+        return
+    title = ' '.join(leg.get_title().get_text().split())
+    if title and leg.get_title().get_visible():
+        panel.notes.append({'text': title})
+    labels = {' '.join(s['label'].split()) for s in panel.series if s.get('label')}
+    for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
+        txt = ' '.join(t.get_text().split())
+        if txt and t.get_visible() and txt not in labels:
+            panel.notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
+
+
+def _name_rules(panel, beside):
+    """Give the rules and the spans the labels written beside them by hand,
+    as `_read_texts` returns them: each names the unnamed rule it stands on,
+    or the unnamed span it stands in, and is otherwise a note."""
     def near(a, b):
         return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
 
-    # What is left was written by hand: it names the unnamed rule it stands on,
-    # or the unnamed span it stands in, and is otherwise a note.
-    for axis, labels in (('y', ylabels), ('x', xlabels)):
-        for value, txt in labels:
-            target = next((r for r in rules if r['axis'] == axis and 'label' not in r
+    for axis in ('y', 'x'):
+        for value, txt in beside[axis]:
+            target = next((r for r in panel.rules if r['axis'] == axis and 'label' not in r
                            and near(r['_raw'], value)), None)
             if target is None and axis == 'x':
-                target = next((s for s in shades if s['axis'] == 'x' and 'label' not in s
+                target = next((s for s in panel.shades if s['axis'] == 'x' and 'label' not in s
                                and s['_lo'] - 1e-9 <= value <= s['_hi'] + 1e-9), None)
             if target is not None:
                 target['label'] = txt
             else:
-                notes.append({'text': txt})
+                panel.notes.append({'text': txt})
 
-    # A key's entries name series by colour; carry the names onto the series.
-    # Entries that share a colour, told apart by their words ('WCDE, solid';
-    # 'census rounds, dashed'), leave open which series each is: these stay
-    # unnamed, beside the entries listed as notes.
+
+def _name_by_key(panel):
+    """Give the unlabelled series the names a key's entries carry in their
+    colour. Entries that share a colour, told apart by their words ('WCDE,
+    solid'; 'census rounds, dashed'), leave open which series each is: these
+    stay unnamed, beside the entries listed as notes."""
     entries = {}
-    for n in notes:
+    for n in panel.notes:
         if n.get('_names') and n.get('color'):
             entries.setdefault(n['color'], set()).add(n['text'])
-    for s in series:
+    for s in panel.series:
         names = entries.get(s.get('color'), ())
         if s['label'] is None and len(names) == 1:
             s['label'], = names
             s['named_by'] = 'key'
-    # A band is the uncertainty of the line `band` drew it around, or, drawn
-    # otherwise, of the one named line in its colour.
-    for s in series:
-        around = s.pop('_around', None)
+
+
+def _name_bands(panel):
+    """Name each unlabelled band after its line, whose uncertainty it is: the
+    line `band` drew it around, or, drawn otherwise, the one named line in
+    its colour."""
+    for s in panel.series:
         if s['kind'] == 'band' and s['label'] is None:
-            same = {t['label'] for t in series if t['kind'] in ('line', 'points')
+            around = s['_around']
+            same = {t['label'] for t in panel.series if t['kind'] in ('line', 'points')
                     and t.get('label') and t.get('color') == s.get('color')}
             name = around['label'] if around else same.pop() if len(same) == 1 else None
             if name:
                 s['label'] = f'band: {name}'
 
-    for r in rules:
-        r.pop('_raw', None)
-    for s in shades:
-        s.pop('_lo', None)
-        s.pop('_hi', None)
-    for n in notes:
-        n.pop('_names', None)
-    for key, val in (('series', series), ('rules', rules), ('shades', shades),
-                     ('points', points), ('notes', notes), ('images', images),
-                     ('incomplete', missing)):
-        if val:
-            p[key] = val
-    return p
+
+def _panel(ax):
+    """One axes as a dict: its axes, series, rules, shades, points and notes.
+
+    Each list of the digest keeps the order in which its entries are found
+    here, which is thus part of its format.
+    """
+    xk, xmap = _axis_kind(ax.xaxis)
+    yk, ymap = _axis_kind(ax.yaxis)
+    p = {'title': next((t for t in (ax.get_title(loc) for loc in ('left', 'center', 'right')) if t), None),
+         'xlabel': ax.get_xlabel() or None, 'ylabel': ax.get_ylabel() or None,
+         'xkind': xk, 'ykind': yk}
+    for name, scale in (('xscale', ax.get_xscale()), ('yscale', ax.get_yscale())):
+        if scale != 'linear':
+            p[name] = scale
+    panel = _Reading(ax, _reader(xk, xmap), _reader(yk, ymap))
+
+    _read_containers(panel)   # first, to claim the artists the axes lists again
+    _read_lines(panel)
+    _read_collections(panel)   # after the lines some of its bands are drawn around
+    _read_images(panel)
+    _read_patches(panel)
+    beside = _read_texts(panel)   # after the rules and the spans, whose names it leaves out
+    _read_boxes(panel)
+    _read_legend(panel)   # after every series, whose labels it leaves out
+
+    _name_rules(panel, beside)
+    _name_by_key(panel)
+    _name_bands(panel)   # last, as a line may owe its own name to the key
+    return p | panel.found()
 
 
 def describe(fig):
