@@ -1,6 +1,9 @@
-"""What a drawn panel holds, in fractions of the panel: lines, strokes, markers,
-shapes and texts, for the helpers to place labels clear of and for the check
-to test them against.
+"""What a drawn panel holds: lines, strokes, markers, shapes and texts, for the
+helpers to place labels clear of and for the check to test them against.
+
+`_Panel` reads it, in fractions of the panel. Beside it stand the tests of a
+label against what was read, the breaking of a label into lines, and the
+grids of points in which `label_area` and `label_lines_inside` look for room.
 """
 
 from functools import cached_property
@@ -48,50 +51,6 @@ def _settled_texts(ax):
     one draw to the next.
     """
     return [t for t in ax.texts if not getattr(t, '_figtools_beside', False)]
-
-
-def _spread(ys, gap, lo=0.0, hi=1.0):
-    """Separate labels stacked too close, moving each as little as possible.
-
-    Returns positions in the input order that keep the vertical order of the
-    series, sit at least `gap` apart, and stay inside [lo, hi]. A label with
-    clear space around it does not move at all: the crowded runs are found
-    by pooling adjacent violators (isotonic regression on the slack
-    y - k*gap), and each run spreads centred on its own members. The
-    alternative, pushing collisions apart and re-centring the whole block,
-    would drag every label in the margin off its line whenever a cluster
-    anywhere in the panel needed spreading, sprouting leaders on labels
-    whose own space is not contested.
-    """
-    ys = list(ys)
-    if len(ys) == 1:
-        return ys
-    order = sorted(range(len(ys)), key=lambda i: ys[i])
-    # Fall back to an even split when the labels cannot all fit at `gap`.
-    gap = min(gap, (hi - lo) / (len(ys) - 1))
-    z = [ys[i] - k * gap for k, i in enumerate(order)]
-    blocks = []   # [sum, count] per run, fitted means kept increasing
-    for v in z:
-        blocks.append([v, 1])
-        while (len(blocks) > 1 and blocks[-2][0] / blocks[-2][1]
-               >= blocks[-1][0] / blocks[-1][1]):
-            s, n = blocks.pop()
-            blocks[-1][0] += s
-            blocks[-1][1] += n
-    fit = [s / n for s, n in blocks for _ in range(n)]
-    out = [f + k * gap for k, f in enumerate(fit)]
-    # Slide back inside the panel from each end; the gap cap above means the
-    # ladder fits, so neither pass can undo the other.
-    out[0] = max(out[0], lo)
-    for k in range(1, len(out)):
-        out[k] = max(out[k], out[k - 1] + gap)
-    out[-1] = min(out[-1], hi)
-    for k in range(len(out) - 2, -1, -1):
-        out[k] = min(out[k], out[k + 1] - gap)
-    res = list(ys)
-    for k, i in enumerate(order):
-        res[i] = out[k]
-    return res
 
 
 def _to_axes(ax, pts):
@@ -203,13 +162,22 @@ class _Panel:
     """What a drawn panel holds that a label may have to keep clear of, in
     fractions of the panel.
 
-    Every kind of thing is read here and nowhere else, so that the placers
-    steer clear of a figure as the check then reads it. Which kinds a label
-    heeds is each one's to say: all heed `curves`, `shapes`, the markers and
-    the texts given to `boxes`; a key keeps off the `rules` that a short
-    label may cross, and only an area's name sees the `layers` of a contour
-    map. Each kind is read when first asked for and then kept, so a `_Panel`
-    serves one placing or one check, not the next draw.
+    Each kind of thing has one reading, for every placer and for the check.
+    Which kinds a label heeds is each caller's to name, so a kind added here
+    protects a label only once its placer asks for it:
+
+      - all of them, and the check, heed `curves`, `shapes`, the markers and
+        the texts they pass to `boxes`;
+      - `packed` texts, such as a legend, are heeded by `label_area`,
+        `label_lines_inside` and the check alone;
+      - `rules` by `key` and `label_lines_inside`, as a short label may cross
+        one;
+      - `layers` by `label_area`, and by the check for an area's name.
+
+    `label_lines_inside` also reads shaded spans, reference curves and the
+    bands of its lines, which are nobody else's to avoid. Each kind is read
+    when first asked for and then kept, so a `_Panel` serves one placing or
+    one check, not the next draw.
     """
 
     def __init__(self, ax, renderer):
@@ -226,14 +194,16 @@ class _Panel:
         return [self.box(t) for t in texts if t.get_visible()]
 
     @cached_property
-    def keys(self):
-        """The texts of each key, legend or other box of text on the panel."""
+    def packed(self):
+        """The texts of each box that packs some: a legend, an
+        `AnchoredText`, a key assembled from offset boxes. What the helper
+        `key` writes are texts of the axes like any other."""
         return [texts for _, texts in _text_blocks(self.ax.get_children())]
 
-    def key_boxes(self, to=None):
-        """The extent of each of the `keys`, one box for all its texts."""
+    def packed_boxes(self, to=None):
+        """The extent of each of the `packed` boxes, by the texts in it."""
         return [Bbox.union([mpl.text.Text.get_window_extent(t, self.renderer) for t in texts]
-                           ).transformed(self.inv if to is None else to) for texts in self.keys]
+                           ).transformed(self.inv if to is None else to) for texts in self.packed]
 
     @cached_property
     def lines(self):
@@ -410,6 +380,17 @@ def _holds(shape, point, tol=0.004):
     return shape.outline.intersects_bbox(
         Bbox.from_bounds(point[0] - tol, point[1] - tol, 2 * tol, 2 * tol),
         filled=True)
+
+
+# A label is written for a point of the data, and the line or the marker there
+# reaches it: within this share of the panel from the point, that is no
+# collision, to the placers and to the check alike.
+_OWN_REACH = 0.025
+
+
+def _away(points, anchor):
+    """Which points lie too far from a label's anchor to belong to it."""
+    return np.hypot(points[:, 0] - anchor[0], points[:, 1] - anchor[1]) > _OWN_REACH
 
 
 def _crosses(rect, curve):

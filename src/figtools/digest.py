@@ -492,7 +492,7 @@ def _levels_text(s):
 
 
 class _Reading:
-    """One axes while it is read, `panel` in the functions below: the
+    """One axes while it is read, `reading` in the functions below: the
     `_read_...` functions, one per list of artists the axes keeps, add what
     they find to its lists, and the `_name_...` functions then complete the
     entries.
@@ -534,27 +534,27 @@ class _Reading:
         return {name: entries for name, entries in lists.items() if entries}
 
 
-def _read_containers(panel):
+def _read_containers(reading):
     """The bars and the error bars, as series. The axes lists their artists
     again one by one, among its lines, collections and patches: they are
     claimed here, for the readers of those to pass over."""
-    for c in panel.ax.containers:
+    for c in reading.ax.containers:
         if isinstance(c, mpl.container.BarContainer):
-            panel.claimed.update(id(r) for r in c.patches)
-            panel.series += _bar_series(c, panel.X, panel.Y)
+            reading.claimed.update(id(r) for r in c.patches)
+            reading.series += _bar_series(c, reading.X, reading.Y)
         elif isinstance(c, mpl.container.ErrorbarContainer):
             line, caps, bars = c.lines
-            panel.claimed.update(id(a) for a in (line, *caps, *bars) if a is not None)
-            panel.series += _errorbar_series(c, panel.X, panel.Y, panel.missing)
+            reading.claimed.update(id(a) for a in (line, *caps, *bars) if a is not None)
+            reading.series += _errorbar_series(c, reading.X, reading.Y, reading.missing)
 
 
-def _read_lines(panel):
+def _read_lines(reading):
     """The lines: as series those in data coordinates, `points` when they
     show their markers alone; as rules those that `axhline` and `axvline`
     draw, at one value of an axis and along a fraction of the other."""
-    ax, X, Y = panel.ax, panel.X, panel.Y
+    ax, X, Y = reading.ax, reading.X, reading.Y
     for ln in ax.get_lines():
-        if id(ln) in panel.claimed or not ln.get_visible():
+        if id(ln) in reading.claimed or not ln.get_visible():
             continue
         xd = np.asarray(ln.get_xdata(orig=False), float)
         yd = np.asarray(ln.get_ydata(orig=False), float)
@@ -567,42 +567,42 @@ def _read_lines(panel):
                  'x': [X(v) for v in xd], 'y': [Y(v) for v in yd]}
             if getattr(ln, '_figtools_refcurve', False):
                 s['role'] = 'guide'
-            panel.series.append(s)
-            panel.of_line[id(ln)] = s
+            reading.series.append(s)
+            reading.of_line[id(ln)] = s
         elif len(xd) >= 2 and np.allclose(yd, yd[0]) and xd.min() >= 0 and xd.max() <= 1:
-            panel.rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0]),
-                                **panel.name_written(ln)})
+            reading.rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0]),
+                                **reading.name_written(ln)})
         elif len(yd) >= 2 and np.allclose(xd, xd[0]) and yd.min() >= 0 and yd.max() <= 1:
-            panel.rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0]),
-                                **panel.name_written(ln)})
+            reading.rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0]),
+                                **reading.name_written(ln)})
         else:
-            panel.missing.append('a line drawn outside data coordinates')
+            reading.missing.append('a line drawn outside data coordinates')
 
 
-def _read_collections(panel):
+def _read_collections(reading):
     """The collections, as series, each kind by its own function; a kind that
     has none is remarked on."""
-    X, Y = panel.X, panel.Y
-    for coll in panel.ax.collections:
-        if id(coll) in panel.claimed or not coll.get_visible():
+    X, Y = reading.X, reading.Y
+    for coll in reading.ax.collections:
+        if id(coll) in reading.claimed or not coll.get_visible():
             continue
         if isinstance(coll, mpl.collections.PathCollection):
-            panel.series += _point_series(coll, X, Y)
+            reading.series += _point_series(coll, X, Y)
         elif isinstance(coll, mpl.collections.LineCollection):
-            panel.series += _stroke_series(coll, X, Y)
+            reading.series += _stroke_series(coll, X, Y)
         elif isinstance(coll, mpl.contour.ContourSet):
-            panel.series += _contour_series(coll, X, Y, panel.missing)
+            reading.series += _contour_series(coll, X, Y, reading.missing)
         elif isinstance(coll, mpl.collections.PolyCollection):
-            around = panel.of_line.get(id(getattr(coll, '_figtools_around', None)))
-            panel.series += _band_series(coll, X, Y, around)
+            around = reading.of_line.get(id(getattr(coll, '_figtools_around', None)))
+            reading.series += _band_series(coll, X, Y, around)
         else:
-            panel.missing.append(f'{type(coll).__name__} not digested; see the image')
+            reading.missing.append(f'{type(coll).__name__} not digested; see the image')
 
 
-def _read_images(panel):
+def _read_images(reading):
     """The image grids: their shape, extent and range, and the values of a
     small one."""
-    for im in panel.ax.images:
+    for im in reading.ax.images:
         if not im.get_visible():
             continue
         a = np.ma.filled(np.ma.asarray(im.get_array(), dtype=float), np.nan)
@@ -614,36 +614,36 @@ def _read_images(panel):
             entry['values'] = [[None if not np.isfinite(v) else _num(float(v)) for v in row]
                                for row in a]
         else:
-            panel.missing.append(f'image grid of shape {list(a.shape)} not digested; see the image')
-        panel.images.append(entry)
+            reading.missing.append(f'image grid of shape {list(a.shape)} not digested; see the image')
+        reading.images.append(entry)
 
 
-def _read_patches(panel):
+def _read_patches(reading):
     """The patches: as shaded spans the rectangles `axvspan` and `axhspan`
     draw, across the whole of an axis; as one series of bars, after all
     others, the rectangles in data coordinates; any other is remarked on."""
-    ax, X, Y = panel.ax, panel.X, panel.Y
+    ax, X, Y = reading.ax, reading.X, reading.Y
     loose = []
     for pa in ax.patches:
-        if id(pa) in panel.claimed or not pa.get_visible():
+        if id(pa) in reading.claimed or not pa.get_visible():
             continue
         tr = mpl.artist.Artist.get_transform(pa)
         if isinstance(pa, mpl.patches.Rectangle):
             if tr is ax.get_xaxis_transform(which='grid'):
                 x0, x1 = sorted((float(pa.get_x()), float(pa.get_x() + pa.get_width())))
-                panel.shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1,
-                                     **panel.name_written(pa)})
+                reading.shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1,
+                                     **reading.name_written(pa)})
                 continue
             if tr is ax.get_yaxis_transform(which='grid'):
                 y0, y1 = sorted((float(pa.get_y()), float(pa.get_y() + pa.get_height())))
-                panel.shades.append({'axis': 'y', 'from': Y(y0), 'to': Y(y1), '_lo': y0, '_hi': y1})
+                reading.shades.append({'axis': 'y', 'from': Y(y0), 'to': Y(y1), '_lo': y0, '_hi': y1})
                 continue
             if tr is ax.transData:
                 loose.append(pa)
                 continue
-        panel.missing.append(f'{type(pa).__name__} not digested; see the image')
+        reading.missing.append(f'{type(pa).__name__} not digested; see the image')
     if loose:
-        panel.series += _loose_bar_series(loose, X)
+        reading.series += _loose_bar_series(loose, X)
 
 
 def _plotted_at(v, convert):
@@ -653,7 +653,7 @@ def _plotted_at(v, convert):
     return float(np.ravel(convert(v))[0])
 
 
-def _read_texts(panel):
+def _read_texts(reading):
     """The texts: as points those pinned to data coordinates, as notes the
     others. Left out are the names that other entries carry.
 
@@ -661,15 +661,15 @@ def _read_texts(panel):
     written beside a rule or in a span: these are returned for `_name_rules`,
     as (value, text), by the axis the value is on.
     """
-    ax = panel.ax
+    ax = reading.ax
 
     def pin(text, x, y, color):
-        panel.points.append({'text': text, 'x': panel.X(_plotted_at(x, ax.convert_xunits)),
-                             'y': panel.Y(_plotted_at(y, ax.convert_yunits)), 'color': color})
+        reading.points.append({'text': text, 'x': reading.X(_plotted_at(x, ax.convert_xunits)),
+                             'y': reading.Y(_plotted_at(y, ax.convert_yunits)), 'color': color})
 
     beside = {'x': [], 'y': []}
     for t in ax.texts:
-        if not t.get_visible() or id(t) in panel.written:
+        if not t.get_visible() or id(t) in reading.written:
             continue
         txt = ' '.join(str(t.get_text()).split())
         # Direct line labels (label_lines, label_lines_inside) repeat the
@@ -682,7 +682,7 @@ def _read_texts(panel):
         if getattr(t, '_figtools_key', False):
             # An entry of `key`: the only annotation whose colour names a
             # series. `_names` marks such notes for `_name_by_key`.
-            panel.notes.append({'text': txt, 'color': color, '_names': True})
+            reading.notes.append({'text': txt, 'color': color, '_names': True})
         elif isinstance(t, mpl.text.Annotation):
             xc = t.xycoords
             x, y = t.xy
@@ -693,22 +693,22 @@ def _read_texts(panel):
             elif isinstance(xc, tuple) and tuple(xc) == ('data', 'axes fraction'):
                 beside['x'].append((_plotted_at(x, ax.convert_xunits), txt))
             else:
-                panel.notes.append({'text': txt, 'color': color})
+                reading.notes.append({'text': txt, 'color': color})
         elif t.get_transform() is ax.transData:
             x, y = t.get_position()
             pin(txt, x, y, color)
         else:
-            panel.notes.append({'text': txt, 'color': color})
+            reading.notes.append({'text': txt, 'color': color})
     return beside
 
 
-def _read_boxes(panel):
+def _read_boxes(reading):
     """The text drawn inside other artists: a key packed from offset boxes,
     `AnchoredText`, an annotation box. A box pinned to a data point names
     that point, as an annotation does; the lines of any other are notes.
     Those of a box that packs its text are a key's entries; a lone text, such
     as a panel letter in `AnchoredText`, names nothing."""
-    for a in panel.ax.artists:
+    for a in reading.ax.artists:
         if not a.get_visible():
             continue
         lines = [n for n in map(_line_note, _text_lines(a)) if n['text']]
@@ -717,17 +717,17 @@ def _read_boxes(panel):
         if isinstance(a, mpl.offsetbox.AnnotationBbox) and a.xycoords == 'data':
             x, y = a.xy
             colors = {n.get('color') for n in lines}
-            panel.points.append({'text': ' '.join(n['text'] for n in lines),
-                                 'x': panel.X(x), 'y': panel.Y(y),
+            reading.points.append({'text': ' '.join(n['text'] for n in lines),
+                                 'x': reading.X(x), 'y': reading.Y(y),
                                  'color': colors.pop() if len(colors) == 1 else None})
         else:
             if _packs(a):
                 for n in lines:
                     n['_names'] = True
-            panel.notes += lines
+            reading.notes += lines
 
 
-def _read_legend(panel):
+def _read_legend(reading):
     """The legend, as notes: its title, and the entries that name no series.
 
     A legend's entries are the labels of the series they stand for, which
@@ -735,20 +735,20 @@ def _read_legend(panel):
     handle's colour, and names the unlabelled series drawn in it, since the
     handle is drawn from that series.
     """
-    leg = panel.ax.get_legend()
+    leg = reading.ax.get_legend()
     if leg is None or not leg.get_visible():
         return
     title = ' '.join(leg.get_title().get_text().split())
     if title and leg.get_title().get_visible():
-        panel.notes.append({'text': title})
-    labels = {' '.join(s['label'].split()) for s in panel.series if s.get('label')}
+        reading.notes.append({'text': title})
+    labels = {' '.join(s['label'].split()) for s in reading.series if s.get('label')}
     for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
         txt = ' '.join(t.get_text().split())
         if txt and t.get_visible() and txt not in labels:
-            panel.notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
+            reading.notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
 
 
-def _name_rules(panel, beside):
+def _name_rules(reading, beside):
     """Give the rules and the spans the labels written beside them by hand,
     as `_read_texts` returns them: each names the unnamed rule it stands on,
     or the unnamed span it stands in, and is otherwise a note."""
@@ -757,41 +757,41 @@ def _name_rules(panel, beside):
 
     for axis in ('y', 'x'):
         for value, txt in beside[axis]:
-            target = next((r for r in panel.rules if r['axis'] == axis and 'label' not in r
+            target = next((r for r in reading.rules if r['axis'] == axis and 'label' not in r
                            and near(r['_raw'], value)), None)
             if target is None and axis == 'x':
-                target = next((s for s in panel.shades if s['axis'] == 'x' and 'label' not in s
+                target = next((s for s in reading.shades if s['axis'] == 'x' and 'label' not in s
                                and s['_lo'] - 1e-9 <= value <= s['_hi'] + 1e-9), None)
             if target is not None:
                 target['label'] = txt
             else:
-                panel.notes.append({'text': txt})
+                reading.notes.append({'text': txt})
 
 
-def _name_by_key(panel):
+def _name_by_key(reading):
     """Give the unlabelled series the names a key's entries carry in their
     colour. Entries that share a colour, told apart by their words ('WCDE,
     solid'; 'census rounds, dashed'), leave open which series each is: these
     stay unnamed, beside the entries listed as notes."""
     entries = {}
-    for n in panel.notes:
+    for n in reading.notes:
         if n.get('_names') and n.get('color'):
             entries.setdefault(n['color'], set()).add(n['text'])
-    for s in panel.series:
+    for s in reading.series:
         names = entries.get(s.get('color'), ())
         if s['label'] is None and len(names) == 1:
             s['label'], = names
             s['named_by'] = 'key'
 
 
-def _name_bands(panel):
+def _name_bands(reading):
     """Name each unlabelled band after its line, whose uncertainty it is: the
     line `band` drew it around, or, drawn otherwise, the one named line in
     its colour."""
-    for s in panel.series:
+    for s in reading.series:
         if s['kind'] == 'band' and s['label'] is None:
             around = s['_around']
-            same = {t['label'] for t in panel.series if t['kind'] in ('line', 'points')
+            same = {t['label'] for t in reading.series if t['kind'] in ('line', 'points')
                     and t.get('label') and t.get('color') == s.get('color')}
             name = around['label'] if around else same.pop() if len(same) == 1 else None
             if name:
@@ -812,21 +812,21 @@ def _panel(ax):
     for name, scale in (('xscale', ax.get_xscale()), ('yscale', ax.get_yscale())):
         if scale != 'linear':
             p[name] = scale
-    panel = _Reading(ax, _reader(xk, xmap), _reader(yk, ymap))
+    reading = _Reading(ax, _reader(xk, xmap), _reader(yk, ymap))
 
-    _read_containers(panel)   # first, to claim the artists the axes lists again
-    _read_lines(panel)
-    _read_collections(panel)   # after the lines some of its bands are drawn around
-    _read_images(panel)
-    _read_patches(panel)
-    beside = _read_texts(panel)   # after the rules and the spans, whose names it leaves out
-    _read_boxes(panel)
-    _read_legend(panel)   # after every series, whose labels it leaves out
+    _read_containers(reading)   # first, to claim the artists the axes lists again
+    _read_lines(reading)
+    _read_collections(reading)   # after the lines some of its bands are drawn around
+    _read_images(reading)
+    _read_patches(reading)
+    beside = _read_texts(reading)   # after the rules and the spans, whose names it leaves out
+    _read_boxes(reading)
+    _read_legend(reading)   # after every series, whose labels it leaves out
 
-    _name_rules(panel, beside)
-    _name_by_key(panel)
-    _name_bands(panel)   # last, as a line may owe its own name to the key
-    return p | panel.found()
+    _name_rules(reading, beside)
+    _name_by_key(reading)
+    _name_bands(reading)   # last, as a line may owe its own name to the key
+    return p | reading.found()
 
 
 def describe(fig):

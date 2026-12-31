@@ -150,7 +150,7 @@ def _area_obstacles(ax, renderer, label, reach, scale):
     pixels = mpl.transforms.IdentityTransform()
     boxes = [panel.box(t, pixels).extents for t in _settled_texts(ax)
              if t is not label and t.get_visible() and t.get_text().strip()]
-    boxes += [b.extents for b in panel.key_boxes(pixels)]
+    boxes += [b.extents for b in panel.packed_boxes(pixels)]
     boxes += [b.transformed(ax.transAxes).extents for b in panel.marker_boxes()]
     _mark_boxes(grid, np.array(boxes, float).reshape(-1, 4) * scale, x0, y0)
     return _counts(grid), x0, y0

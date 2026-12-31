@@ -23,7 +23,7 @@ A review of the package found figures that came out wrong without an error: data
 - Tick labels, axis labels, titles and figure-level text printed over one another or over a label, as `'text/text'`: the years of an axis at a slide's size, the titles of neighbouring panels, the ticks of an inset or a secondary axis. Two texts are reported when their letters overlap, or when they stand on one line with less than half a space between them.
 - A fit whose axis was made logarithmic after it was drawn, as `'fit/scale'`.
 
-It no longer refuses one for text matplotlib does not draw, such as a note at a point outside the panel, nor for a secondary axis, whose tick labels were taken for one block of text.
+It no longer refuses one for text matplotlib does not draw, such as a note at a point outside the panel, nor for a secondary axis, whose tick labels were taken for one block of text. A line whose label was cleared is reported as unlabelled; with `set_label(None)` the check raised.
 
 ### Errors where a figure was wrong
 
@@ -46,6 +46,7 @@ It no longer refuses one for text matplotlib does not draw, such as a note at a 
 - `render-digest` is gone. The companion is a text file, read as it is.
 - `save(..., retouch=True)` and `load`, which pickled a figure and reopened it, are gone.
 - `label_points` takes dates and category names.
+- The library is thirteen modules in place of one file. Functions, classes and warnings now come from modules such as `figtools._label_lines`; the public names and their signatures are as they were.
 - In `figtools.digest`, `describe(fig)` takes no `cap` and returns every point. `markdown`, `csv_rows` and the functions behind the commands are gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
 - A cell run in a notebook kernel is placed in the `.py` or `.qmd` of the working directory that holds it, during a Quarto render too, where the document Quarto named used to be the only one searched. A cell that two files of the folder share gets no `source:` line.
 - `collisions` and `save` take a figure that has been closed, as a notebook closes each figure once it has shown it, and one made without pyplot. On matplotlib 3.11 they raised `this backend exposes no renderer`.
@@ -60,6 +61,8 @@ It no longer refuses one for text matplotlib does not draw, such as a note at a 
 5. Delete `~/.local/share/render-digests` once nothing reads it.
 6. Where `save` now refuses a slide for text over text, show fewer ticks (`ax.set_xticks`), turn or shorten the labels, or write the paper version alone with `targets=('paper',)`.
 7. Drop `retouch=True` and `load`: rerun the code that draws the figure.
+8. Rerun the code behind any figure or `binscatter` result you pickled yourself: one pickled under an earlier version does not open.
+9. Code that gives `ft.PALETTE`, `ft.GREY`, `ft.TARGET_WIDTHS` or `ft.BASE_SIZE` a new value now raises. Change the first three in place, as in `ft.TARGET_WIDTHS['paper'] = 6.2`, or pass `widths=` to `save` and `base=` to `setup`.
 
 ## 0.14.0 (2026-12-30)
 

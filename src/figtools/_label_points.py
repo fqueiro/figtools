@@ -11,6 +11,7 @@ from numpy.typing import ArrayLike
 
 from ._engine import _defer
 from ._measure import (
+    _away,
     _hits,
     _holds,
     _Panel,
@@ -65,8 +66,7 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
         best = None
         # a shape holding the point (the bar or band it belongs to) is its own
         own = [s for s in panel.shapes if not _holds(s, at[i])]
-        near = [c[np.hypot(c[:, 0] - at[i][0], c[:, 1] - at[i][1]) > 0.025]
-                for c in curves]
+        near = [c[_away(c, at[i])] for c in curves]
         for k in (1.0, 2.0, 3.4, 5.0, 7.0, 9.5, 12.0, 15.0):
             for ha, va, sx, sy in _SPOTS:
                 dx, dy = sx * k * offset * ux, sy * k * offset * uy

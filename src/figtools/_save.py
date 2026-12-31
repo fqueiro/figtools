@@ -6,7 +6,6 @@ import matplotlib as mpl
 import numpy as np
 
 from . import _style
-from . import digest as _digest
 from ._check import collisions
 from ._engine import _draw_quietly, _hold_layout, _writing
 from ._fingerprint import (
@@ -185,6 +184,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     given, written now or found current; the companion's path is
     `path`.digest.txt.
     """
+    # Imported here, not at the top: loaded with the package, the module could
+    # not say that it is no command (`python -m figtools.digest`) without a
+    # warning of Python's before it.
+    from . import digest as _digest
     if digest is not None and not isinstance(digest, bool):
         raise TypeError(f'save: digest must be None, True or False, '
                         f'not {digest!r}')

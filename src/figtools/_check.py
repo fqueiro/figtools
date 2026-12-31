@@ -2,7 +2,7 @@
 
 import copy
 from functools import cache
-from itertools import combinations
+from itertools import chain, combinations
 from typing import NamedTuple
 
 import matplotlib as mpl
@@ -12,6 +12,7 @@ from matplotlib.transforms import Bbox
 
 from ._engine import _draw_quietly, _renderer
 from ._measure import (
+    _away,
     _axis_texts,
     _crosses,
     _holds,
@@ -151,7 +152,7 @@ def _run_together(a, b, renderer):
     return False
 
 
-def _overprinted(fig, renderer):
+def _overprinted(fig, renderer, panels):
     """The pairs of texts printed over each other, or run together on one
     line, that `collisions` does not find panel by panel: tick labels, axis
     labels, titles and figure-level text, among themselves, with the labels
@@ -168,11 +169,11 @@ def _overprinted(fig, renderer):
     # What `_over_labels` compares: a panel's annotations and boxed keys, and
     # the y-axis with the labels that share its margin.
     inside, margin = {}, {}
-    for n, ax in enumerate(fig.axes):
-        for t in [*ax.texts, *(t for _, ts in _text_blocks(ax.get_children()) for t in ts)]:
+    for n, panel in enumerate(panels):
+        for t in chain(panel.ax.texts, *panel.packed):
             inside[id(t)] = n
-        if any(getattr(t, '_figtools_left', False) for t in ax.texts):
-            margin |= {id(t): n for t in _left_axis_texts(ax)}
+        if any(getattr(t, '_figtools_left', False) for t in panel.ax.texts):
+            margin |= {id(t): n for t in _left_axis_texts(panel.ax)}
     piece = {id(t): id(a) for _, _, artists in _text_holders(fig)
              for a, ts in _text_blocks(artists) for t in ts}
     size = np.array([renderer.points_to_pixels(t.get_fontsize()) for _, t in drawn])
@@ -253,7 +254,7 @@ def _labels(panel):
                           _letter_boxes(t, panel.renderer, panel.inv)
                           if getattr(t, '_figtools_beside', False) else None))
     return out + [_Label(' '.join(_words(t) for t in texts), box)
-                  for texts, box in zip(panel.keys, panel.key_boxes())]
+                  for texts, box in zip(panel.packed, panel.packed_boxes())]
 
 
 def _bent_fits(ax):
@@ -305,8 +306,7 @@ def _over_lines(labels, panel, pad):
     curves += [('unlabelled stroke', path) for path in panel.strokes]
     for b in labels:
         for name, path in curves if not b.mark else ():
-            away = path if b.anchor is None else path[
-                np.hypot(path[:, 0] - b.anchor[0], path[:, 1] - b.anchor[1]) > 0.025]
+            away = path if b.anchor is None else path[_away(path, b.anchor)]
             # A name placed by its letters (`label_lines_inside`) is checked
             # by them: on a slope the line may pass the empty corner of its
             # box, under a short letter's end.
@@ -332,8 +332,7 @@ def _over_shapes_and_markers(labels, panel, pad):
             hit = ((dots.boxes[:, 0] < seen.x1) & (dots.boxes[:, 2] > seen.x0)
                    & (dots.boxes[:, 1] < seen.y1) & (dots.boxes[:, 3] > seen.y0))
             if b.anchor is not None:
-                hit &= np.hypot(dots.centres[:, 0] - b.anchor[0],
-                                dots.centres[:, 1] - b.anchor[1]) > 0.025
+                hit &= _away(dots.centres, b.anchor)
             if hit.any():
                 yield 'label/marker', f'{b.text!r} over the {dots.name!r} markers'
 
@@ -415,11 +414,11 @@ def collisions(fig, pad=0.004):
     if r is None:
         raise RuntimeError('collisions: this backend exposes no renderer')
 
-    found = [*_off_the_edge(fig, r), *_overprinted(fig, r)]
-    for n, ax in enumerate(fig.axes):
-        panel = _Panel(ax, r)
+    panels = [_Panel(ax, r) for ax in fig.axes]
+    found = [*_off_the_edge(fig, r), *_overprinted(fig, r, panels)]
+    for n, panel in enumerate(panels):
         labels = _labels(panel)
-        for report in (_bent_fits(ax), _over_labels(labels, panel, pad), _misplaced(labels),
+        for report in (_bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
                        _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad)):
             found += [(n, *problem) for problem in report]
     return found

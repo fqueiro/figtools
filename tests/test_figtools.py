@@ -66,7 +66,7 @@ LO, HI = 0.02, 0.98
     [0.5],                          # single series
 ])
 def test_spread_keeps_labels_inside_the_panel(ys):
-    out = _measure._spread(ys, 0.075, lo=LO, hi=HI)
+    out = _label_lines._spread(ys, 0.075, lo=LO, hi=HI)
     assert len(out) == len(ys)
     assert min(out) >= LO - 1e-9
     assert max(out) <= HI + 1e-9
@@ -79,12 +79,12 @@ def test_spread_keeps_labels_inside_the_panel(ys):
 ])
 def test_spread_preserves_the_vertical_order_of_series(ys):
     """A label must never cross the series above or below it."""
-    out = _measure._spread(ys, 0.075, lo=LO, hi=HI)
+    out = _label_lines._spread(ys, 0.075, lo=LO, hi=HI)
     assert (np.argsort(np.argsort(ys)) == np.argsort(np.argsort(out))).all()
 
 
 def test_spread_separates_coincident_labels():
-    out = sorted(_measure._spread([0.5, 0.5, 0.5], 0.075, lo=LO, hi=HI))
+    out = sorted(_label_lines._spread([0.5, 0.5, 0.5], 0.075, lo=LO, hi=HI))
     assert all(b - a >= 0.075 - 1e-9 for a, b in pairwise(out))
 
 
@@ -94,7 +94,7 @@ def test_spread_leaves_a_label_with_clear_space_on_its_anchor():
     labels whose own space is not contested: here the top label would leave
     its line because four other series end in a cluster far below it."""
     ys = [0.62, 0.47, 0.40, 0.32, 0.31, 0.30]
-    out = _measure._spread(ys, 0.052, lo=LO, hi=HI)
+    out = _label_lines._spread(ys, 0.052, lo=LO, hi=HI)
     assert out[0] == pytest.approx(0.62)   # isolated at the top: untouched
     assert out[1] == pytest.approx(0.47)   # clear of the cluster: untouched
     assert all(b - a >= 0.052 - 1e-9 for a, b in pairwise(sorted(out)))
@@ -4347,6 +4347,36 @@ def test_the_labels_of_a_3d_axis_are_measured():
     ax.set_zlabel('Consumption')
     assert any("'Consumption' over" in what for what in _texts_reported(fig))
     plt.close(fig)
+
+
+def test_a_line_whose_label_was_cleared_is_reported_as_unlabelled():
+    """`set_label('')` or `set_label(None)` is how one drops a line from a
+    legend."""
+    ft.setup()
+    for label in ('', None):
+        fig, ax = plt.subplots()
+        line, = ax.plot([0, 1], [0, 1], label='series')
+        ax.text(0.5, 0.5, 'note', ha='center', va='center')
+        line.set_label(label)
+        assert "'note' over the 'unlabelled' line" in [what for _, _, what in ft.collisions(fig)]
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('name', ['BASE_SIZE', 'GREY', 'PALETTE', 'TARGET_WIDTHS'])
+def test_a_constant_given_a_new_value_says_so(name, tmp_path, monkeypatch):
+    """The functions read it where it is defined, so the new value would be
+    ignored; an entry changed in place is what they read."""
+    before = getattr(ft, name)
+    with pytest.raises(AttributeError, match=f'figtools.{name} cannot be given a new value: '):
+        setattr(ft, name, None)
+    assert getattr(ft, name) is before
+    if name == 'TARGET_WIDTHS':
+        ft.setup()
+        monkeypatch.setitem(ft.TARGET_WIDTHS, 'paper', 6.2)
+        fig = _small_figure()
+        ft.save(fig, tmp_path / 'f', targets=('paper',))
+        assert 'file: f.pdf, 6.2 x ' in (tmp_path / 'f.digest.txt').read_text(encoding='utf-8')
+        plt.close(fig)
 
 
 def test_save_refuses_a_size_at_which_the_axis_runs_together(tmp_path):

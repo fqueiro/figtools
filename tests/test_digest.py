@@ -644,4 +644,4 @@ def test_the_module_run_as_a_command_says_it_is_none():
     """A build step that ran it would otherwise pass while doing nothing."""
     run = subprocess.run([sys.executable, '-m', 'figtools.digest', 'post-render'],
                          capture_output=True, text=True, check=False)
-    assert run.returncode == 1 and 'not a command' in run.stderr
+    assert run.returncode == 1 and run.stderr.count('\n') == 1 and 'not a command' in run.stderr

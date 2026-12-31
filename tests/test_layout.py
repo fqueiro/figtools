@@ -15,8 +15,11 @@ def _imports(module):
     tree = ast.parse((PACKAGE / f'{module}.py').read_text(encoding='utf-8'))
     found = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level:
-            found |= {node.module} if node.module else {a.name for a in node.names}
+        names = [a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else []
+        if isinstance(node, ast.ImportFrom):
+            whole = 'figtools' * bool(node.level) + '.' * bool(node.level and node.module) + (node.module or '')
+            names = [f'{whole}.{name}' for name in names]
+        found |= {name.split('.')[1] for name in names if name.startswith('figtools.')}
     return found
 
 

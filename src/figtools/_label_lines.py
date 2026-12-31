@@ -9,6 +9,7 @@ from matplotlib.transforms import AffineDeltaTransform, Bbox
 from . import _engine
 from ._engine import _defer, _may_move, _set_lim, _stretched
 from ._measure import (
+    _away,
     _hits,
     _holds,
     _left_axis_texts,
@@ -17,7 +18,6 @@ from ._measure import (
     _plotted_lines,
     _refuse_alike,
     _settled_texts,
-    _spread,
     _to_axes,
     _to_data,
     _wrapped,
@@ -25,6 +25,50 @@ from ._measure import (
     _x_frac,
 )
 from ._style import _Drawn, _text_size
+
+
+def _spread(ys, gap, lo=0.0, hi=1.0):
+    """Separate labels stacked too close, moving each as little as possible.
+
+    Returns positions in the input order that keep the vertical order of the
+    series, sit at least `gap` apart, and stay inside [lo, hi]. A label with
+    clear space around it does not move at all: the crowded runs are found
+    by pooling adjacent violators (isotonic regression on the slack
+    y - k*gap), and each run spreads centred on its own members. The
+    alternative, pushing collisions apart and re-centring the whole block,
+    would drag every label in the margin off its line whenever a cluster
+    anywhere in the panel needed spreading, sprouting leaders on labels
+    whose own space is not contested.
+    """
+    ys = list(ys)
+    if len(ys) == 1:
+        return ys
+    order = sorted(range(len(ys)), key=lambda i: ys[i])
+    # Fall back to an even split when the labels cannot all fit at `gap`.
+    gap = min(gap, (hi - lo) / (len(ys) - 1))
+    z = [ys[i] - k * gap for k, i in enumerate(order)]
+    blocks = []   # [sum, count] per run, fitted means kept increasing
+    for v in z:
+        blocks.append([v, 1])
+        while (len(blocks) > 1 and blocks[-2][0] / blocks[-2][1]
+               >= blocks[-1][0] / blocks[-1][1]):
+            s, n = blocks.pop()
+            blocks[-1][0] += s
+            blocks[-1][1] += n
+    fit = [s / n for s, n in blocks for _ in range(n)]
+    out = [f + k * gap for k, f in enumerate(fit)]
+    # Slide back inside the panel from each end; the gap cap above means the
+    # ladder fits, so neither pass can undo the other.
+    out[0] = max(out[0], lo)
+    for k in range(1, len(out)):
+        out[k] = max(out[k], out[k - 1] + gap)
+    out[-1] = min(out[-1], hi)
+    for k in range(len(out) - 2, -1, -1):
+        out[k] = min(out[k], out[k + 1] - gap)
+    res = list(ys)
+    for k, i in enumerate(order):
+        res[i] = out[k]
+    return res
 
 
 def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
@@ -110,9 +154,7 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     def obstacles(i):
         # The label's own line runs right up to the anchor it is placed
         # against, so that stretch is not something to dodge.
-        a = anchors[i]
-        return [c[np.hypot(c[:, 0] - a[0], c[:, 1] - a[1]) > 0.025]
-                for c in panel.curves]
+        return [c[_away(c, anchors[i])] for c in panel.curves]
 
     def walls(i):
         # Nor is a shape holding the line's end, such as the line's band.
@@ -179,8 +221,6 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
 # Both are distances on screen (see `_x_frac`), so a log axis gets the same
 # pad and gap as a linear one.
 _END_PAD = 0.012
-
-
 _LABEL_GAP = 0.018
 
 

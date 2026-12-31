@@ -39,8 +39,6 @@ from ._style import _Drawn, _text_size
 # names stand back with it, up to the second share, so that all look equally
 # far; farther than its own size a name over a level line would seem to float.
 _NAME_GAP = 0.6
-
-
 _NAME_GAP_MOST = 1.0
 
 
@@ -371,7 +369,7 @@ def _ground(renderer, ax, lines, size, spare):
     for path in spans:
         tint = np.maximum(tint, 3.0 * filled(path))
 
-    texts = panel.boxes(t for t in _settled_texts(ax) if t.get_text().strip()) + panel.key_boxes()
+    texts = panel.boxes(t for t in _settled_texts(ax) if t.get_text().strip()) + panel.packed_boxes()
     shapes = grid([c for solid in panel.shapes for c in outline(solid.outline)])
     marks = shapes | grid(panel.strokes, texts + panel.marker_boxes())
     # The lines themselves are kept clear of by the distance to the letters.

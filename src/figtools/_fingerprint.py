@@ -25,17 +25,9 @@ from ._style import __version__
 # XeLaTeX never copy an included PDF's catalog into the document that
 # includes it, while pdfLaTeX and LuaLaTeX copy its document information.
 _FINGERPRINT_KEY = 'figtools-fingerprint'
-
-
 _FINGERPRINT_ENTRY = re.compile(rb'/' + _FINGERPRINT_KEY.encode() + rb'\s*\(([0-9a-f]{64})\)')
-
-
 _STARTXREF = re.compile(rb'startxref\s+(\d+)\s+%%EOF')
-
-
 _XREF_SUBSECTION = re.compile(rb'[ \t\r\n]*(\d+)[ \t]+(\d+)[ \t]*(?:\r\n|\r|\n)')
-
-
 _XREF_ENTRY = re.compile(rb'(\d{10}) (\d{5}) ([nf])')
 
 

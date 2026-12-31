@@ -33,6 +33,9 @@ scatter included: `setup(digest=False)` turns it off, and
 `save(..., digest=False)` leaves it out of one figure's companion.
 """
 
+from sys import modules as _modules
+from types import ModuleType as _ModuleType
+
 from ._check import collisions
 from ._label_area import label_area
 from ._label_inside import label_lines_inside
@@ -70,3 +73,25 @@ __all__ = [
     'shade',
     'style',
 ]
+
+
+_INSTEAD = {
+    'BASE_SIZE': 'pass base= to setup',
+    'GREY': "change its entries before setup, as in ft.GREY['rule'] = '0.3'",
+    'PALETTE': 'change its colours before setup, as in ft.PALETTE[:] = [...]',
+    'TARGET_WIDTHS': "pass widths= to save, or change an entry, as in ft.TARGET_WIDTHS['paper'] = 6.2",
+}
+
+
+class _Package(_ModuleType):
+    """The package, which refuses a new value for one of its constants. The
+    functions read each where it is defined, so the assignment would leave a
+    figure at the old width or in the old colours without a word."""
+
+    def __setattr__(self, name, value):
+        if name in _INSTEAD:
+            raise AttributeError(f'figtools.{name} cannot be given a new value: {_INSTEAD[name]}')
+        super().__setattr__(name, value)
+
+
+_modules[__name__].__class__ = _Package
