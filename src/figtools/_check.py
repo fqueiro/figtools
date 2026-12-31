@@ -1,0 +1,407 @@
+"""The check on a drawn figure: `collisions`."""
+
+import copy
+from functools import cache
+from itertools import combinations
+
+import matplotlib as mpl
+import numpy as np
+from matplotlib.backends.backend_agg import RendererAgg
+from matplotlib.transforms import Bbox
+
+from ._engine import _draw_quietly, _renderer
+from ._measure import (
+    _axis_texts,
+    _box,
+    _collection_curves,
+    _contour_layers,
+    _crosses,
+    _curve,
+    _data_lines,
+    _holds,
+    _left_axis_texts,
+    _letter_boxes,
+    _markers,
+    _meets,
+    _pad_box,
+    _plotted,
+    _shapes,
+    _text_blocks,
+    _to_axes,
+)
+
+
+def _drawn_texts(fig):
+    """Every piece of text the drawn figure shows, with its panel index (-1
+    for figure-level text): annotations, titles, axis labels, offset texts,
+    the texts inside keys and legends, and the tick labels inside the view.
+    Ticks outside the view exist as artists but are never drawn, so they
+    are skipped. The text of a subfigure is the figure's, and that of an
+    inset or a secondary axis its panel's."""
+    for n, holder, artists in _text_holders(fig):
+        for a in artists:
+            if isinstance(a, mpl.text.Text):
+                yield n, a
+        for _, texts in _text_blocks(artists):
+            for t in texts:
+                yield n, t
+        for t in _axis_texts(holder) if n >= 0 else ():
+            yield n, t
+
+
+def _text_holders(fig):
+    """The figure and its subfigures, each with -1, and the axes drawn on
+    them and inside other axes, each with its panel's index; with the
+    artists of each."""
+    figures = [fig]
+    for f in figures:
+        figures += f.subfigs
+        yield -1, f, [*f.texts, *f.artists, *f.legends]
+    for n, panel in enumerate(fig.axes):
+        axes = [panel]
+        for ax in axes:
+            if ax.get_visible():
+                axes += ax.child_axes
+                yield n, ax, ax.get_children()
+
+
+def _is_shown(text, renderer):
+    """Is a text drawn at all? Not when it is hidden, blank or in no colour
+    (`labelcolor='none'`), when its annotation's anchor lies outside the
+    panel (matplotlib leaves out one anchored in the data there, unless told
+    otherwise), or when it is clipped to a panel it lies wholly outside."""
+    if (not text.get_visible() or not text.get_text().strip()
+            or mpl.colors.to_rgba(text.get_color(), text.get_alpha())[3] == 0):
+        return False
+    if isinstance(text, mpl.text.Annotation) and not text._check_xy(renderer):
+        return False
+    clip = text.get_clip_box() if text.get_clip_on() else None
+    return clip is None or clip.overlaps(mpl.text.Text.get_window_extent(text, renderer))
+
+
+def _inked(text, canvas):
+    """The pixels a text's letters cover by more than half, drawn alone on
+    `canvas`, and those between the top and the foot of each column of them:
+    the first row and column of the smallest block holding them, and the
+    block. Two texts that touch within a pixel share none; of a 0 printed
+    half over a 1, whose strokes cross in a pixel or two, half is shared.
+
+    The letters settle what boxes around them cannot. Every box keeps room
+    for accents and tails whether there are any or not, that of 1,000 for
+    the comma's under every digit, so boxes meet where nothing does, as at
+    the corner two axes start from; and measured any smaller they would let
+    through rows that do overprint."""
+    bare = copy.copy(text)
+    bare._bbox_patch = None   # the frame or the halo round them is not letters
+    bare.set_path_effects([])
+    bare.set_color('black')
+    bare.set_alpha(None)
+    canvas.clear()
+    mpl.text.Text.draw(bare, canvas)
+    ink = np.asarray(canvas.buffer_rgba())[..., 3] > 127
+    ink = np.maximum.accumulate(ink, axis=0) & np.maximum.accumulate(ink[::-1], axis=0)[::-1]
+    rows, cols = np.flatnonzero(ink.any(axis=1)), np.flatnonzero(ink.any(axis=0))
+    if not len(rows):
+        return 0, 0, np.zeros((0, 0), bool)
+    return rows[0], cols[0], ink[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].copy()
+
+
+def _overlap(a, b, least):
+    """Whether two blocks of letters have more than `least` pixels in common,
+    in more than one row and one column: letters that touch may share one,
+    text being drawn at whole pixels."""
+    top, left = max(a[0], b[0]), max(a[1], b[1])
+    bottom = min(a[0] + a[2].shape[0], b[0] + b[2].shape[0])
+    right = min(a[1] + a[2].shape[1], b[1] + b[2].shape[1])
+    if bottom <= top or right <= left:
+        return False
+    one, other = (m[top - r:bottom - r, left - c:right - c] for r, c, m in (a, b))
+    both = one & other
+    return bool(both.sum() > least and min(both.any(axis=0).sum(), both.any(axis=1).sum()) > 1)
+
+
+# The least room between two words on one line, in type sizes: half a space.
+# With less, the years of an axis read as one long number. Letters are up to
+# 3% wider in a PDF than on screen, which it covers as well.
+_WORD_GAP = 0.15
+
+
+def _run_together(a, b, renderer):
+    """Whether two texts stand on one line, level or slanted, with less than
+    `_WORD_GAP` between them, the spaces either begins or ends with counted
+    as room: a title in several colours is written in such pieces."""
+    words = []
+    for t in (a, b):
+        x, y = t.get_transform().transform((float(t.convert_xunits(t._x)),
+                                            float(t.convert_yunits(t._y))))
+        turn = np.deg2rad(t.get_rotation())
+        for line, _, *start in t._get_layout(renderer)[1]:
+            if line.strip():
+                part, math_ = t._preprocess_math(line)
+                full, short, bare = (
+                    renderer.get_text_width_height_descent(s, t.get_fontproperties(), math_)[0]
+                    for s in (part, part.lstrip(), part.strip()))
+                # From matplotlib 3.11 `start` is a pair in itself.
+                first = np.ravel(start) + (x, y) + (full - short) * np.array([np.cos(turn), np.sin(turn)])
+                words.append((t, first, bare, turn, renderer.points_to_pixels(t.get_fontsize())))
+    for (one, p, w, turn, s), (other, q, v, turned, z) in combinations(words, 2):
+        if one is other or abs(np.sin(turn - turned)) > 0.01 or np.cos(turn - turned) < 0:
+            continue
+        ahead = float((q - p) @ (np.cos(turn), np.sin(turn)))
+        above = float((q - p) @ (-np.sin(turn), np.cos(turn)))
+        size = min(s, z)
+        if abs(above) < 0.3 * size and -v < ahead + _WORD_GAP * size and ahead < w + _WORD_GAP * size:
+            return True
+    return False
+
+
+def _overprinted(fig, renderer):
+    """The pairs of texts printed over each other, or run together on one
+    line, that `collisions` does not find panel by panel: tick labels, axis
+    labels, titles and figure-level text, among themselves, with the labels
+    in the panels and across panels. Each as (panel, one text, the other).
+
+    The same words in the same place read as one, and are left out: an axes
+    laid over another for a second scale prints the shared axis again. So
+    are the pieces of one key or legend, which it sets out itself."""
+    seen, drawn = set(), []
+    for n, t in _drawn_texts(fig):
+        if id(t) not in seen and _is_shown(t, renderer):
+            seen.add(id(t))
+            drawn.append((n, t))
+    # What the panel's own test compares: its annotations and boxed keys, and
+    # the y-axis with the labels that share its margin.
+    inside, margin = {}, {}
+    for n, ax in enumerate(fig.axes):
+        for t in [*ax.texts, *(t for _, ts in _text_blocks(ax.get_children()) for t in ts)]:
+            inside[id(t)] = n
+        if any(getattr(t, '_figtools_left', False) for t in ax.texts):
+            margin |= {id(t): n for t in _left_axis_texts(ax)}
+    piece = {id(t): id(a) for _, _, artists in _text_holders(fig)
+             for a, ts in _text_blocks(artists) for t in ts}
+    size = np.array([renderer.points_to_pixels(t.get_fontsize()) for _, t in drawn])
+    boxes = np.array([mpl.text.Text.get_window_extent(t, renderer).extents
+                      for _, t in drawn]).reshape(-1, 4)
+    room = _WORD_GAP * size.max(initial=0)
+    low, high = boxes[:, :2] - room / 2, boxes[:, 2:] + room / 2
+    close = np.triu(((low[:, None] < high) & (high[:, None] > low)).all(axis=2), 1)
+    canvas = RendererAgg(*fig.bbox.size, fig.dpi)
+    letters = cache(lambda i: _inked(drawn[i][1], canvas))
+    out = []
+    for i, j in np.argwhere(close):
+        (n, a), (_, b) = drawn[i], drawn[j]
+        if a.get_text() == b.get_text() and np.abs(boxes[i] - boxes[j]).max() < 0.5:
+            continue
+        if any(id(a) in same and same[id(a)] == same.get(id(b)) for same in (inside, piece)):
+            continue
+        if any(getattr(s, '_figtools_left', False) and margin.get(id(t)) == inside[id(s)]
+               for s, t in ((a, b), (b, a))):
+            continue
+        # The least that counts is three pixels at the usual type size.
+        if (_run_together(a, b, renderer)
+                or _overlap(letters(i), letters(j), 0.012 * min(size[i], size[j]) ** 2)):
+            out.append((n, *(' '.join(t.get_text().split()) for t in (a, b))))
+    return out
+
+
+def collisions(fig, pad=0.004):
+    """Report labels that overlap another label, sit on a plotted line or
+    marker, or cross the edge of a filled shape, any other text printed over
+    text, and text that runs off the figure.
+
+    Direct labelling fails silently: a label landing on a line, or on another
+    label, still renders and still raises nothing, so it survives until
+    somebody looks at the picture. So does text past the figure's edge: the
+    tight bounding box grows for most of it, which quietly breaks the
+    figure's physical size, but never for an axis label's height, so a
+    y-axis label taller than the panel is simply cut. This measures the drawn
+    figure instead. Call it on any figure, not only ones built with
+    `label_lines`.
+
+    A key assembled from offset boxes (`TextArea`s packed in an
+    `AnchoredOffsetbox`, `AnchoredText`) or a legend counts as one label,
+    measured as the union of its texts: its pieces abut by construction, so
+    only the block they make can collide with anything.
+
+    Filled shapes are measured by their drawn outline: bars, arrows,
+    rectangles and polygons, and bands (`fill_between`, `band`); contour
+    lines (`contour`) count as plotted lines. A label may sit wholly inside
+    a shape, which is text written on it, or clear of it, but not across its
+    edge. A label pinned inside a shape or on its edge (an annotation's
+    anchor or a plain text's position in data coordinates) belongs to that
+    shape, and may cross that shape's edge: a value written at its bar's
+    end, a direct label at its line's end inside the line's own band. An
+    area's name (`label_area`) belongs wholly inside its area, so it has no
+    such allowance, and to it alone each layer of a filled contour map
+    (`contourf`) is a shape; to other labels the layers are a field of
+    colour, as heatmap cells are. Shaded spans (`shade`, `axvspan`) are furniture a label may cross,
+    as reference rules are. Scatter markers are measured at their drawn
+    size, with the same allowance near a label's own anchor as lines.
+
+    Tick labels, axis labels, titles and figure-level text are measured
+    against one another and against the labels, in the panel or across
+    panels: at a slide's size the years of an axis run together, and so do
+    the titles of neighbouring panels. Two are reported when their letters
+    overlap, or when they stand on one line with less than half a space
+    between them.
+
+    A reference rule's label (`refline`) names the rule in place, so one
+    that sits outside its panel is reported too: no helper moves a limit
+    set by hand to make room for it.
+
+    A fit drawn by `label_scatter` or `binscatter` is reported when its axes
+    were put on a scale that is not linear afterwards, where the line drawn
+    is no fit.
+
+    A label at a line's start (`label_lines` with `side='left'`) shares the
+    left margin with the y-axis, so it is also measured against the axis's
+    tick labels and its label.
+
+    A line's name inside the panel (`label_lines_inside`) is measured by its
+    letters as drawn, its own line included, with no allowance near an
+    anchor, since it has none. It too is reported outside its panel, and
+    where it stands for want of an acceptable place, even one that touches
+    nothing.
+
+    The names `label_scatter` prints are the marks themselves. They may
+    overprint one another, which is overlapping observations, and sit on
+    lines, shapes and markers as a dot would, so neither is reported; any
+    other label over a name is a label/label collision, since it hides an
+    observation.
+
+    Returns a list of (panel, kind, description) tuples, empty when clean.
+    `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
+    'label/outside', 'label/area' (an area's name that found no spot, its
+    area showing nowhere in the panel), 'label/place' (a line's name that
+    `label_lines_inside` found no acceptable place for), 'text/text',
+    'text/edge' or 'fit/scale'.
+    """
+    _draw_quietly(fig)
+    r = _renderer(fig)
+    if r is None:
+        raise RuntimeError('collisions: this backend exposes no renderer')
+
+    found = []
+    W, H = fig.bbox.width, fig.bbox.height
+    for n, t in _drawn_texts(fig):
+        if not _is_shown(t, r):
+            continue
+        b = mpl.text.Text.get_window_extent(t, r)
+        if b.x0 < -0.5 or b.y0 < -0.5 or b.x1 > W + 0.5 or b.y1 > H + 0.5:
+            found.append((n, 'text/edge',
+                          (f'{" ".join(t.get_text().split())!r} runs off '
+                           'the figure')))
+    found += [(n, 'text/text', f'{a!r} over {b!r}') for n, a, b in _overprinted(fig, r)]
+    for n, ax in enumerate(fig.axes):
+        # The helpers refuse a fit on such an axis; its scale may be set later.
+        for scale in {ax.get_xscale(), ax.get_yscale()} - {'linear'}:
+            for helper in {a._figtools_fit for a in [*ax.get_lines(), *ax.texts]
+                           if hasattr(a, '_figtools_fit') and a.get_visible()}:
+                found.append((n, 'fit/scale', (f"{helper}'s fit is a straight line in the "
+                                               f'values given, drawn on a {scale} scale')))
+        inv = ax.transAxes.inverted()
+        texts = [t for t in ax.texts if _is_shown(t, r)]
+        # Names that are the marks themselves (`label_scatter`) are data:
+        # two of them overlapping are overlapping observations, which the
+        # figure is supposed to show, and a name sits on lines and markers
+        # as a dot would. Any other label over a name hides an observation.
+        named = [getattr(t, '_figtools_mark', False) for t in texts]
+        boxes = [_box(t, r, inv) for t in texts]
+        flat = [' '.join(t.get_text().split()) for t in texts]
+        # A direct label is anchored to a point on its own line, so the line
+        # necessarily reaches it. Only an intrusion away from that anchor is
+        # a collision. An area's name (`label_area`) is anchored in its
+        # area, not on a line, so no line is excused near it.
+        areas = [getattr(t, '_figtools_area', False) for t in texts]
+        letters = [_letter_boxes(t, r, inv) if getattr(t, '_figtools_beside', False) else None
+                   for t in texts]
+        anchors = [_to_axes(ax, [_plotted(ax, t.xy)])[0]
+                   if isinstance(t, mpl.text.Annotation) and t.xycoords == 'data'
+                   and not area else None for t, area in zip(texts, areas)]
+        # Where a text is pinned in the data, which decides the shape it
+        # belongs to: an annotation's anchor, or a plain text's position. An
+        # area's name (`label_area`) belongs inside its area, so it gets no
+        # home there, and crossing the area's edge is reported.
+        homes = [None if area
+                 else a if a is not None
+                 else _to_axes(ax, [_plotted(ax, t.get_position())])[0]
+                 if t.get_transform() is ax.transData else None
+                 for t, a, area in zip(texts, anchors, areas)]
+        for _, parts in _text_blocks(ax.get_children()):
+            boxes.append(Bbox.union(
+                [mpl.text.Text.get_window_extent(t, r) for t in parts]
+            ).transformed(inv))
+            flat.append(' '.join(' '.join(t.get_text().split()) for t in parts))
+            anchors.append(None)
+            homes.append(None)
+            named.append(False)
+            areas.append(False)
+            letters.append(None)
+
+        for i, j in combinations(range(len(boxes)), 2):
+            if named[i] and named[j]:
+                continue
+            if _pad_box(boxes[i], pad).overlaps(boxes[j]):
+                found.append((n, 'label/label', f'{flat[i]!r} over {flat[j]!r}'))
+        # Labels at the lines' starts share the left margin with the y-axis,
+        # which other labels have no cause to reach.
+        left = [i for i, t in enumerate(texts) if getattr(t, '_figtools_left', False)]
+        for t in _left_axis_texts(ax) if left else ():
+            axis_box = _box(t, r, inv)
+            for i in left:
+                if _pad_box(boxes[i], pad).overlaps(axis_box):
+                    what = ' '.join(t.get_text().split())
+                    found.append((n, 'label/label', f"{flat[i]!r} over the y-axis's {what!r}"))
+        # A label naming a rule in place hovers over nothing outside the panel.
+        for t, b, name in zip(texts, boxes, flat):
+            if getattr(t, '_figtools_inside', False) and (
+                    b.x0 < -0.005 or b.y0 < -0.005 or b.x1 > 1.005 or b.y1 > 1.005):
+                found.append((n, 'label/outside', f'{name!r} sits outside its panel'))
+            if getattr(t, '_figtools_unplaced', False):
+                found.append((n, 'label/area', f'{name!r} found no spot in or beside '
+                              f'its area, nothing of which shows in the panel'))
+            if getattr(t, '_figtools_astray', None):
+                found.append((n, 'label/place', f'{name!r} {t._figtools_astray}'))
+
+        curves = [(ln.get_label() if not ln.get_label().startswith('_')
+                   else 'unlabelled', _curve(ax, ln))
+                  for ln in _data_lines(ax)]
+        curves += [('unlabelled stroke', c) for c in _collection_curves(ax)]
+        for i, anchor in enumerate(anchors):
+            if named[i]:
+                continue
+            for name, c in curves:
+                away = c if anchor is None else c[
+                    np.hypot(c[:, 0] - anchor[0], c[:, 1] - anchor[1]) > 0.025]
+                # A name placed by its letters (`label_lines_inside`) is
+                # checked by them: on a slope the line may pass the empty
+                # corner of its box, under a short letter's end.
+                if _crosses(_pad_box(boxes[i], pad), away) and (
+                        letters[i] is None
+                        or any(_crosses(_pad_box(b, pad), away) for b in letters[i])):
+                    found.append((n, 'label/line',
+                                  f'{flat[i]!r} over the {name!r} line'))
+
+        shapes, layers, markers = _shapes(ax), _contour_layers(ax), _markers(ax)
+        for i, (anchor, home) in enumerate(zip(anchors, homes)):
+            if named[i]:
+                continue
+            box = _pad_box(boxes[i], pad)
+            for s in shapes + (layers if areas[i] else []):
+                if (home is None or not _holds(s, home)) and _meets(box, s):
+                    what = f'{flat[i]!r} across the edge of the {s[0]!r} shape'
+                    found.append((n, 'label/shape', what))
+            inside = Bbox.intersection(box, Bbox.unit())
+            for name, clipped, centres, marks in markers:
+                b = inside if clipped else box
+                if b is None:
+                    continue
+                hit = ((marks[:, 0] < b.x1) & (marks[:, 2] > b.x0)
+                       & (marks[:, 1] < b.y1) & (marks[:, 3] > b.y0))
+                if anchor is not None:
+                    hit &= np.hypot(centres[:, 0] - anchor[0],
+                                    centres[:, 1] - anchor[1]) > 0.025
+                if hit.any():
+                    found.append((n, 'label/marker',
+                                  f'{flat[i]!r} over the {name!r} markers'))
+    return found

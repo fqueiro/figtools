@@ -2,7 +2,7 @@
 
 figtools, a public matplotlib library on PyPI that the research projects depend on, each pinning a version in its `uv.lock`. README.md gives the reasons behind each rule, CONTRIBUTING.md the setup, tests and release steps; this file holds the working rules.
 
-- The library is `src/figtools/__init__.py` (style, labelling engine, plot helpers, export) and `src/figtools/digest.py` (the figure digest and the companion `save` writes). The style module is one file by design: the placement machinery is tightly coupled and the public API is small.
+- `src/figtools/__init__.py` holds the public names and the modules under it the code; CONTRIBUTING.md says which holds what. The placers stay apart by design, as each solves a different problem, and share what they measure a panel by.
 - `save` alone records a figure's values: a figure is tracked because someone chose to save it. Nothing hooks into Quarto, Jupyter or a render, or writes outside the folder `save` is given.
 - `src/figtools/guide.md`, printed by `python -m figtools`, is the page sessions in other projects read before writing code with the library. It says what to do and README.md why, one home per rule; a change to a public name, signature, default or rule rewrites both in the same commit.
 - A change that alters figures (sizes, palette, placement, defaults, what `collisions` reports) or breaks code gets its `CHANGELOG.md` entry in the same commit, and its reason in the docstring or comment where the value lives.

@@ -40,7 +40,18 @@ import matplotlib.pyplot as plt
 from IPython.core.formatters import DisplayFormatter
 
 import figtools as ft
-from figtools import _spread, digest
+from figtools import (
+    _check,
+    _engine,
+    _fingerprint,
+    _label_inside,
+    _label_lines,
+    _measure,
+    _origin,
+    _rules,
+    _style,
+    digest,
+)
 
 LO, HI = 0.02, 0.98
 
@@ -55,7 +66,7 @@ LO, HI = 0.02, 0.98
     [0.5],                          # single series
 ])
 def test_spread_keeps_labels_inside_the_panel(ys):
-    out = _spread(ys, 0.075, lo=LO, hi=HI)
+    out = _measure._spread(ys, 0.075, lo=LO, hi=HI)
     assert len(out) == len(ys)
     assert min(out) >= LO - 1e-9
     assert max(out) <= HI + 1e-9
@@ -68,12 +79,12 @@ def test_spread_keeps_labels_inside_the_panel(ys):
 ])
 def test_spread_preserves_the_vertical_order_of_series(ys):
     """A label must never cross the series above or below it."""
-    out = _spread(ys, 0.075, lo=LO, hi=HI)
+    out = _measure._spread(ys, 0.075, lo=LO, hi=HI)
     assert (np.argsort(np.argsort(ys)) == np.argsort(np.argsort(out))).all()
 
 
 def test_spread_separates_coincident_labels():
-    out = sorted(_spread([0.5, 0.5, 0.5], 0.075, lo=LO, hi=HI))
+    out = sorted(_measure._spread([0.5, 0.5, 0.5], 0.075, lo=LO, hi=HI))
     assert all(b - a >= 0.075 - 1e-9 for a, b in pairwise(out))
 
 
@@ -83,7 +94,7 @@ def test_spread_leaves_a_label_with_clear_space_on_its_anchor():
     labels whose own space is not contested: here the top label would leave
     its line because four other series end in a cluster far below it."""
     ys = [0.62, 0.47, 0.40, 0.32, 0.31, 0.30]
-    out = _spread(ys, 0.052, lo=LO, hi=HI)
+    out = _measure._spread(ys, 0.052, lo=LO, hi=HI)
     assert out[0] == pytest.approx(0.62)   # isolated at the top: untouched
     assert out[1] == pytest.approx(0.47)   # clear of the cluster: untouched
     assert all(b - a >= 0.052 - 1e-9 for a, b in pairwise(sorted(out)))
@@ -397,11 +408,11 @@ def test_labels_at_the_starts_mirror_those_at_the_ends():
     assert ft.collisions(fig) == []
     r = fig.canvas.get_renderer()
     for a, b in zip(labels['left'], labels['right']):
-        left, right = (ft._box(t, r, t.axes.transAxes.inverted()) for t in (a, b))
+        left, right = (_measure._box(t, r, t.axes.transAxes.inverted()) for t in (a, b))
         np.testing.assert_allclose([left.x1, left.y0, left.y1], [1 - right.x0, right.y0, right.y1], atol=2e-3)
         assert a.arrow_patch.get_visible() == b.arrow_patch.get_visible()
         assert a.get_color() == b.get_color()
-        assert a.get_fontsize() == b.get_fontsize() == ft._text_size()
+        assert a.get_fontsize() == b.get_fontsize() == _style._text_size()
     assert any(a.arrow_patch.get_visible() for a in labels['left'])   # the starts crowd
     plt.close(fig)
 
@@ -619,7 +630,7 @@ def test_label_lines_keeps_its_gap_and_end_pad_on_a_log_axis():
                            (panel_right - end) / width)
         assert ft.collisions(fig) == []
         plt.close(fig)
-    assert measured['linear'][0] == pytest.approx(ft._LABEL_GAP, abs=1e-4)
+    assert measured['linear'][0] == pytest.approx(_label_lines._LABEL_GAP, abs=1e-4)
     assert measured['log'] == pytest.approx(measured['linear'], abs=1e-4)
 
 
@@ -898,7 +909,7 @@ def test_a_label_that_cannot_move_is_rejected_rather_than_left_in_place():
     ax.plot([0, 1], [0, 1], label='a')
     ann = ax.annotate('pinned', xy=(0.5, 0.9), xycoords='axes fraction')
     with pytest.raises(ValueError, match='offset'):
-        ft._slide(fig.canvas.get_renderer(), ax=ax, ann=ann, axis='x',
+        _rules._slide(fig.canvas.get_renderer(), ax=ax, ann=ann, axis='x',
                   order=np.arange(0.9, 0.1, -0.1), fixed=[])
     plt.close(fig)
 
@@ -924,8 +935,8 @@ def test_a_marker_only_series_occupies_its_markers_not_the_gaps():
     fig, ax = plt.subplots()
     dots, = ax.plot([0, 10], [0, 10], lw=0, marker='o', label='dots')
     line, = ax.plot([0, 10], [0, 10], label='line')
-    assert len(ft._curve(ax, dots)) == 2
-    assert len(ft._curve(ax, line)) > 50
+    assert len(_measure._curve(ax, dots)) == 2
+    assert len(_measure._curve(ax, line)) > 50
     plt.close(fig)
 
 
@@ -936,7 +947,7 @@ def test_data_lines_excludes_reference_rules_and_curves():
     ax.axhline(0.5)
     ax.axvline(0.5)
     ft.refcurve(ax, [0, 1], [1, 0])
-    assert [ln.get_label() for ln in ft._data_lines(ax)] == ['series']
+    assert [ln.get_label() for ln in _measure._data_lines(ax)] == ['series']
     plt.close(fig)
 
 
@@ -1315,7 +1326,7 @@ def test_pointrange_is_labelled_like_any_series_and_checks_clean():
     ft.refline(ax, -0.5, axis='x')
     ft.label_lines(ax)
     assert ft.collisions(fig) == []
-    assert ln in ft._plotted_lines(ax)
+    assert ln in _measure._plotted_lines(ax)
     # The panel ends past the last estimate by enough that the panel edge
     # does not cut its marker in half.
     r = fig.canvas.get_renderer()
@@ -1777,7 +1788,7 @@ def _saved(tmp_path, **kw):
     with matplotlib.rc_context(rc):
         paths = ft.save(fig, tmp_path / 'fig', **save_kw)
     plt.close(fig)
-    return {p.name: (ft._stored_key(p), p.stat().st_mtime_ns, p.read_bytes())
+    return {p.name: (_fingerprint._stored_key(p), p.stat().st_mtime_ns, p.read_bytes())
             for p in sorted(tmp_path.glob('fig*.pdf'))}, paths
 
 
@@ -1829,7 +1840,7 @@ def test_save_rewrites_a_pdf_that_carries_no_fingerprint(tmp_path):
     fig = _labelled_figure()
     fig.savefig(tmp_path / 'fig.pdf')
     plt.close(fig)
-    assert ft._stored_key(tmp_path / 'fig.pdf') is None
+    assert _fingerprint._stored_key(tmp_path / 'fig.pdf') is None
     saved, _ = _saved(tmp_path, targets=('paper',))
     assert saved['fig.pdf'][0] is not None
 
@@ -1837,7 +1848,7 @@ def test_save_rewrites_a_pdf_that_carries_no_fingerprint(tmp_path):
 def test_a_figure_that_cannot_be_pickled_is_written_every_time(tmp_path):
     ft.setup()
     lambda_ticks = matplotlib.ticker.FuncFormatter(lambda v, _: f'{v:.1f}')
-    assert ft._figure_fingerprint(_labelled_figure(formatter=lambda_ticks)) is None
+    assert _fingerprint._figure_fingerprint(_labelled_figure(formatter=lambda_ticks)) is None
     plt.close('all')
     first, _ = _saved(tmp_path, formatter=lambda_ticks)
     again, _ = _saved(tmp_path, formatter=lambda_ticks)
@@ -1865,7 +1876,7 @@ def test_a_figure_is_written_again_when_a_formatter_of_the_users_changes(tmp_pat
                                 ('class', module.Ticks())):
             fig = _small_figure()
             fig.axes[0].yaxis.set_major_formatter(formatter)
-            assert ft._figure_fingerprint(fig) is None
+            assert _fingerprint._figure_fingerprint(fig) is None
             before = (tmp_path / f'{name}.pdf').read_bytes() if body.endswith("miles'") else b''
             ft.save(fig, tmp_path / name, targets=('paper',))
             assert (tmp_path / f'{name}.pdf').read_bytes() != before
@@ -1890,7 +1901,7 @@ def test_code_of_the_users_is_known_behind_a_cache_and_from_a_notebook(monkeypat
         fig = _small_figure()
         typed.ticks = getattr(function, 'func', function)
         fig.axes[0].yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(function))
-        assert ft._figure_fingerprint(fig) is None
+        assert _fingerprint._figure_fingerprint(fig) is None
         plt.close(fig)
 
 
@@ -1903,16 +1914,16 @@ def test_a_figure_that_calls_code_of_the_users_is_written_every_time():
     ax = fig.axes[0]
     ft.refline(ax, 0.5, 'rule')
     twin = ax.twinx()
-    assert ft._figure_fingerprint(fig) is not None
+    assert _fingerprint._figure_fingerprint(fig) is not None
 
     def follow(ax):
         twin.set_ylim(*(2 * v for v in ax.get_ylim()))
 
     for call in (follow, functools.partial(follow)):
         cid = ax.callbacks.connect('ylim_changed', call)
-        assert ft._figure_fingerprint(fig) is None
+        assert _fingerprint._figure_fingerprint(fig) is None
         ax.callbacks.disconnect(cid)
-        assert ft._figure_fingerprint(fig) is not None
+        assert _fingerprint._figure_fingerprint(fig) is not None
     plt.close(fig)
 
 
@@ -1926,7 +1937,7 @@ def test_library_formatters_and_scales_leave_a_figure_its_fingerprint(draw):
     ft.setup()
     fig = _small_figure()
     draw(fig.axes[0])
-    assert ft._figure_fingerprint(fig) is not None
+    assert _fingerprint._figure_fingerprint(fig) is not None
     plt.close(fig)
 
 
@@ -1936,13 +1947,14 @@ def test_the_fingerprint_is_the_same_in_two_fresh_processes():
     script = (
         'import matplotlib; matplotlib.use("Agg")\n'
         'import matplotlib.pyplot as plt, numpy as np, figtools as ft\n'
+        'from figtools import _fingerprint\n'
         'ft.setup()\n'
         'fig, ax = plt.subplots()\n'
         'yr = np.arange(2000, 2020)\n'
         'ax.plot(yr, np.linspace(1, 2, 20), label="a")\n'
         'ax.plot(yr, np.linspace(2, 1, 20), label="b")\n'
         'ft.label_lines(ax)\n'
-        'print(ft._figure_fingerprint(fig))\n'
+        'print(_fingerprint._figure_fingerprint(fig))\n'
     )
     runs = [subprocess.run([sys.executable, '-c', script], capture_output=True,
                            text=True, check=True).stdout.strip() for _ in range(2)]
@@ -1958,7 +1970,7 @@ def test_the_fingerprint_does_not_move_when_the_figure_is_pickled_again():
     ft.setup()
     fig = _labelled_figure()
     fig.canvas.draw()
-    assert len({ft._figure_fingerprint(fig) for _ in range(3)}) == 1
+    assert len({_fingerprint._figure_fingerprint(fig) for _ in range(3)}) == 1
     plt.close(fig)
 
 
@@ -1975,13 +1987,13 @@ def test_a_saved_pdf_carries_nothing_figtools_wrote_but_its_fingerprint(tmp_path
         data = pdf.read_bytes()
         assert data.count(b'figtools') == 1
         assert b'/figtools-digest' not in data and b'/figtools-source' not in data
-        trailer, _, _, start, end, _ = ft._pdf_catalog(data)
+        trailer, _, _, start, end, _ = _fingerprint._pdf_catalog(data)
         assert b'/figtools-fingerprint' in data[start:end] and b'/Type /Catalog' in data[start:end]
         info = re.search(rb'/Info\s+(\d+)\s+0\s+R', trailer)[1]
-        at = ft._pdf_object_offset(data, int(trailer.split(b'/Prev ')[1].split()[0]), int(info))
+        at = _fingerprint._pdf_object_offset(data, int(trailer.split(b'/Prev ')[1].split()[0]), int(info))
         body = data[at:data.index(b'endobj', at)]
         assert b'Matplotlib' in body and b'figtools' not in body
-        assert ft._stored_key(pdf) is not None
+        assert _fingerprint._stored_key(pdf) is not None
     plt.close(fig)
 
 
@@ -1995,12 +2007,12 @@ def test_the_fingerprint_goes_in_by_an_incremental_update_any_reader_takes(tmp_p
     with matplotlib.rc_context({'savefig.bbox': 'standard'}):
         fig.savefig(plain)
     original = plain.read_bytes()
-    ft._mark_current(plain, 'ab' * 32)
+    _fingerprint._mark_current(plain, 'ab' * 32)
     data = plain.read_bytes()
     assert data.startswith(original) and data.endswith(b'%%EOF\n')
-    assert ft._stored_key(plain) == 'ab' * 32
+    assert _fingerprint._stored_key(plain) == 'ab' * 32
     with pytest.raises(ValueError, match='already carries'):
-        ft._mark_current(plain, 'cd' * 32)
+        _fingerprint._mark_current(plain, 'cd' * 32)
     if shutil.which('qpdf'):
         check = subprocess.run(['qpdf', '--check', str(plain)], capture_output=True,
                                text=True, check=False)
@@ -2020,7 +2032,7 @@ def test_a_pdf_with_its_fingerprint_in_the_document_information_is_rewritten(tmp
         warnings.filterwarnings('ignore', message='Unknown infodict keyword')
         fig.savefig(tmp_path / 'fig.pdf', metadata={'figtools-fingerprint': key})
     plt.close(fig)
-    assert ft._stored_key(tmp_path / 'fig.pdf') is None
+    assert _fingerprint._stored_key(tmp_path / 'fig.pdf') is None
     again, _ = _saved(tmp_path, targets=('paper',))
     assert again['fig.pdf'][0] == key
     assert b'figtools' not in again['fig.pdf'][2].split(b'/Type /Catalog')[0]
@@ -2246,10 +2258,10 @@ def test_setup_adds_the_creation_hook_once_and_style_takes_it_away():
     with matplotlib.rc_context({'figure.hooks': ['some.module:hook']}):
         ft.setup()
         ft.setup()
-        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', ft._CREATION_HOOK]
+        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', _origin._CREATION_HOOK]
         matplotlib.rcParams['figure.hooks'] = ['some.module:hook']
         with ft.style():
-            assert ft._CREATION_HOOK in matplotlib.rcParams['figure.hooks']
+            assert _origin._CREATION_HOOK in matplotlib.rcParams['figure.hooks']
         assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook']
 
 
@@ -2333,7 +2345,7 @@ def test_a_cell_placed_without_certainty_records_nothing(project, monkeypatch, l
     _run_cell(monkeypatch, project, project / 'figures' / 'fig')
     pdf = project / 'figures' / 'fig.pdf'
     assert _pdf_source(pdf) is None
-    assert ft._stored_key(pdf) is not None   # written, with its fingerprint
+    assert _fingerprint._stored_key(pdf) is not None   # written, with its fingerprint
 
 
 def _matplotlib_linear_scale():
@@ -2358,19 +2370,19 @@ def test_style_undoes_the_rcparams_and_the_scale_on_leaving():
             assert plt.rcParams['axes.labelsize'] == 14
             fig, ax = plt.subplots()
             assert isinstance(ax.xaxis.get_major_locator(),
-                              ft._WholeNumberLocator)
+                              _style._WholeNumberLocator)
             plt.close(fig)
         assert dict(plt.rcParams) == before
         fig, ax = plt.subplots()
         assert not isinstance(ax.xaxis.get_major_locator(),
-                              ft._WholeNumberLocator)
+                              _style._WholeNumberLocator)
         plt.close(fig)
         # After `setup`, the block leaves the figtools scale in place.
         ft.setup()
         with ft.style():
             pass
         fig, ax = plt.subplots()
-        assert isinstance(ax.xaxis.get_major_locator(), ft._WholeNumberLocator)
+        assert isinstance(ax.xaxis.get_major_locator(), _style._WholeNumberLocator)
         plt.close(fig)
     finally:
         ft.setup()
@@ -2381,12 +2393,12 @@ def test_style_puts_back_the_digest_choice_as_it_found_it():
     try:
         ft.setup(digest=False)
         with ft.style():
-            assert ft._digest_on
-        assert not ft._digest_on
+            assert _style._digest_on
+        assert not _style._digest_on
         ft.setup()
         with ft.style(digest=False):
-            assert not ft._digest_on
-        assert ft._digest_on
+            assert not _style._digest_on
+        assert _style._digest_on
     finally:
         ft.setup()
 
@@ -2475,13 +2487,13 @@ def test_leaving_style_puts_matplotlib_scale_back_without_a_warning():
         with warnings.catch_warnings():
             warnings.simplefilter('error', PendingDeprecationWarning)
             with ft.style(digest=False):
-                assert not ft._digest_on
-        assert ft._digest_on
+                assert not _style._digest_on
+        assert _style._digest_on
         assert (matplotlib.scale._scale_mapping['linear']
                 is matplotlib.scale.LinearScale)
         fig, ax = plt.subplots()
         assert not isinstance(ax.xaxis.get_major_locator(),
-                              ft._WholeNumberLocator)
+                              _style._WholeNumberLocator)
         plt.close(fig)
     finally:
         ft.setup()
@@ -2498,7 +2510,7 @@ def test_style_puts_back_the_digest_before_the_scale(monkeypatch):
         with (pytest.raises(RuntimeError, match='register_scale failed'),
               ft.style(digest=True)):
             monkeypatch.setattr(matplotlib.scale, 'register_scale', broken)
-        assert not ft._digest_on
+        assert not _style._digest_on
     finally:
         monkeypatch.undo()
         ft.setup()
@@ -2693,7 +2705,7 @@ def test_save_writes_a_named_map_at_every_size_and_leaves_it_current(tmp_path):
     fig = draw()
     fig.canvas.draw()
     on_screen = [t.get_text() for t in fig.axes[0].texts]
-    assert ft._figure_fingerprint(fig) is not None
+    assert _fingerprint._figure_fingerprint(fig) is not None
     paths = ft.save(fig, tmp_path / 'map')
     assert [p.name for p in paths] == ['map.pdf', 'map_slides.pdf']
     fig.canvas.draw()
@@ -2725,7 +2737,7 @@ def test_the_files_save_writes_show_the_names_where_the_check_put_them(tmp_path,
     def spy(self, renderer):
         before = state(self)
         drawn = draw(self, renderer)
-        seen.append((self in ft._writing, before, state(self)))
+        seen.append((self in _engine._writing, before, state(self)))
         return drawn
 
     monkeypatch.setattr(matplotlib.figure.Figure, 'draw', spy)
@@ -2796,8 +2808,8 @@ def _white(name, line, half=True):
     width = matplotlib.textpath.text_to_path.get_text_width_height_descent(
         name.get_text(), name.get_fontproperties(), False)[0]
     large = matplotlib.transforms.Affine2D().scale(50)   # curves are cut to the pixel
-    ink = np.vstack([ft._densify(r / 50, 0.2) for r in path.to_polygons(large)]) + (x - width / 2, y)
-    drawn = ft._densify(ax.transData.transform(line.get_xydata()) * points, 0.2)
+    ink = np.vstack([_measure._densify(r / 50, 0.2) for r in path.to_polygons(large)]) + (x - width / 2, y)
+    drawn = _measure._densify(ax.transData.transform(line.get_xydata()) * points, 0.2)
     gap = np.sqrt(((ink[:, None] - drawn[None]) ** 2).sum(axis=2)).min(axis=1) - line.get_linewidth() / 2
     column = np.floor(ink[:, 0]).astype(int)
     columns = np.sort([gap[column == c].min() for c in np.unique(column)])
@@ -2851,7 +2863,7 @@ def _past(name):
     """The white past a drawn name, to the nearer of the panel's top and
     bottom, in points."""
     fig, ax = name.get_figure(), name.axes
-    box, panel = ft._box(name, fig.canvas.get_renderer(), ax.transAxes.inverted()), ax.get_window_extent()
+    box, panel = _measure._box(name, fig.canvas.get_renderer(), ax.transAxes.inverted()), ax.get_window_extent()
     return min(box.y0, 1 - box.y1) * panel.height * 72 / fig.dpi
 
 
@@ -2901,7 +2913,7 @@ def test_a_line_end_pointing_at_the_middle_of_a_letter_is_kept_off_it():
     ax.plot([0, 4], [5, 5], label='Hill')
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 10)
-    font = matplotlib.font_manager.FontProperties(size=ft._text_size())
+    font = matplotlib.font_manager.FontProperties(size=_style._text_size())
     width = matplotlib.textpath.TextPath((0, 0), 'Hill', prop=font).get_extents().width
     past = 4 + (3.5 + width / 2) / 43.2   # the first letter 3.5 points past the tip's middle
     (name,) = ft.label_lines_inside(ax, at={'Hill': past})
@@ -2955,7 +2967,7 @@ def test_names_keep_clear_of_rules_spans_and_other_texts():
     ax.text(2008.5, 119, 'a note over the line')
     assert ft.collisions(fig) == []
     r = fig.canvas.get_renderer()
-    boxes = [ft._box(t, r, ax.transAxes.inverted()) for t in names]
+    boxes = [_measure._box(t, r, ax.transAxes.inverted()) for t in names]
     rule = ax.transAxes.inverted().transform(ax.transData.transform((2000, 104)))[1]
     edges = [ax.transAxes.inverted().transform(ax.transData.transform((x, 100)))[0] for x in (2008, 2012)]
     for b in boxes:
@@ -2988,7 +3000,7 @@ def test_no_other_label_moves_for_a_name_inside():
                  *ft.key(ax, [('North', ft.PALETTE[0])]), *ft.label_lines(ax, texts=['12', '3'])]
         assert ft.collisions(fig) == []
         inv = ax.transAxes.inverted()
-        boxes = [ft._box(t, fig.canvas.get_renderer(), inv).extents for t in texts]
+        boxes = [_measure._box(t, fig.canvas.get_renderer(), inv).extents for t in texts]
         plt.close(fig)
         return np.array(boxes)
 
@@ -3190,7 +3202,7 @@ def test_a_name_stands_beside_what_its_line_draws_not_across_a_gap():
     fig, ax, _ = _lines(Survey=y, Register=YEAR * 0.2)
     survey, _ = ft.label_lines_inside(ax)
     assert ft.collisions(fig) == []
-    b = ft._box(survey, fig.canvas.get_renderer(), ax.transAxes.inverted())
+    b = _measure._box(survey, fig.canvas.get_renderer(), ax.transAxes.inverted())
     x0, x1 = (ax.transData.inverted().transform(ax.transAxes.transform((x, 0)))[0] for x in (b.x0, b.x1))
     assert x0 < 2005 or x1 > 2021
     plt.close(fig)
@@ -3224,7 +3236,7 @@ def test_save_places_the_names_at_each_size_and_leaves_the_files_current(tmp_pat
     def spy(self, renderer):
         before = state(self)
         drawn = plain(self, renderer)
-        seen.append((self.get_size_inches()[0], self in ft._writing, before, state(self)))
+        seen.append((self.get_size_inches()[0], self in _engine._writing, before, state(self)))
         return drawn
 
     fig = draw()
@@ -3244,15 +3256,15 @@ def test_save_places_the_names_at_each_size_and_leaves_the_files_current(tmp_pat
 def test_the_grids_the_names_are_placed_on_agree_with_direct_computation():
     rng = np.random.default_rng(0)
     pts = rng.uniform(0, 30, (12, 2)).round()
-    grid = ft._distances(pts, (31, 31), 40)
+    grid = _label_inside._distances(pts, (31, 31), 40)
     gx, gy = np.meshgrid(np.arange(31), np.arange(31))
     direct = np.sqrt((gx[..., None] - pts[:, 0]) ** 2 + (gy[..., None] - pts[:, 1]) ** 2).min(axis=2)
     np.testing.assert_allclose(grid, direct, atol=1e-4)
     star = rng.uniform(-5, 35, (15, 2))   # crosses itself and the grid's edge
     hole = np.array([[10.3, 10.2], [20.1, 10.4], [20.2, 20.3], [10.1, 20.4]])
     rings = [np.vstack([r, r[:1]]) for r in (star, hole)]
-    inside = ft._inside([matplotlib.path.Path(r) for r in rings], np.column_stack([gx.ravel(), gy.ravel()]))
-    assert (ft._filled(rings, (31, 31)) == inside.reshape(31, 31)).all()
+    inside = _measure._inside([matplotlib.path.Path(r) for r in rings], np.column_stack([gx.ravel(), gy.ravel()]))
+    assert (_measure._filled(rings, (31, 31)) == inside.reshape(31, 31)).all()
 
 
 # --- palette ----------------------------------------------------------------------
@@ -3531,7 +3543,7 @@ def test_save_writes_a_png_beside_each_pdf_at_its_size(tmp_path):
     for name, (w, h) in (('fig.png', (5.9, 4.425)), ('fig_slides.png', (4.1, 3.075))):
         px, py = _png_size(tmp_path / name)
         assert abs(px - w * 150) <= 1 and abs(py - h * 150) <= 1
-        assert ft._stored_png_key(tmp_path / name) is not None
+        assert _fingerprint._stored_png_key(tmp_path / name) is not None
     head = _companion_text(tmp_path / 'fig').split('\n\n')[0].splitlines()
     assert head[3:7] == ['file: fig.pdf, 5.9 x 4.425 in', 'file: fig.png, 5.9 x 4.425 in, 150 dpi',
                          'file: fig_slides.pdf, 4.1 x 3.075 in',
@@ -3808,8 +3820,8 @@ def test_panels_sharing_x_with_ticks_of_their_own_agree_on_its_end():
     fig.canvas.draw()
     assert len(draws) == 1
     assert _limits(fig, axes[0])[:2] == pytest.approx((1996.7, 2024.3), abs=0.05)
-    gaps = [ft._x_frac(ax, ax.texts[0].xyann[0]) - ft._x_frac(ax, 2024) for ax in axes]
-    assert gaps == pytest.approx([ft._LABEL_GAP] * 3, abs=1e-3)
+    gaps = [_measure._x_frac(ax, ax.texts[0].xyann[0]) - _measure._x_frac(ax, 2024) for ax in axes]
+    assert gaps == pytest.approx([_label_lines._LABEL_GAP] * 3, abs=1e-3)
     plt.close(fig)
 
 
@@ -3870,8 +3882,8 @@ def test_a_longer_series_costs_label_lines_no_more_measuring(monkeypatch):
     times as slow to draw."""
     ft.setup()
     calls = []
-    plain = ft._x_frac
-    monkeypatch.setattr(ft, '_x_frac', lambda ax, x: calls.append(x) or plain(ax, x))
+    plain = _measure._x_frac
+    monkeypatch.setattr(_label_lines, '_x_frac', lambda ax, x: calls.append(x) or plain(ax, x))
     counts = []
     for n in (20, 5000):
         fig, axes = plt.subplots(1, 3, sharex=True)
@@ -3999,8 +4011,8 @@ def test_shared_panels_end_where_the_longest_does_whichever_is_labelled_first():
     left, right, *_ = _limits(fig, axes[0])
     assert left <= 1980 and 2030 <= right < 2031
     label = axes[0].texts[0]   # as far from its line's end as on a panel of its own
-    gap = ft._x_frac(axes[0], label.get_position()[0]) - ft._x_frac(axes[0], 2030)
-    assert gap == pytest.approx(ft._LABEL_GAP, abs=1e-6)
+    gap = _measure._x_frac(axes[0], label.get_position()[0]) - _measure._x_frac(axes[0], 2030)
+    assert gap == pytest.approx(_label_lines._LABEL_GAP, abs=1e-6)
     plt.close(fig)
 
 
@@ -4113,7 +4125,7 @@ def test_text_over_text_is_reported_where_the_letters_share_ink(draw, width):
     ax.set_title('A title')
     reported = _texts_reported(fig)
     ink = []
-    for _, text in ft._drawn_texts(fig):
+    for _, text in _check._drawn_texts(fig):
         if text.get_visible() and text.get_text().strip():
             canvas = matplotlib.backends.backend_agg.RendererAgg(
                 int(fig.bbox.width), int(fig.bbox.height), fig.dpi)

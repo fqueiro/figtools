@@ -1,0 +1,696 @@
+"""What a drawn panel holds, in fractions of the panel: lines, strokes, markers,
+shapes and texts, for the helpers to place labels clear of and for the check
+to test them against.
+"""
+
+from itertools import combinations, pairwise
+
+import matplotlib as mpl
+import numpy as np
+from matplotlib.transforms import Bbox
+
+
+def _plotted_lines(ax):
+    """Data lines on `ax`: those given a label, in draw order.
+
+    Reference lines from `axhline`/`axvline` and helper artists carry no
+    label (matplotlib prefixes theirs with '_'), so labelling by opting in is
+    what separates data from furniture.
+    """
+    return [ln for ln in ax.get_lines()
+            if ln.get_label() and not ln.get_label().startswith('_')]
+
+
+def _data_lines(ax):
+    """Every line drawn in data space, whether or not it carries a label.
+
+    What a label must not sit on is any plotted line, and a single-series
+    panel never labels its line: there is nothing to tell it apart from. The
+    rules from `axhline`/`axvline` are drawn in a blended transform instead,
+    which is what separates data from furniture here.
+    """
+    return [ln for ln in ax.get_lines()
+            if ln.get_transform() is ax.transData and len(ln.get_xdata()) > 1
+            and not getattr(ln, '_figtools_refcurve', False)]
+
+
+def _settled_texts(ax):
+    """The texts on `ax` that a label being placed keeps clear of: all but
+    the names `label_lines_inside` wrote.
+
+    Those have the whole length of their line to choose from, where a rule's
+    label, an area's name or a margin label has a few spots, so they are the
+    ones that give way: they dodge every other text, and no other text
+    dodges them. Were both to dodge, the two would chase each other from
+    one draw to the next.
+    """
+    return [t for t in ax.texts if not getattr(t, '_figtools_beside', False)]
+
+
+def _spread(ys, gap, lo=0.0, hi=1.0):
+    """Separate labels stacked too close, moving each as little as possible.
+
+    Returns positions in the input order that keep the vertical order of the
+    series, sit at least `gap` apart, and stay inside [lo, hi]. A label with
+    clear space around it does not move at all: the crowded runs are found
+    by pooling adjacent violators (isotonic regression on the slack
+    y - k*gap), and each run spreads centred on its own members. The
+    alternative, pushing collisions apart and re-centring the whole block,
+    would drag every label in the margin off its line whenever a cluster
+    anywhere in the panel needed spreading, sprouting leaders on labels
+    whose own space is not contested.
+    """
+    ys = list(ys)
+    if len(ys) == 1:
+        return ys
+    order = sorted(range(len(ys)), key=lambda i: ys[i])
+    # Fall back to an even split when the labels cannot all fit at `gap`.
+    gap = min(gap, (hi - lo) / (len(ys) - 1))
+    z = [ys[i] - k * gap for k, i in enumerate(order)]
+    blocks = []   # [sum, count] per run, fitted means kept increasing
+    for v in z:
+        blocks.append([v, 1])
+        while (len(blocks) > 1 and blocks[-2][0] / blocks[-2][1]
+               >= blocks[-1][0] / blocks[-1][1]):
+            s, n = blocks.pop()
+            blocks[-1][0] += s
+            blocks[-1][1] += n
+    fit = [s / n for s, n in blocks for _ in range(n)]
+    out = [f + k * gap for k, f in enumerate(fit)]
+    # Slide back inside the panel from each end; the gap cap above means the
+    # ladder fits, so neither pass can undo the other.
+    out[0] = max(out[0], lo)
+    for k in range(1, len(out)):
+        out[k] = max(out[k], out[k - 1] + gap)
+    out[-1] = min(out[-1], hi)
+    for k in range(len(out) - 2, -1, -1):
+        out[k] = min(out[k], out[k + 1] - gap)
+    res = list(ys)
+    for k, i in enumerate(order):
+        res[i] = out[k]
+    return res
+
+
+def _to_axes(ax, pts):
+    """Data coordinates -> axes fraction, honouring log and inverted scales."""
+    pts = np.atleast_2d(np.asarray(pts, float))
+    return ax.transAxes.inverted().transform(ax.transData.transform(pts))
+
+
+def _plotted(ax, xy):
+    """A point given in data units (numbers, category names, dates) as the
+    numbers it is plotted at."""
+    x, y = xy
+    return (float(np.ravel(ax.convert_xunits(x))[0]),
+            float(np.ravel(ax.convert_yunits(y))[0]))
+
+
+def _to_data(ax, pts):
+    """Axes fraction -> data coordinates."""
+    pts = np.atleast_2d(np.asarray(pts, float))
+    return ax.transData.inverted().transform(ax.transAxes.transform(pts))
+
+
+def _curve(ax, line, step=0.004):
+    """A line's path in axes fraction, resampled fine enough to test against.
+
+    Testing a label box against the plotted points alone would miss a steep
+    segment that crosses the box between two observations, which is exactly
+    where a line and a label are most likely to collide. The points are
+    read where they are plotted, so a line against category names or dates
+    is measured at its positions on the axis, not at the names or dates.
+    """
+    xd = np.asarray(line.get_xdata(orig=False), float)
+    yd = np.asarray(line.get_ydata(orig=False), float)
+    ok = np.isfinite(xd) & np.isfinite(yd)
+    if not ok.any():
+        return np.empty((0, 2))
+    pts = _to_axes(ax, np.column_stack([xd[ok], yd[ok]]))
+    pts = pts[np.isfinite(pts).all(axis=1)]
+    # A marker-only series (a scatter drawn through `plot`, or dotted
+    # observations) occupies its markers and nothing between them. Joining
+    # them up would invent segments that were never drawn and push labels
+    # away from space that is in fact empty.
+    if line.get_linestyle() in ('None', ' ', '') or not line.get_linewidth():
+        return pts
+    return _densify(pts, step)
+
+
+def _densify(pts, step=0.004):
+    """Resample a polyline (axes fraction) finely enough to test against:
+    each segment cut into the fewest equal parts no longer than `step`.
+
+    Computed for all segments at once. The fractions along a segment are
+    those `np.linspace(0, 1, n + 1)` gives, k times 1/n with the last one
+    exactly 1, so the points are the same to the bit as a segment-by-segment
+    loop would give, and placements built on them do not move.
+    """
+    pts = np.asarray(pts, float)
+    if len(pts) < 2:
+        return pts
+    d = np.diff(pts, axis=0)
+    n = np.maximum(1, np.ceil(np.hypot(d[:, 0], d[:, 1]) / step).astype(int))
+    seg = np.repeat(np.arange(len(d)), n)
+    k = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + 1
+    t = k * (1.0 / n)[seg]
+    t[k == n[seg]] = 1.0
+    return np.vstack([pts[:1], pts[:-1][seg] + t[:, None] * d[seg]])
+
+
+def _collection_curves(ax):
+    """Strokes drawn as collections, in axes fraction: dot-plot stems and
+    dumbbell connectors (`hlines`), pointrange intervals (`vlines`), contour
+    lines (`contour`). They are data ink like any plotted line, but they
+    live in `ax.collections`, which the Line2D-based obstacle tests do not
+    see."""
+    out = []
+    inv = ax.transAxes.inverted()
+    for coll in ax.collections:
+        if isinstance(coll, mpl.contour.ContourSet):
+            # One path per level, each holding the level's separate pieces.
+            if coll.filled or not coll.get_visible():
+                continue
+            tr = coll.get_transform()
+            for path in coll.get_paths():
+                for piece in tr.transform_path(path).to_polygons(closed_only=False):
+                    pts = inv.transform(piece)
+                    pts = pts[np.isfinite(pts).all(axis=1)]
+                    if len(pts) >= 2:
+                        out.append(_densify(pts))
+            continue
+        if not isinstance(coll, mpl.collections.LineCollection):
+            continue
+        for seg in coll.get_segments():
+            pts = _to_axes(ax, np.asarray(seg, float))
+            pts = pts[np.isfinite(pts).all(axis=1)]
+            if len(pts) >= 2:
+                out.append(_densify(pts))
+    return out
+
+
+def _rule_curves(ax):
+    """Reference rules (`axhline`/`axvline`) as paths in axes fraction.
+
+    Rules are furniture a short direct label may sit across, so the label
+    placements ignore them; a key block parked across one reads as clutter,
+    so the key's corner search does not."""
+    inv = ax.transAxes.inverted()
+    out = []
+    for ln in ax.get_lines():
+        if ln.get_transform() is ax.transData:
+            continue
+        xy = np.column_stack([np.asarray(ln.get_xdata(orig=False), float),
+                              np.asarray(ln.get_ydata(orig=False), float)])
+        if len(xy) < 2:
+            continue
+        pts = inv.transform(ln.get_transform().transform(xy))
+        pts = pts[np.isfinite(pts).all(axis=1)]
+        if len(pts) >= 2:
+            out.append(_densify(pts))
+    return out
+
+
+def _pad_box(box, pad):
+    return Bbox.from_extents(box.x0 - pad, box.y0 - pad,
+                             box.x1 + pad, box.y1 + pad)
+
+
+def _name(artist):
+    """An artist's label as the figure's reader would know it; 'unlabelled'
+    for matplotlib's own '_'-prefixed ones."""
+    lab = str(artist.get_label() or '')
+    return 'unlabelled' if not lab or lab.startswith('_') else lab
+
+
+def _markers(ax):
+    """Scatter markers at their drawn size, one entry per scatter: (name,
+    whether the axes clip it, centres (N, 2), boxes (N, 4) as x0, y0, x1,
+    y1), all in axes fraction.
+
+    Scatters and dot plots draw their data as a collection rather than a
+    line, so testing lines alone would let a label land on a point. A
+    marker's size is its area in points squared, and its path is drawn at
+    the square root of that in points, so a large dot is measured large.
+    """
+    ap = ax.get_window_extent()
+    unit = ax.figure.dpi / 72
+    out = []
+    for coll in ax.collections:
+        if not isinstance(coll, mpl.collections.PathCollection) \
+                or not coll.get_visible():
+            continue
+        off = np.asarray(coll.get_offsets(), float)
+        if off.size == 0:
+            continue
+        k = np.arange(len(off))
+        px = coll.get_offset_transform().transform(off)
+        ext = np.array([p.get_extents().extents for p in coll.get_paths()])
+        ext = ext[k % len(ext)]
+        sizes = np.asarray(coll.get_sizes(), float)
+        # With no sizes the paths are drawn as they are, in pixels.
+        scale = (np.sqrt(sizes[k % len(sizes)]) * unit if len(sizes)
+                 else np.ones(len(off)))[:, None]
+        box = np.column_stack([px, px]) + ext * scale
+        ok = np.isfinite(box).all(axis=1)
+        origin = np.array([ap.x0, ap.y0, ap.x0, ap.y0])
+        span = np.array([ap.width, ap.height, ap.width, ap.height])
+        out.append((_name(coll), coll.get_clip_on(),
+                    (px[ok] - origin[:2]) / span[:2],
+                    (box[ok] - origin) / span))
+    return out
+
+
+def _marker_boxes(ax, size=3.0):
+    """Boxes around plotted markers, in axes fraction, at their drawn size
+    and reaching at least `size` points from each centre, for placement to
+    dodge. The floor keeps small markers from being passed too closely;
+    the drawn size keeps a large dot from being passed at all, which
+    `collisions` would refuse."""
+    ap = ax.get_window_extent()
+    ux = size * ax.figure.dpi / 72 / ap.width
+    uy = size * ax.figure.dpi / 72 / ap.height
+    return [Bbox.from_extents(min(x0, cx - ux), min(y0, cy - uy),
+                              max(x1, cx + ux), max(y1, cy + uy))
+            for _, _, centres, boxes in _markers(ax)
+            for (cx, cy), (x0, y0, x1, y1) in zip(centres, boxes)]
+
+
+def _is_span(artist, ax):
+    """Is the artist a shaded span (`shade`, `axvspan`, `axhspan`)? Spans
+    are drawn in the axis-blended transforms, data along one axis and the
+    full panel along the other."""
+    tr = mpl.artist.Artist.get_transform(artist)
+    return (tr is ax.get_xaxis_transform(which='grid')
+            or tr is ax.get_yaxis_transform(which='grid'))
+
+
+def _shapes(ax, arrows=True):
+    """Filled shapes on `ax`, each as (name, whether the axes clip it,
+    outline in axes fraction): patches (bars, arrows, rectangles, polygons)
+    and polygon collections (`fill_between`, `band`). Without `arrows`,
+    only what fills the panel with data: an arrow may come from another.
+
+    The outline is the drawn path, so a diagonal arrow occupies its shaft
+    and head and not the empty corners of its bounding box. Shaded spans
+    are furniture a label may sit across, as rules are, and are left out;
+    so is a collection repeating one shape at many offsets (`hexbin`), a
+    grid of cells rather than a shape, and so are the layers of filled
+    contours (`_contour_layers`).
+    """
+    inv = ax.transAxes.inverted()
+    out = []
+    for pa in ax.patches:
+        if (pa.get_visible() and not _is_span(pa, ax)
+                and (arrows or not isinstance(pa, mpl.patches.FancyArrowPatch))):
+            path = pa.get_transform().transform_path(pa.get_path())
+            out.append((_name(pa) if _name(pa) != 'unlabelled'
+                        else type(pa).__name__, pa.get_clip_on(),
+                        inv.transform_path(path)))
+    for coll in ax.collections:
+        if isinstance(coll, mpl.contour.ContourSet):
+            continue
+        if (not coll.get_visible() or len(coll.get_offsets()) > 1
+                or not isinstance(coll, (mpl.collections.PolyCollection,
+                                         mpl.collections.PatchCollection))):
+            continue
+        name = (_name(coll) if _name(coll) != 'unlabelled'
+                else type(coll).__name__)
+        tr = coll.get_transform()
+        out += [(name, coll.get_clip_on(),
+                 inv.transform_path(tr.transform_path(p)))
+                for p in coll.get_paths()]
+    return out
+
+
+def _contour_layers(ax):
+    """The layers of the filled contours on `ax` (`contourf`), each as a
+    shape in `_shapes`' form.
+
+    They are shapes only to an area's name (`label_area`), which belongs
+    inside its own layer. To every other label a filled contour map is a
+    field of colour, as heatmap cells are: on a continuous surface its
+    layer edges run everywhere, so a key, a rule's label or a contour
+    line's number could not sit anywhere at all.
+    """
+    inv = ax.transAxes.inverted()
+    out = []
+    for coll in ax.collections:
+        if isinstance(coll, mpl.contour.ContourSet) and coll.filled and coll.get_visible():
+            tr = coll.get_transform()
+            out += [(f'contour layer {i + 1}', coll.get_clip_on(),
+                     inv.transform_path(tr.transform_path(p)))
+                    for i, p in enumerate(coll.get_paths()) if len(p.vertices)]
+    return out
+
+
+def _meets(box, shape):
+    """Does a box (axes fraction) cross a shape's edge or cover the whole
+    shape? A box wholly inside a shape is text written on it, which is
+    allowed. Where the axes clip a shape, only the part of the box inside
+    the panel can meet it."""
+    _, clipped, outline = shape
+    if clipped:
+        box = Bbox.intersection(box, Bbox.unit())
+        if box is None:
+            return False
+    return outline.intersects_bbox(box, filled=False)
+
+
+def _holds(shape, point, tol=0.004):
+    """Does a shape hold `point` (axes fraction), inside it or on its edge?
+    A label anchored there belongs to the shape: a value written on its
+    bar, a direct label at its line's end inside that line's band."""
+    return shape[2].intersects_bbox(
+        Bbox.from_bounds(point[0] - tol, point[1] - tol, 2 * tol, 2 * tol),
+        filled=True)
+
+
+def _crosses(rect, curve):
+    """Does a sampled path enter `rect`? Both in axes fraction."""
+    return len(curve) > 0 and bool(
+        ((curve[:, 0] >= rect.x0) & (curve[:, 0] <= rect.x1)
+         & (curve[:, 1] >= rect.y0) & (curve[:, 1] <= rect.y1)).any())
+
+
+def _hits(box, boxes, curves, pad=0.006, shapes=()):
+    """Does `box` (axes fraction) touch another label or a marker, cross a
+    data line, or cross the edge of a filled shape?"""
+    r = _pad_box(box, pad)
+    return (any(r.overlaps(b) for b in boxes)
+            or any(_crosses(r, c) for c in curves)
+            or any(_meets(r, s) for s in shapes))
+
+
+def _box(artist, renderer, inv):
+    """The extent of the drawn text, in axes fraction.
+
+    `Annotation.get_window_extent` unions in the leader arrow, so a label that
+    has been moved off its line would measure as tall as its own leader and
+    then dodge things it does not touch. Only the text occupies space a reader
+    can collide with, so only the text is measured.
+
+    A name `label_lines_inside` wrote is measured by its letters as drawn,
+    since it is placed by them: matplotlib's extent keeps room under every
+    text for a p or a g, which would hold a name without one a step farther
+    above its line than the rest.
+    """
+    if getattr(artist, '_figtools_beside', False):
+        return Bbox.union(_letter_boxes(artist, renderer, inv))
+    if isinstance(artist, mpl.text.Annotation):
+        artist.update_positions(renderer)
+    return mpl.text.Text.get_window_extent(artist, renderer).transformed(inv)
+
+
+def _wrapped(renderer, ann, text, cap):
+    """`text` broken at spaces into the fewest lines (up to three) whose
+    widest line fits within `cap` pixels, cut as evenly as those lines can
+    be; `text` itself when it fits, has one word, or was broken by hand.
+
+    Among the ways to cut a given number of lines, the one whose widest line
+    is narrowest wins, ties going to the most even. A word wider than `cap`
+    cannot be brought under it: the label is then cut as narrow as three
+    lines allow and left to the author, who can shorten it.
+    """
+    words = text.split(' ')
+    if '\n' in text or '$' in text or len(words) == 1:
+        return text
+    fp = ann.get_fontproperties()
+
+    def width(s):
+        return renderer.get_text_width_height_descent(s, fp, ismath=False)[0]
+
+    if width(text) <= cap:
+        return text
+    best = None
+    for n in range(2, min(3, len(words)) + 1):
+        for cuts in combinations(range(1, len(words)), n - 1):
+            lines = [' '.join(words[a:b])
+                     for a, b in pairwise((0, *cuts, len(words)))]
+            widths = [width(s) for s in lines]
+            key = (max(widths), max(widths) - min(widths))
+            if best is None or key < best[0]:
+                best = (key, lines)
+        if best[0][0] <= cap:
+            break
+    return '\n'.join(best[1])
+
+
+def _x_frac(ax, x):
+    """A data x as a fraction of the panel width, left to right as drawn.
+
+    Measured in the scale's own space, so equal steps are equal distances on
+    screen on a log axis as on a linear one, and in the direction the axis
+    is drawn, so on an inverted axis it grows towards smaller values. Values
+    past the limits give fractions outside [0, 1].
+    """
+    return float(ax.transAxes.inverted().transform(
+        ax.get_xaxis_transform().transform((x, 0.0)))[0])
+
+
+def _x_at(ax, frac):
+    """The data x at `frac` of the panel width, the inverse of `_x_frac`."""
+    return float(ax.get_xaxis_transform().inverted().transform(
+        ax.transAxes.transform((frac, 0.0)))[0])
+
+
+def _left_axis_texts(ax):
+    """What the y-axis writes in the left margin: its tick labels in view,
+    its label and its offset text, those with something to show."""
+    axis = ax.yaxis
+    if not ax.axison or not axis.get_visible():
+        return []
+    axis.get_majorticklabels()   # matplotlib writes the ticks' texts on asking
+    lo, hi = sorted(axis.get_view_interval())
+    texts = [tick.label1 for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]
+             if tick.get_visible() and lo <= tick.get_loc() <= hi]
+    if axis.get_label_position() == 'left':
+        texts.append(axis.label)
+    if axis.get_offset_text().get_ha() == 'left':
+        texts.append(axis.get_offset_text())
+    return [t for t in texts if t.get_visible() and t.get_text().strip()]
+
+
+def _look(line):
+    """What tells a line apart from another at a glance: its colour, line
+    style, dash pattern and marker."""
+    marker = line.get_marker()
+    if marker in (None, '', ' ', 'None', 'none'):
+        marker = 'none'
+    # Every custom dash pattern reports the line style '--', so the pattern
+    # itself is what separates two of them; matplotlib keeps it privately.
+    _, dashes = line._unscaled_dash_pattern
+    return (mpl.colors.to_hex(line.get_color()), line.get_linestyle(),
+            None if dashes is None else tuple(dashes), str(marker))
+
+
+def _refuse_alike(lines, helper):
+    """Raise ValueError when two of `lines` are drawn alike, since a name in
+    a line's colour could then mean either; `helper` is who asks."""
+    drawn = {}
+    for ln in lines:
+        look = _look(ln)
+        if look in drawn:
+            raise ValueError(
+                f'{helper}: series {drawn[look].get_label()!r} and '
+                f'{ln.get_label()!r} are drawn alike ({look[0]}, line style '
+                f'{look[1]!r}, marker {look[3]!r}), so their labels cannot '
+                'tell them apart; pass colours explicitly when plotting them '
+                '(or a line style or marker that differs)')
+        drawn[look] = ln
+
+
+def _mark_points(grid, pts, x0, y0):
+    """Mark in `grid` the cells holding `pts` (points); its first cell stands
+    for the point (x0, y0). What falls outside the grid is left out."""
+    rows, cols = grid.shape
+    p = np.round(pts).astype(int) - (x0, y0)
+    p = p[(p[:, 0] >= 0) & (p[:, 0] < cols) & (p[:, 1] >= 0) & (p[:, 1] < rows)]
+    grid[p[:, 1], p[:, 0]] = True
+
+
+def _mark_boxes(grid, boxes, x0, y0):
+    """Mark in `grid` every cell each box (left, bottom, right, top, in
+    points) touches, as `_mark_points` marks points."""
+    rows, cols = grid.shape
+    for bx0, by0, bx1, by1 in boxes:
+        a, b = max(int(np.floor(bx0)) - x0, 0), min(int(np.ceil(bx1)) - x0, cols - 1)
+        c, d = max(int(np.floor(by0)) - y0, 0), min(int(np.ceil(by1)) - y0, rows - 1)
+        if a <= b and c <= d:
+            grid[c:d + 1, a:b + 1] = True
+
+
+def _counts(grid):
+    """The summed-area table of a grid of marked cells."""
+    rows, cols = grid.shape
+    table = np.zeros((rows + 1, cols + 1), np.int32)
+    table[1:, 1:] = grid.cumsum(axis=0, dtype=np.int32).cumsum(axis=1, dtype=np.int32)
+    return table
+
+
+def _clear(field, cx, cy, hw, hh):
+    """Whether each window centred at (cx, cy), hw and hh points to either
+    side, holds no obstacle of `field` (see `_area_obstacles`)."""
+    table, x0, y0 = field
+    rows, cols = table.shape[0] - 1, table.shape[1] - 1
+    xa = np.clip(np.floor(cx - hw).astype(int) - x0, 0, cols - 1)
+    xb = np.clip(np.ceil(cx + hw).astype(int) - x0, 0, cols - 1)
+    ya = np.clip(np.floor(cy - hh).astype(int) - y0, 0, rows - 1)
+    yb = np.clip(np.ceil(cy + hh).astype(int) - y0, 0, rows - 1)
+    count = table[yb + 1, xb + 1] - table[ya, xb + 1] - table[yb + 1, xa] + table[ya, xa]
+    return count == 0
+
+
+def _inside(rings, xy):
+    """Whether each point of `xy` lies inside the area whose outline is
+    `rings`, its separate closed rings, by the even-odd rule: inside an odd
+    number of them. A hole is a ring inside the outer one, so a point in it
+    is outside the area, which `Path.contains_points` on the whole outline
+    of a contour layer does not give."""
+    count = np.zeros(len(xy), int)
+    for ring in rings:
+        count += ring.contains_points(xy)
+    return count % 2 == 1
+
+
+def _wordings(renderer, label, words):
+    """The ways to set an area's name: whole, then on two and on three
+    lines, each as (text, width, height) in pixels."""
+    label.set_text(words)
+    full = mpl.text.Text.get_window_extent(label, renderer).width
+    out = []
+    for lines in (1, 2, 3):
+        text = words if lines == 1 else _wrapped(renderer, label, words, full / lines * 1.05)
+        if lines > 1 and text.count('\n') + 1 != lines:
+            continue
+        label.set_text(text)
+        ext = mpl.text.Text.get_window_extent(label, renderer)
+        out.append((text, ext.width, ext.height))
+    return out
+
+
+def _filled(rings, shape):
+    """The cells of a grid inside the area whose outline is `rings`, closed
+    and in cells, by the even-odd rule of `_inside`: a cell is inside when an
+    odd number of edges cross its column below it. The work grows with the
+    length of the outline, not with its corners times the cells, which a band
+    over thousands of observations would make slow."""
+    rows, cols = shape
+    turns = np.zeros((rows + 1, cols), np.int32)
+    for ring in rings:
+        a, b = ring[:-1], ring[1:]
+        back = a[:, 0] > b[:, 0]
+        a, b = np.where(back[:, None], b, a), np.where(back[:, None], a, b)
+        first, last = (np.clip(np.ceil(p[:, 0]), 0, cols).astype(int) for p in (a, b))
+        n = last - first   # the columns each edge crosses
+        edge = np.repeat(np.arange(len(n)), n)
+        column = first[edge] + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
+        slope = (b[edge, 1] - a[edge, 1]) / (b[edge, 0] - a[edge, 0])
+        y = a[edge, 1] + (column - a[edge, 0]) * slope
+        np.add.at(turns, (np.clip(np.ceil(y), 0, rows).astype(int), column), 1)
+    return turns[:-1].cumsum(axis=0) % 2 == 1
+
+
+def _letters(name, text, lead):
+    """The letters of a name column by column, a point to a column: how far
+    each column lies from the name's middle, and its lowest and highest ink
+    above the last baseline. Columns with no ink, as between words, are left
+    out. `lead` is the distance between two baselines."""
+    font = name.get_fontproperties()
+    rows = text.split('\n')
+    ink = []
+    for k, row in enumerate(rows):
+        path = mpl.textpath.TextPath((0, 0), row, prop=font, usetex=name.get_usetex())
+        ismath = 'TeX' if name.get_usetex() else mpl.cbook.is_math_text(row)
+        width = mpl.textpath.text_to_path.get_text_width_height_descent(row, font, ismath)[0]
+        # Enlarged while its curves are cut into segments, which matplotlib
+        # does to the pixel.
+        large = mpl.transforms.Affine2D().scale(20)
+        ink += [_densify(ring / 20, 0.25) + (-width / 2, lead * (len(rows) - 1 - k))
+                for ring in path.to_polygons(large, closed_only=False)]
+    ink = np.vstack(ink)
+    column = np.floor(ink[:, 0]).astype(int)
+    first = column.min()
+    low = np.full(column.max() - first + 1, np.inf)
+    high = -low
+    np.minimum.at(low, column - first, ink[:, 1])
+    np.maximum.at(high, column - first, ink[:, 1])
+    some = np.isfinite(low)
+    return (np.arange(len(low)) + first + 0.5)[some], low[some], high[some]
+
+
+def _letters_box(letters):
+    """The box around `_letters`: left, bottom, right, top from the anchor,
+    in points."""
+    dx, low, high = letters
+    return float(dx[0]) - 0.5, float(low.min()), float(dx[-1]) + 0.5, float(high.max())
+
+
+def _letter_boxes(name, renderer, inv):
+    """The boxes of a drawn name's letters, a point's width each, in axes
+    fraction."""
+    dx, low, high = _letters(name, name.get_text(), _lead(renderer, name))
+    unit = renderer.points_to_pixels(1.0)
+    anchor = name.get_transform().transform(name.get_position())
+    corners = [inv.transform(anchor + np.column_stack(xy) * unit)
+               for xy in ((dx - 0.5, low), (dx + 0.5, high))]
+    return [Bbox(pair) for pair in zip(*corners)]
+
+
+def _lead(renderer, name):
+    """The distance between two baselines of a name broken into lines, in
+    points: what a third line adds to two, since matplotlib spaces a single
+    line differently."""
+    heights = []
+    for rows in (2, 3):
+        probe = mpl.text.Text(0, 0, '\n'.join('l' * rows), usetex=name.get_usetex(),
+                              fontproperties=name.get_fontproperties())
+        probe.set_figure(name.get_figure())
+        heights.append(probe.get_window_extent(renderer).height)
+    return (heights[1] - heights[0]) / renderer.points_to_pixels(1.0)
+
+
+def _texts_within(artist):
+    """The visible, non-empty texts an artist draws inside itself, at any
+    depth: the pieces of a key assembled from offset boxes, a legend's
+    entries."""
+    for c in artist.get_children():
+        if not c.get_visible():
+            continue
+        if isinstance(c, mpl.text.Text):
+            if c.get_text().strip():
+                yield c
+        else:
+            yield from _texts_within(c)
+
+
+def _text_blocks(artists):
+    """Each of `artists` that draws text inside itself (a key assembled from
+    offset boxes, `AnchoredText`, a legend), with those texts. Text, axes
+    and axis artists are left out: their text is measured on its own. A
+    secondary axis is axes too, though not of the class `Axes`."""
+    out = []
+    for a in artists:
+        if (isinstance(a, (mpl.text.Text, mpl.axis.Axis, mpl.axes._base._AxesBase))
+                or not a.get_visible()):
+            continue
+        texts = list(_texts_within(a))
+        if texts:
+            out.append((a, texts))
+    return out
+
+
+def _axis_texts(ax):
+    """The axis labels, offset texts and tick labels of `ax` inside the
+    view, those of an axis that is drawn."""
+    if not getattr(ax, '_axis3don', ax.axison):   # 3D axes switch the plain axis off
+        return
+    for axis in (ax.xaxis, ax.yaxis, getattr(ax, 'zaxis', None)):
+        if axis is None or not axis.get_visible():
+            continue
+        yield axis.label
+        yield axis.offsetText
+        lo, hi = sorted(axis.get_view_interval())
+        for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
+            if tick.get_visible() and lo <= tick.get_loc() <= hi:
+                yield tick.label1
+                yield tick.label2

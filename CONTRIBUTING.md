@@ -26,7 +26,14 @@ CI runs the suite three ways: with the lock file on Python 3.14 on Linux, Window
 
 ## Code
 
-- `src/figtools/__init__.py` holds the style, the label placement, the helpers and `save`; `digest.py` the digest and the companion `save` writes it to.
+- `src/figtools/__init__.py` holds the public names alone. Under it, each module says in its first lines what it holds:
+  - `_style.py`: the palette, the type sizes, the ticks, `setup` and `style`.
+  - `_measure.py`: what a drawn panel holds, for the placers and the check. `_engine.py`: the placing of labels again at every draw, and the axis limits it may move. Neither imports another module of the package.
+  - `_label_lines.py`, `_label_inside.py`, `_label_points.py` (`key` and `label_last` too), `_label_area.py`, `_rules.py` (`refline`, `shade`, `refcurve`): a way of placing labels each. They do not call one another: each solves a different problem, and one solver for all would move labels in figures already published.
+  - `_plots.py`: the kinds of plot. `_check.py`: `collisions`.
+  - `_save.py`: `save`, on `_fingerprint.py` (whether a file is current) and `_origin.py` (where in the code a figure was made).
+  - `digest.py`: the digest, and the companion `save` writes it to.
+- Imports go one way, which `tests/test_layout.py` checks. `_style._digest_on` and `_engine._reached` change while the package runs, so read them through their modules: a name imported from either keeps the value it had.
 - Strings in single quotes. Comments give the reason for the code. Docstrings describe what the code does now, with no history.
 - Label placement is measured. A change to the placement must keep `collisions` honest, and a new helper that draws text either takes part in the placement or is exempted from the check with its reason stated.
 - A helper never sets a font size of its own: it resolves sizes through `_text_size()`, so that every text follows `setup(base=...)`.

@@ -1,0 +1,383 @@
+"""The style: palette, type sizes, ticks, and what `setup` and `style` turn on."""
+
+import contextlib
+import importlib.metadata
+import sys
+import warnings
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
+
+from ._origin import _CREATION_HOOK
+
+__version__ = importlib.metadata.version('figtools')
+
+
+# Neutral greys for non-data ink. Nothing structural is drawn in a palette
+# colour, so colour always means "this is a data series".
+GREY = {'rule': '0.45', 'grid': '0.88', 'text': '0.35', 'shade': '0.93'}
+
+
+# Fixed categorical colour order (Paul Tol's vibrant scheme, CVD-safe): seven
+# colours, assigned to series in this order, which is the colour cycle `setup`
+# sets. The cycle starts again at the eighth series, which is drawn like the
+# first; `label_lines` refuses to name two lines drawn alike, since a direct
+# label names its series by colour.
+# Up to four series the colours identify them on their own; past four,
+# colour identifies less well and the direct labels carry the
+# identification. Tol's grey is excluded because grey is the furniture
+# channel here. Projects define their own semantic maps (which entity gets
+# which colour) on top of these; the package owns only the colours and the
+# fixed order.
+PALETTE = ['#0077BB', '#CC3311', '#009988', '#EE7733',
+           '#33BBEE', '#EE3377', '#000000']
+
+
+# ggplot's theme base size. Titles and axis labels sit at the base and every
+# other piece of text half a point below (see setup); matplotlib's own 10pt
+# default reads small in a paper column or on a projected slide.
+BASE_SIZE = 11.0
+
+
+# Whether companions hold their figure's digest: the choice the last `setup`
+# made, which `save` follows unless told otherwise.
+_digest_on = True
+
+
+class _Drawn(list):
+    """The artists a helper drew, in a list that a notebook displays as
+    nothing.
+
+    IPython calls `_ipython_display_` in place of showing the repr, so a
+    helper call ending a captioned notebook cell produces no output and
+    cannot split the caption. Everywhere else it is an ordinary list.
+    """
+
+    def _ipython_display_(self):
+        pass
+
+
+def _merged(defaults, kw, cls):
+    """A helper's `defaults` with the caller's keywords `kw` over them.
+
+    Both are put under matplotlib's full property names for `cls` first, so
+    an alias the caller passes (`c`, `lw`, `va`) overrides a default given
+    by its full name or by another alias.
+    """
+    normalize = mpl.cbook.normalize_kwargs
+    return {**normalize(defaults, cls), **normalize(kw, cls)}
+
+
+def _text_size():
+    """The running text size (ticks, labels, annotations), from the live
+    rcParams, so helper defaults track whatever `setup(base=...)` set."""
+    size = mpl.rcParams['xtick.labelsize']
+    try:
+        return float(size)
+    except (TypeError, ValueError):
+        raise RuntimeError('figtools helpers need setup() to have run '
+                           f'(tick label size is {size!r})') from None
+
+
+def _axis_data(axis):
+    """Every value plotted against `axis`, artist by artist.
+
+    Only artists drawn in data coordinates count. The rules from
+    `axhline`/`axvline` are drawn in a blended transform (see `_data_lines`)
+    and shaded bands are patches, so furniture at 2020.5 is not evidence
+    that the axis carries halves. Lines and collections are what this reads;
+    an axes built from anything else (bars, histograms) returns nothing and
+    is left alone.
+    """
+    ax = axis.axes
+    i = 0 if axis.axis_name == 'x' else 1
+    out = []
+    for ln in ax.lines:
+        if ln.get_transform() is ax.transData:
+            out.append(ln.get_xdata(orig=False) if i == 0
+                       else ln.get_ydata(orig=False))
+    for coll in ax.collections:
+        if coll.get_offset_transform() is ax.transData:
+            off = np.ma.getdata(coll.get_offsets())
+            if np.ndim(off) == 2 and len(off):
+                out.append(off[:, i])
+        if coll.get_transform() is ax.transData:
+            out += [p.vertices[:, i] for p in coll.get_paths() if len(p.vertices)]
+    return out
+
+
+def _all_whole(arrays):
+    """True when every value in `arrays` is a whole number, and there is at
+    least one to judge by."""
+    seen = False
+    for a in arrays:
+        a = np.asarray(np.ma.getdata(a), float).ravel()
+        a = a[np.isfinite(a)]
+        if not a.size:
+            continue
+        if not np.array_equal(a, np.round(a)):
+            return False
+        seen = True
+    return seen
+
+
+class _WholeNumberLocator(mpl.ticker.AutoLocator):
+    """Matplotlib's default tick locator, refusing fractional ticks on
+    whole-number data.
+
+    The default tick steps include 2.5, so a sixteen-year axis in a panel
+    with room for seven ticks is labelled 2007.5, 2010.0, 2012.5: positions
+    no observation can occupy. Which side of that a figure falls on is
+    decided by how much margin the direct labels take, so one longer country
+    name flips a panel into decimals. Where every value plotted against the
+    axis is a whole number, so are its ticks: years, ages, counts, quintiles.
+
+    The data are read only when the default ticks came out fractional, which
+    is the rare case, so a figure that was never at risk pays nothing.
+    """
+
+    def tick_values(self, vmin, vmax):
+        ticks = super().tick_values(vmin, vmax)
+        if np.array_equal(ticks, np.round(ticks)):
+            return ticks
+        axis = getattr(self, 'axis', None)
+        if axis is None or not _all_whole(_axis_data(axis)):
+            return ticks
+        self.set_params(integer=True)
+        try:
+            return super().tick_values(vmin, vmax)
+        finally:
+            self.set_params(integer=False)
+
+
+class _LinearScale(mpl.scale.LinearScale):
+    """The linear scale with `_WholeNumberLocator` for its default ticks.
+
+    Registered under matplotlib's own name for the scale, which is what
+    carries the rule to every axes a document draws, whether it came from
+    `panels`, `plt.subplots` or a library plotting into an axes of its own,
+    without anything having to ask for it. An axis given fixed ticks (a
+    categorical axis) or a unit converter (dates) replaces the locator and
+    is unaffected.
+    """
+
+    name = 'linear'
+
+    # Matplotlib up to 3.10 hands every scale its axis on construction. From
+    # 3.11 it reads the constructor's signature, leaves the axis out when the
+    # constructor does not ask for it, and warns when it does (the argument
+    # goes in 3.15), so the signature follows the installed version.
+    if mpl.__version_info__[:2] >= (3, 11):
+        def __init__(self):
+            super().__init__()
+    else:
+        def __init__(self, axis):
+            super().__init__(axis)
+
+    def set_default_locators_and_formatters(self, axis):
+        super().set_default_locators_and_formatters(axis)
+        axis.set_major_locator(_WholeNumberLocator())
+
+
+def _start_inline_backend():
+    """In a notebook kernel, start matplotlib's inline backend if it is still
+    pending, as it is until the first figure.
+
+    Starting it applies the kernel's own rc settings and switches on
+    interactive mode. `setup` has it done before the style is set, so that
+    the style has the last word, and `style` before it opens its rc context,
+    which would otherwise switch interactive mode off again on leaving, and
+    the notebook would display no figure from then on. Does nothing in a
+    script, in a shell with no kernel (terminal IPython, which keeps its
+    window backend) or under a backend other than the inline one.
+    """
+    ipython = sys.modules.get('IPython')   # a running shell has imported it
+    shell = ipython.get_ipython() if ipython is not None else None
+    if getattr(shell, 'kernel', None) is None:
+        return
+    try:
+        backend = mpl.get_backend(auto_select=False)
+    except TypeError:   # matplotlib before 3.10
+        backend = dict.__getitem__(mpl.rcParams, 'backend')
+    # None: no backend chosen yet, which in a kernel means the inline one.
+    if backend is not None and 'inline' not in str(backend):
+        return
+    from matplotlib_inline.backend_inline import configure_inline_support
+    if getattr(configure_inline_support, 'current_backend', 'unset') != 'inline':
+        shell.enable_matplotlib('inline')
+
+
+def setup(base=BASE_SIZE, digest=True):
+    """Apply the figure style. Call once per document.
+
+    `base` is the one typographic parameter. Titles and axis labels are set
+    at `base`; ticks, line labels, key entries and annotations all sit half
+    a point below it, resolved from the live rcParams by every helper, so
+    the two sizes move together and nothing can drift apart element by
+    element. The one exception is the names `label_points` and
+    `label_scatter` print at scatter points, two points below the running
+    size, since many of them have to fit inside the panel. Scale a whole
+    document (a slide deck, a poster) by changing `base`, never by touching
+    individual elements.
+
+    `digest` decides whether the companion `save` writes beside each figure
+    holds the figure's digest, its plotted data (see `figtools.digest`). The
+    digest holds the plotted values themselves, the observations of a
+    scatter included, so pass `digest=False` for figures of confidential
+    data; `save(..., digest=...)` decides for one figure's companion.
+
+    The effects reach the whole process, not only the figures the calling
+    code draws: the rcParams change globally; matplotlib's linear scale is
+    replaced by one that refuses fractional ticks on whole-number data (see
+    `_WholeNumberLocator`), and every axes any library creates afterwards
+    gets it; and every figure pyplot creates has the place in the code that
+    created it noted, through matplotlib's figure hooks, for the companion
+    `save` writes. `style` applies the same inside a `with` block and undoes
+    it on leaving.
+    """
+    global _digest_on
+    if not isinstance(digest, bool):
+        raise TypeError(f'setup: digest must be True or False, not {digest!r}')
+    _digest_on = digest
+    _start_inline_backend()
+    # Whole-number ticks on whole-number data (see `_WholeNumberLocator`).
+    # There is no rcParam for the default locator, so the rule travels on
+    # the scale every axes is created with.
+    mpl.scale.register_scale(_LinearScale)
+    text = base - 0.5
+    plt.rcParams.update({
+        # Sizing. 110 dpi renders crisply in the HTML documents without
+        # inflating them; savefig is higher for anything pulled into a paper.
+        # A plain `savefig` crops to the drawn content, so text running past
+        # the figure's edge is kept, since nothing checks for it there;
+        # `save` checks and writes the exact size instead.
+        'figure.dpi': 110,
+        'savefig.dpi': 200,
+        'savefig.bbox': 'tight',
+
+        # Layout. Constrained: the direct labels hang beyond the panel, and
+        # the layout engine measures the margin they need and shrinks the
+        # axes to fit, so a figure leaves at its target width with every
+        # label inside it (without an engine they would run off the figure).
+        # It re-runs on every draw, so `save` re-solving at another size
+        # still fits. A `tight_layout()` call on such a figure warns and
+        # switches the engine off: drop the call instead.
+        'figure.constrained_layout.use': True,
+
+        # Type. One family, two sizes: the reader should not have to decode
+        # a typographic hierarchy on top of the data.
+        'font.size': base,
+        'axes.titlesize': base,
+        'axes.labelsize': base,
+        'xtick.labelsize': text,
+        'ytick.labelsize': text,
+        'legend.fontsize': text,
+        # Titles sit flush left, where reading starts, rather than centred
+        # over the data.
+        'axes.titlelocation': 'left',
+        'axes.titlepad': 6.0,
+
+        # Frame. None: the grid and the floating tick labels carry every
+        # reference the reader needs, so spines are frame ink. The edge
+        # colour stays set for the figure that turns a spine back on.
+        'axes.spines.top': False,
+        'axes.spines.right': False,
+        'axes.spines.left': False,
+        'axes.spines.bottom': False,
+        'axes.edgecolor': GREY['rule'],
+        'axes.linewidth': 0.8,
+        'axes.labelcolor': 'black',
+
+        # Grid. Horizontal only by default (these are time series, read
+        # against the vertical scale); `grid_axis` flips it for ranked
+        # horizontal bars and dot plots.
+        'axes.grid': True,
+        'axes.grid.axis': 'y',
+        'axes.axisbelow': True,
+        'grid.color': GREY['grid'],
+        'grid.linewidth': 0.6,
+        'grid.alpha': 1.0,
+
+        # Ticks. No marks, only labels: with no spine to hang from, marks
+        # would float. Colour stays set for the figure that turns them
+        # back on.
+        'xtick.color': GREY['rule'],
+        'ytick.color': GREY['rule'],
+        'xtick.labelcolor': 'black',
+        'ytick.labelcolor': 'black',
+        'xtick.major.size': 0.0,
+        'ytick.major.size': 0.0,
+        'xtick.minor.size': 0.0,
+        'ytick.minor.size': 0.0,
+        'xtick.major.width': 0.8,
+        'ytick.major.width': 0.8,
+
+        # Data ink.
+        'lines.linewidth': 1.8,
+        'lines.solid_capstyle': 'round',
+        'patch.linewidth': 0,
+        'axes.prop_cycle': mpl.cycler(color=PALETTE),
+
+        # Legends, for the rare figure that still needs one, where neither
+        # direct labels nor `key` suit.
+        'legend.frameon': False,
+        'legend.handlelength': 1.4,
+        'legend.borderaxespad': 0.2,
+
+        # Where each figure is created, for its companion's `created:` line
+        # (`_note_creation`). Once, however often `setup` runs, and in a new
+        # list: `rc_context` keeps a shallow copy, so an entry appended in
+        # place would outlive `style`.
+        'figure.hooks': [*(h for h in mpl.rcParams['figure.hooks'] if h != _CREATION_HOOK),
+                         _CREATION_HOOK],
+    })
+
+
+@contextlib.contextmanager
+def style(base=BASE_SIZE, digest=True):
+    """Apply `setup` for the length of a `with` block, then undo it.
+
+    For code that shares a process with other plotting. On leaving the
+    block the rcParams are as they were on entering it, the linear scale is
+    the one registered then (matplotlib's own unless `setup` had run), and
+    `save` follows the digest choice made then. Draw and save the figures
+    inside the block: settings read only when a figure is saved, such as the
+    resolution of saved images, revert on leaving.
+    """
+    global _digest_on
+    # matplotlib has no public way to read which class a scale name maps to,
+    # and re-registering that class is the only way to put it back.
+    scale = mpl.scale._scale_mapping['linear']
+    choice = _digest_on
+    _start_inline_backend()   # before the rc context, which would undo it
+    try:
+        with mpl.rc_context():
+            setup(base, digest)
+            yield
+    finally:
+        # The digest first: should putting the scale back raise, the choice
+        # `save` follows is already as it was.
+        _digest_on = choice
+        # From matplotlib 3.11, registering a scale whose constructor takes
+        # the axis, as matplotlib's own linear scale still does, emits a
+        # PendingDeprecationWarning addressed to the scale's author; under
+        # `-W error` it would turn leaving the block into a crash. Registering
+        # rather than writing the class back into matplotlib's table also
+        # restores the record of whether the constructor wants the axis,
+        # without which new axes could not build the scale.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                'ignore', category=PendingDeprecationWarning,
+                message=r".*uses an 'axis' parameter")
+            mpl.scale.register_scale(scale)
+
+
+def grid_axis(ax, axis):
+    """Draw the grid on `axis` only ('x', 'y' or 'both')."""
+    if axis not in ('x', 'y', 'both'):
+        raise ValueError(f"grid_axis: axis must be 'x', 'y' or 'both', "
+                         f'not {axis!r}')
+    ax.grid(False)
+    ax.grid(True, axis=axis, color=GREY['grid'], linewidth=0.6, alpha=1.0)
+    ax.set_axisbelow(True)

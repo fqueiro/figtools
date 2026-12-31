@@ -58,7 +58,7 @@ import matplotlib.dates as mdates
 import matplotlib.offsetbox
 import numpy as np
 
-from figtools import GREY
+from ._style import GREY
 
 COMPANION = '.digest.txt'   # the suffix of the companion `save` writes beside a figure's PDFs
 
@@ -741,7 +741,7 @@ _COLUMNS = {'line': _LINE_COLUMNS, 'points': _LINE_COLUMNS, 'errorbar': _LINE_CO
             'contour': (('x', 'x'), ('y', 'y')), 'region': (('x', 'x'), ('y', 'y'))}
 
 
-def _name(s, series):
+def _series_name(s, series):
     if s.get('label'):
         return s['label']
     k = [t for t in series if not t.get('label')].index(s) + 1
@@ -762,7 +762,7 @@ def _series_text(s, j, series):
         bits.append('named in place')
     if s.get('color'):
         bits.append(s['color'])
-    lines = [f'series {j}: {_plain(_name(s, series))} ({", ".join(bits)})']
+    lines = [f'series {j}: {_plain(_series_name(s, series))} ({", ".join(bits)})']
     if s.get('note'):
         lines.append(f'note: {s["note"]}')
     cols = [(key, head) for key, head in _COLUMNS.get(s['kind'], ()) if key in s]
