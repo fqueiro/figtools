@@ -110,7 +110,8 @@ clear of one another and of the lines, and draws a hairline leader back to
 a line once its label has moved far enough that the pairing stops being
 obvious. `setup` turns on matplotlib's constrained layout, which measures
 the margin the labels need and shrinks the axes to fit, so the panel ends
-where the data end and the grid stops with it. A `tight_layout()` call on
+where the data end, those of an unlabelled series included, and the grid
+stops with it. A `tight_layout()` call on
 such a figure warns and switches the layout engine off. A label wider than
 a fifth of the figure is broken at spaces into two or three balanced
 lines, decided again at each output size; a label broken by hand, with a
@@ -173,8 +174,11 @@ and an empty list when the figure is clean. The kinds are
 `'label/outside'` (a rule's label outside its panel), `'label/area'` (an
 area's name that found no spot, its area showing nowhere in the panel),
 `'label/place'` (a line's name that `label_lines_inside` found no
-acceptable place for, even if it touches nothing) and
-`'text/edge'` (text that runs off the figure). It measures every piece of text, a legend
+acceptable place for, even if it touches nothing), `'text/text'` (tick
+labels, axis labels or titles printed over one another or over a label, as
+when the years of an axis run together at a slide's size), `'text/edge'`
+(text that runs off the figure) and `'fit/scale'` (a fitted line whose axis
+was then made logarithmic). It measures every piece of text, a legend
 or a key built from offset boxes counting as one label, against other
 text, plotted lines and contour lines, scatter markers at their drawn size
 and the outlines of filled shapes such as bars, arrows and bands.
@@ -340,7 +344,8 @@ whether a figure reads well:
 
 `save` renders each file at the physical width of where it goes, 5.9
 inches for a paper's text column and 4.1 inches for a slide by default,
-re-solving the label placement at each size. Include the PDFs in LaTeX at
+re-solving the label placement at each size. The files of a size show the
+labels where the check at that size passed them. Include the PDFs in LaTeX at
 their natural size, with no `width=` option: the type then lands on the
 page at the point size `setup` chose. Scaling a figure when it is included
 is what changes the size of its type. Each file is written whole,
@@ -368,9 +373,10 @@ target, its width and the digest choice; and the file that called `save`,
 but not the line, so code moved within its file leaves the PDF as it is.
 A PDF whose fingerprint matches is current and is left as it is, without
 the check, which it passed when it was written. A change to any of those
-writes the file again. A figure that cannot be pickled, as one with a
-lambda tick formatter, has no fingerprint and is written every time; a
-named function in its place gives it one. A font file replaced on disk
+writes the file again. A figure that carries code of your own, as one with
+a tick formatter you wrote does, has no fingerprint and is written every
+time, since nothing in the figure says whether that code has changed;
+matplotlib's formatters leave it one. A font file replaced on disk
 under the same name is the one change to how a figure is drawn that the
 fingerprint does not see. The fingerprint depends on the fonts of the
 machine that drew the figure, which is why it stays in the PDF, which
@@ -477,14 +483,13 @@ work as they are.
 | `refcurve(ax, x, y)` | A grey background curve (a fit, a 45-degree line, a bound) that labels may cross. |
 | `band(ax, x, lo, hi)` | A confidence band in the colour of the line drawn just before. |
 | `pointrange(ax, x, y, lo, hi)` | Estimates with vertical intervals, for event studies and coefficient profiles. |
-| `dotplot(ax, labels, values, ci=None)` | A Cleveland dot plot ranked by value; with `ci`, a horizontal coefficient plot. |
+| `dotplot(ax, labels, values, ci=None)` | A Cleveland dot plot ranked by value; with `ci`, a horizontal coefficient plot. Several calls on one y-axis take their rows in one order, with `sort=False`. |
 | `binscatter(ax, x, y, controls=None, bins=20)` | Means of y within quantile bins of x, with an OLS fit on every observation. Returns the bin means and the slope. |
-| `label_scatter(ax, x, y, labels)` | A scatter whose marks are the names, with an optional fit line and a note giving N and R². |
+| `label_scatter(ax, x, y, labels)` | A scatter whose marks are the names, with an optional fit line and a note giving N and R². The fits of both are for linear axes: pass logs to fit in logs. |
 | `panels(n=2)` | A row of `n` panels sized as one figure. Returns `(fig, axes)`. |
 | `grid_axis(ax, axis)` | Draws the grid on `'x'`, `'y'` or `'both'` only. |
-| `collisions(fig)` | Lists each label that overlaps something and each text that runs off the figure. Empty when the figure is clean. |
+| `collisions(fig)` | Lists each label that overlaps something, any other text printed over text, and each text that runs off the figure. Empty when the figure is clean. |
 | `save(fig, path, png=None)` | Writes `path.pdf` and `path_slides.pdf` at their exact widths, with `png=150` a PNG beside each, and beside them `path.digest.txt` with every plotted value and the files and lines that created the figure and called `save`; refuses any size at which the check fails; leaves a file already drawn from the same figure as it is. Returns the files' paths. |
-| `load(path)` | Reopens a figure pickled by `save(..., retouch=True)`, and raises for a pickle that any other figtools version wrote. Unpickling runs code from the file: load only files you wrote. |
 | `PALETTE` | The seven colours, in the order series receive them. |
 | `GREY` | The greys for rules, the grid, notes and shaded periods. |
 | `TARGET_WIDTHS` | The widths `save` writes, in inches: `{'paper': 5.9, 'slides': 4.1}`. `save(..., widths={'poster': 9.0})` also writes `path_poster.pdf`, and `widths={'paper': 6.2}` overrides a default. `targets=` chooses the files, and must name every target `widths` gives. |

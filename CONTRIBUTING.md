@@ -66,10 +66,27 @@ runs every script, each from a copy in a temporary folder so the tracked
 images stay as they are, and checks that every script has its image and
 every image its script.
 
-The gallery must stay clean. After a change that alters how figures are
-drawn, regenerate the images by running the scripts
-(`uv run python docs/gallery/<name>.py`), look at each one, and commit them
-with the change.
+The gallery must stay clean, and its images what the scripts draw: a test
+compares them, under the matplotlib version that drew the images. After a
+change that alters how figures are drawn, regenerate the images by running
+the scripts (`uv run python docs/gallery/<name>.py`), look at each one, and
+commit them with the change.
+
+## Which figures a change alters
+
+The tests say what must hold of a figure, that its labels are clear and in
+order, and a label can move while all of it still holds. So before
+committing a change to the library, compare figures drawn before and after:
+
+```sh
+uv run python tests/compare_figures.py HEAD --sheet changed
+```
+
+draws some 200 figures with the last commit and with the working copy, lists
+those that differ and in what, and writes each of them, before beside after,
+to the folder `changed`. A refactoring alters none; a fix alters the figures
+it is about, which the changelog then describes. `--script` compares the
+figures a script of yours saves.
 
 ## The digest
 

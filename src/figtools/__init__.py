@@ -94,9 +94,11 @@ scatter included: `setup(digest=False)` turns it off, and
 """
 
 import contextlib
+import copy
 import hashlib
 import importlib.metadata
 import io
+import itertools
 import json
 import linecache
 import os
@@ -104,6 +106,7 @@ import pickle
 import re
 import sys
 import sysconfig
+import types
 import warnings
 import weakref
 from functools import cache, partial
@@ -138,7 +141,6 @@ __all__ = [
     'label_lines_inside',
     'label_points',
     'label_scatter',
-    'load',
     'panels',
     'pointrange',
     'refcurve',
@@ -957,9 +959,9 @@ def _wrapped(renderer, ann, text, cap):
     return '\n'.join(best[1])
 
 
-def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap, side='right'):
-    """Position every direct label on one `side` of `ax`; return whether
-    anything moved.
+def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
+    """Position every direct label on one `side` of `ax`, at the lines'
+    `ends` or all at `x`; return whether anything moved.
 
     Two things have to be true of a finished label: it does not sit on another
     label, and it does not sit on a plotted line. Both are properties of the
@@ -968,6 +970,16 @@ def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap, side='right'):
     the anchors each pass, which makes it idempotent and safe to re-run on any
     later draw.
     """
+    moved = _end_panel(ax, side)
+    # The gap between a line's end and its label is a share of the panel on
+    # screen, so where the label stands in the data follows the limits.
+    out = 1 if side == 'right' else -1
+    for ann, (xe, _) in zip(anns, ends):
+        start = _x_frac(ax, xe if x is None else x) + out * _LABEL_GAP
+        px, py = ann.get_position()
+        if abs(_x_frac(ax, px) - start) > 1e-6:
+            ann.set_position((_x_at(ax, start), py))
+            moved = True
     # Wrapping first, from each label's original text, because it changes
     # the boxes everything below is measured from; it depends on the figure
     # width, so the paper and slide renders each get their own answer.
@@ -1083,7 +1095,6 @@ def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap, side='right'):
                 break
         blocked.append(rect(i, final[i]))
 
-    moved = False
     for i, ann in enumerate(anns):
         if abs(final[i] - pos[i][1]) > 1e-3:
             moved = True
@@ -1101,6 +1112,11 @@ def _place(renderer, ax, anns, lines, ends, fixed, gap, wrap, side='right'):
     return moved or rewrapped
 
 
+# Figures `save` is writing, whose labels stay where they are (`_on_draw`).
+# Kept beside the figures, off them, so the fingerprint never sees it.
+_writing = weakref.WeakSet()
+
+
 def _on_draw(event):
     """Re-run every deferred placement on this figure.
 
@@ -1109,11 +1125,17 @@ def _on_draw(event):
     labels have been added and with room for them. Each job recomputes from
     its anchors, so running again is free when nothing has changed and
     self-correcting when something has.
+
+    While `save` writes a figure's files nothing is placed: the files show
+    the labels where the check just passed them. Text measures a little
+    differently at a file's resolution, or in the PDF's renderer, and that
+    little can break a label on another line and send the labels around it
+    somewhere the check never saw.
     """
     fig = event.canvas.figure
     depth = getattr(fig, '_figtools_depth', 0)
     jobs = getattr(fig, '_figtools_jobs', None)
-    if not jobs or depth >= 3:
+    if not jobs or depth >= 3 or fig in _writing:
         return
     fig._figtools_depth = depth + 1
     try:
@@ -1191,10 +1213,19 @@ def _may_move(ax, axis):
     return auto or tuple(now) == getattr(ax, f'_figtools_{axis}lim', None)
 
 
-def _set_lim(ax, axis, lo, hi):
+def _set_lim(ax, axis, lo, hi, auto=None):
     """Set the limits of `axis` as a helper, recording them on every axes
-    sharing it, so `_may_move` can tell them from limits set by hand."""
-    (ax.set_xlim if axis == 'x' else ax.set_ylim)(lo, hi)
+    sharing it, so `_may_move` can tell them from limits set by hand.
+
+    The axis goes on autoscaling if it was (`auto` None), so a series drawn
+    afterwards, here or in a panel sharing the axis, rescales it rather than
+    being cut off. Whatever a helper needs of the limits it therefore asks
+    for again at each draw; one that sets them once and for all passes
+    `auto` False."""
+    if axis == 'x':
+        ax.set_xlim(lo, hi, auto=auto)
+    else:
+        ax.set_ylim(lo, hi, auto=auto)
     shared = (ax.get_shared_x_axes() if axis == 'x'
               else ax.get_shared_y_axes()).get_siblings(ax)
     for a in shared:
@@ -1202,36 +1233,71 @@ def _set_lim(ax, axis, lo, hi):
                 tuple(a.get_xlim() if axis == 'x' else a.get_ylim()))
 
 
-def _end_panel_at(ax, xend, xstart, side='right'):
-    """End the panel a hair past `xend`, or begin it a hair before `xstart`
-    on the left `side`, unless the x-limit was set by hand.
+def _x_reach(ax):
+    """The x values the data on `ax` reach, as plotted: the two ends of each
+    line, scatter, band, bar, stroke and image, labelled or not, background
+    curves included. Rules and shaded spans mark places on the panel rather
+    than fill it with data, and are left out."""
+    out = []
+    for ln in ax.get_lines():
+        if ln.get_visible() and ln.get_transform() is ax.transData:
+            xy = np.asarray(ln.get_xydata(), float)
+            x = xy[np.isfinite(xy).all(axis=1), 0]
+            out += [x.min(), x.max()] if len(x) else []
+    for coll in ax.collections:
+        if coll.get_visible():
+            out += list(coll.get_datalim(ax.transData).intervalx)
+    for pa in ax.patches:
+        if (pa.get_visible() and not _is_span(pa, ax)
+                and pa.get_transform().contains_branch(ax.transData)):
+            out += list(pa.get_path().get_extents(pa.get_transform() - ax.transData).intervalx)
+    for im in ax.images:
+        if im.get_visible() and im.get_transform().contains_branch(ax.transData):
+            out += list(im.get_extent()[:2])
+    return [float(x) for x in out if np.isfinite(x)]
+
+
+def _end_panel(ax, side):
+    """End the panel a hair past the data, or begin it a hair before them on
+    the left `side`, unless the x-limit was set by hand; return whether the
+    limit moved.
 
     Matplotlib's autoscale pads the data by 5% on each side, and a label hung
     past the last point would straddle that strip: gridlines under its first
     letters, the rest in the margin. So while the x-axis is still autoscaling
     the right-hand limit as drawn (the smaller value on an inverted axis)
-    moves to the data end plus `_END_PAD` of the data's span from `xstart`,
-    measured on screen, and the grid stops with the data. A limit set by
+    moves to the data end plus `_END_PAD` of the labelled lines' span,
+    measured on screen, and the grid stops with the data. The data are
+    everything plotted (`_x_reach`), so a scatter or an unlabelled line that
+    runs past the labelled ones is not cut off with them. A limit set by
     hand is the figure's own decision (a horizon drawn past the data) and
-    stays. Shared x-axes are treated as one: every panel ends at the
-    rightmost end asked of any of them, so a panel labelled later cannot
-    clip the lines of one labelled earlier. The left side is the mirror
-    image.
+    stays. Shared x-axes are treated as one: every panel ends where the data
+    of the longest do. The left side is the mirror image.
+
+    Run at every draw, since the axis goes on autoscaling: what is plotted
+    after the labels moves the end, and brings the padding back with it.
     """
     if not _may_move(ax, 'x'):
-        return
-    span = _x_frac(ax, xend) - _x_frac(ax, xstart)
+        return False
+    along = partial(_x_frac, ax)
     shared = ax.get_shared_x_axes().get_siblings(ax)
-    kept, farthest, out = (('_figtools_xend', max, 1) if side == 'right'
-                           else ('_figtools_xstart', min, -1))
-    x = farthest([xend if side == 'right' else xstart,
-                  *(getattr(a, kept) for a in shared if hasattr(a, kept))],
-                 key=partial(_x_frac, ax))
-    for a in shared:
-        setattr(a, kept, x)
-    edge = _x_at(ax, _x_frac(ax, x) + out * _END_PAD * span)
+    reach = [x for a in shared for x in _x_reach(a)]
+    lines = [np.asarray(ln.get_xydata(), float) for a in shared for ln in _plotted_lines(a)]
+    named = [x for xy in lines for x in xy[np.isfinite(xy).all(axis=1), 0]]
+    if not named:   # the lines were taken off the figure after being labelled
+        return False
+    if side == 'right':
+        end, out = max(reach, key=along), 1
+        span = along(end) - along(min(named, key=along))
+    else:
+        end, out = min(reach, key=along), -1
+        span = along(max(named, key=along)) - along(end)
+    edge = _x_at(ax, along(end) + out * _END_PAD * span)
+    if abs(along(edge) - (side == 'right')) < 1e-6:
+        return False
     left, right = ax.get_xlim()
     _set_lim(ax, 'x', *((left, edge) if side == 'right' else (edge, right)))
+    return True
 
 
 def _left_axis_texts(ax):
@@ -1376,7 +1442,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
                          "as the lines' first or last values")
     _refuse_alike(lines, 'label_lines')
 
-    ends, starts = [], []
+    ends = []
     for ln in lines:
         # where the line is plotted: positions for category names, the
         # axis's own units for dates
@@ -1393,10 +1459,6 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         j = (max((k[-1], k[0]), key=lambda i: _x_frac(ax, xd[i])) if side == 'right'
              else min((k[0], k[-1]), key=lambda i: _x_frac(ax, xd[i])))
         ends.append((xd[j], yd[j]))
-        # How far the series reaches the other way, for the panel's span.
-        other = min if side == 'right' else max
-        starts.append(other((xd[ok].min(), xd[ok].max()),
-                            key=partial(_x_frac, ax)))
 
     # Said before anything is drawn. Limits set by hand may leave the labels
     # room inside the panel, so there it is left for `collisions` to see.
@@ -1412,12 +1474,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
                 'ax.set_ylabel; or keep the axis and make room for the labels between '
                 'it and the lines with ax.set_xlim(left=...)')
 
-    if side == 'right':
-        _end_panel_at(ax, max((xe for xe, _ in ends), key=partial(_x_frac, ax)),
-                      min(starts, key=partial(_x_frac, ax)))
-    else:
-        _end_panel_at(ax, max(starts, key=partial(_x_frac, ax)),
-                      min((xe for xe, _ in ends), key=partial(_x_frac, ax)), side)
+    _end_panel(ax, side)
 
     # A line whose end the limits clip off cannot be labelled at its end:
     # the anchor sits outside the panel and the label would name a line that
@@ -1469,8 +1526,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         ann._figtools_text = ann.get_text()
         anns.append(ann)
 
-    _defer(ax, partial(_place, ax=ax, anns=anns, lines=lines, ends=ends,
-                       fixed=fixed, gap=gap, wrap=wrap, side=side))
+    _defer(ax, partial(_place, ax=ax, anns=anns, ends=ends, fixed=fixed, gap=gap,
+                       wrap=wrap, side=side, x=x))
     return _Drawn(anns)
 
 
@@ -1604,8 +1661,9 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
         )
         ann.arrow_patch.set_visible(False)
         anns.append(ann)
-    _defer(ax, partial(_place_points, ax=ax, anns=anns, pts=list(zip(x, y)),
-                       cloud=list(avoid), fixed=fixed, offset=offset))
+    _defer(ax, partial(_place_points, ax=ax, anns=anns,
+                       pts=[_plotted(ax, p) for p in zip(x, y)],
+                       cloud=[_plotted(ax, p) for p in avoid], fixed=fixed, offset=offset))
     return _Drawn(anns)
 
 
@@ -1835,10 +1893,17 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
             break
     else:
         # The data fills the panel wherever this label could go. Make room at
-        # the top once, rather than printing the label over a line.
-        if grow and not getattr(ann, '_figtools_grew', False):
-            ann._figtools_grew = True
-            if _headroom(ax, box, curves, box.height + 0.04):
+        # the top rather than printing the label over a line: at most twice
+        # at each figure size, the second time for what the layout, which
+        # had not run at the first, took back of it.
+        if grow:
+            grown = ann.__dict__.setdefault('_figtools_grew', {})
+            size = tuple(ax.figure.get_size_inches())
+            times, top = grown.get(size, (0, None))
+            if top is not None and _to_axes(ax, [(ax.get_xlim()[0], top)])[0][1] > 1 + 1e-6:
+                times = 0   # a series drawn since rescaled the axis, and the room is gone
+            if times < 2 and _headroom(ax, box, curves, box.height + 0.04):
+                grown[size] = (times + 1, ax.get_ylim()[1])
                 return True
         w = order[0]
     if grows and box.y1 > 0.985:
@@ -1906,6 +1971,7 @@ def refline(ax, value, label=None, axis='y', where='auto', fontsize=None,
                           color=GREY['text'], fontsize=fontsize,
                           ha='left', va='bottom')
     ann._figtools_inside = True   # names the rule in place, so belongs in the panel
+    rule._figtools_named = ann    # and is its name in the digest
     if auto:
         order = (np.arange(0.02, 0.80, 0.025) if axis == 'y'
                  else np.arange(0.92, 0.05, -0.04))
@@ -1944,6 +2010,7 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
                       xytext=(0, 0), textcoords='offset points',
                       color=GREY['text'], fontsize=fontsize,
                       ha='center', va='top')
+    span._figtools_named = ann   # its name in the digest
     if auto:
         # A band label reads as a heading for the band, so it stays near the
         # top of it: a small slide to clear the data, and headroom rather than
@@ -2278,21 +2345,11 @@ def _callout(w, h, anchor, outlines, field, panel, clear):
     return float(room[j]), float(x[j]), float(y[j])
 
 
-# Figures `save` is writing: while it draws a file, an area's name, or a
-# line's inside the panel, stays where the check before it placed it, so the
-# PDF and the PNG show the placement that passed, however each renderer lays
-# the figure out. Kept beside the figures, off them, so the fingerprint never
-# sees it.
-_writing = weakref.WeakSet()
-
-
 def _place_in_area(renderer, ax, label, area, layer, words):
     """Put an area's name near the middle of the area where it has room,
     broken into two or three lines when it fits nowhere whole, or outside
     the area with a leader when it fits nowhere inside; return whether it
     moved, was rewrapped or gained or lost its leader."""
-    if ax.figure in _writing:
-        return False
     before = (ax.transData.transform(label.xyann), ax.transData.transform(label.xy),
               label.get_text(), label.arrow_patch.get_visible())
     # Everything below is in points, not in the render's pixels, so the
@@ -2990,16 +3047,18 @@ def _place_beside(renderer, ax, names, lines, places):
     Everything is measured in points from the panel's lower left corner, so
     the check's render and the files' find the same places.
     """
-    if ax.figure in _writing:
-        return False
     before = [(t.get_text(), t.get_position(), t._figtools_astray) for t in names]
     size = max(t.get_fontsize() for t in names)
     # Room past the top and the bottom may be asked for while the limits
     # autoscale, twice at each figure size: the second time for what the
-    # rescaling took back of the first.
+    # rescaling took back of the first. What is plotted afterwards rescales
+    # the axis and takes the room away, which is then asked for again.
     inches = tuple(ax.figure.get_size_inches())
-    asked = getattr(ax, '_figtools_asked', (inches, 0))
-    times = asked[1] if asked[0] == inches else 0
+    size_then, times, limits = getattr(ax, '_figtools_asked', (inches, 0, ()))
+    lost = limits and not all(-1e-6 <= v <= 1 + 1e-6 for v in _to_axes(
+        ax, [(ax.get_xlim()[0], y) for y in limits])[:, 1])
+    if size_then != inches or lost:
+        times = 0
     spare = int(np.ceil((2.5 + _NAME_GAP_MOST) * size)) if _may_move(ax, 'y') and times < 2 else 0
     ground = _ground(renderer, ax, names, lines, size, spare)
     w, h = ground.w, ground.h
@@ -3050,7 +3109,7 @@ def _place_beside(renderer, ax, names, lines, places):
     if more.any():
         lo, hi = _to_data(ax, [(0.0, -more[0] / h), (0.0, 1 + more[1] / h)])[:, 1]
         _set_lim(ax, 'y', lo, hi)
-        ax._figtools_asked = (inches, times + 1)
+        ax._figtools_asked = (inches, times + 1, (lo, hi))
         return True
     return any(text != t.get_text() or astray != t._figtools_astray
                or abs(x - t.get_position()[0]) * w > 0.4 or abs(y - t.get_position()[1]) * h > 0.4
@@ -3185,7 +3244,9 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
     magnitude, which misleads when the scale does not start at a meaningful
     origin; a dot marks the value and nothing else. `sort` orders rows by
     value, which is what makes a ranking readable, and should stay on unless
-    the category order carries meaning of its own.
+    the category order carries meaning of its own, or the rows are drawn by
+    several calls: these share one set of names, so their rows must come in
+    one order, sorted beforehand, with `sort=False` in each.
 
     `ci` is a (lo, hi) pair of sequences, one interval per row, which turns
     the figure into a horizontal coefficient plot: the interval is drawn
@@ -3234,12 +3295,24 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
         if np.any(lo > hi):
             raise ValueError('dotplot: ci lower bound above upper bound')
     if sort:
-        o = np.argsort(values)
+        o = np.argsort(values, kind='stable')   # ties keep the order given
         labels = [labels[i] for i in o]
         colors = [colors[i] for i in o]
         values = values[o]
         if ci is not None:
             lo, hi = lo[o], hi[o]
+    # The rows' names belong to the y-axis, which a second call here, or in a
+    # panel sharing it, writes anew: in another order, the dots already drawn
+    # would stand against the wrong names.
+    for a in ax.get_shared_y_axes().get_siblings(ax):
+        if getattr(a, '_figtools_rows', labels) != labels:
+            raise ValueError(
+                'dotplot: an earlier dotplot on this axes, or on one sharing its '
+                'y-axis, has other rows or the same rows in another order, and '
+                'they share one set of names; put the rows of every call in one '
+                'order first and pass sort=False to each, or give the panels '
+                'y-axes of their own')
+    ax._figtools_rows = labels
     y = np.arange(len(values))
     drawn = _Drawn()
     if ci is not None:
@@ -3252,7 +3325,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
                             zorder=2))
     ax.set_yticks(y, labels)
     if _may_move(ax, 'y'):   # rows fill the panel, unless the caller set it
-        _set_lim(ax, 'y', -0.7, len(values) - 0.3)
+        _set_lim(ax, 'y', -0.7, len(values) - 0.3, auto=False)
     grid_axis(ax, 'x')
     return drawn
 
@@ -3310,10 +3383,88 @@ def _drawn_texts(fig):
             yield n, t
 
 
+def _is_shown(text, renderer):
+    """Is a text drawn at all? Not when it is hidden or blank, when its
+    annotation's anchor lies outside the panel (matplotlib leaves out one
+    anchored in the data there, unless told otherwise), or when it is clipped
+    to a panel it lies wholly outside."""
+    if not text.get_visible() or not text.get_text().strip():
+        return False
+    if isinstance(text, mpl.text.Annotation) and not text._check_xy(renderer):
+        return False
+    clip = text.get_clip_box() if text.get_clip_on() else None
+    return clip is None or clip.overlaps(mpl.text.Text.get_window_extent(text, renderer))
+
+
+def _text_corners(text, renderer):
+    """The four corners, in pixels, of the box a text's letters fill, turned
+    as the text is.
+
+    Matplotlib measures a slanted text by the upright box around it, in which
+    neighbouring slanted tick labels overlap although their words do not, and
+    leaves room above and below the letters, where two lines of text may
+    overlap and stay readable. The box here is turned with the text and gives
+    up a fifth of the type size at its top and bottom."""
+    box = mpl.text.Text.get_window_extent(text, renderer)
+    middle, turn = box.get_points().mean(axis=0), np.deg2rad(text.get_rotation())
+    if turn % (np.pi / 2):
+        level = copy.copy(text)
+        level.stale_callback = None   # the copy is measured, not drawn
+        level.set_rotation(0)
+        w, h = mpl.text.Text.get_window_extent(level, renderer).size
+    else:
+        w, h = box.size if turn % np.pi == 0 else box.size[::-1]
+    h -= 0.4 * renderer.points_to_pixels(text.get_fontsize())
+    along = np.array([np.cos(turn), np.sin(turn)]) * w / 2
+    across = np.array([-np.sin(turn), np.cos(turn)]) * max(h, 1.0) / 2
+    return middle + np.array([-along - across, along - across, along + across, across - along])
+
+
+def _overprinted(fig, renderer):
+    """The pairs of texts printed over each other that `collisions` does not
+    find panel by panel: tick labels, axis labels, titles and figure-level
+    text, among themselves, with the labels in the panels and across panels.
+    Each as (panel, one text, the other)."""
+    seen, drawn = set(), []
+    for n, t in _drawn_texts(fig):
+        if id(t) not in seen and _is_shown(t, renderer):
+            seen.add(id(t))
+            drawn.append((n, t))
+    # What the panel's own test compares: its annotations and boxed keys, and
+    # the y-axis with the labels that share its margin.
+    inside, margin = {}, {}
+    for n, ax in enumerate(fig.axes):
+        for t in [*ax.texts, *(t for _, ts in _text_blocks(ax.get_children()) for t in ts)]:
+            inside[id(t)] = n
+        if any(getattr(t, '_figtools_left', False) for t in ax.texts):
+            margin |= {id(t): n for t in _left_axis_texts(ax)}
+    corners = np.array([_text_corners(t, renderer) for _, t in drawn]).reshape(-1, 4, 2)
+    low, high = corners.min(axis=1), corners.max(axis=1)
+    close = np.triu(((low[:, None] < high) & (high[:, None] > low)).all(axis=2), 1)
+    out = []
+    for i, j in np.argwhere(close):
+        (n, a), (_, b) = drawn[i], drawn[j]
+        if id(a) in inside and inside[id(a)] == inside.get(id(b)):
+            continue
+        if any(getattr(s, '_figtools_left', False) and margin.get(id(t)) == inside[id(s)]
+               for s, t in ((a, b), (b, a))):
+            continue
+        # Two boxes are apart when they are along a side of either.
+        pair = corners[[i, j]]
+        sides = np.concatenate([p[1:3] - p[0:2] for p in pair])
+        shadow = pair @ (sides / np.hypot(*sides.T)[:, None]).T   # (box, corner, side)
+        overlap = (np.minimum(*shadow.max(axis=1)) - np.maximum(*shadow.min(axis=1))).min()
+        if overlap > 0.5:
+            out.append((n, *(' '.join(t.get_text().split()) for t in (a, b))))
+    return out
+
+
 def _axis_texts(ax):
     """The axis labels, offset texts and tick labels of `ax` inside the
-    view."""
+    view, those of an axis that is drawn."""
     for axis in (ax.xaxis, ax.yaxis):
+        if not ax.axison or not axis.get_visible():
+            continue
         yield axis.label
         yield axis.offsetText
         lo, hi = sorted(axis.get_view_interval())
@@ -3325,8 +3476,8 @@ def _axis_texts(ax):
 
 def collisions(fig, pad=0.004):
     """Report labels that overlap another label, sit on a plotted line or
-    marker, or cross the edge of a filled shape, and text that runs off the
-    figure.
+    marker, or cross the edge of a filled shape, any other text printed over
+    text, and text that runs off the figure.
 
     Direct labelling fails silently: a label landing on a line, or on another
     label, still renders and still raises nothing, so it survives until
@@ -3357,9 +3508,19 @@ def collisions(fig, pad=0.004):
     as reference rules are. Scatter markers are measured at their drawn
     size, with the same allowance near a label's own anchor as lines.
 
+    Tick labels, axis labels, titles and figure-level text are measured
+    against one another and against the labels, in the panel or across
+    panels: at a slide's size the years of an axis run together, and so do
+    the titles of neighbouring panels. A slanted text is measured by its own
+    slanted box.
+
     A reference rule's label (`refline`) names the rule in place, so one
     that sits outside its panel is reported too: no helper moves a limit
     set by hand to make room for it.
+
+    A fit drawn by `label_scatter` or `binscatter` is reported when its axes
+    were put on a scale that is not linear afterwards, where the line drawn
+    is no fit.
 
     A label at a line's start (`label_lines` with `side='left'`) shares the
     left margin with the y-axis, so it is also measured against the axis's
@@ -3381,7 +3542,8 @@ def collisions(fig, pad=0.004):
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
     'label/outside', 'label/area' (an area's name that found no spot, its
     area showing nowhere in the panel), 'label/place' (a line's name that
-    `label_lines_inside` found no acceptable place for) or 'text/edge'.
+    `label_lines_inside` found no acceptable place for), 'text/text',
+    'text/edge' or 'fit/scale'.
     """
     _draw_quietly(fig)
     r = _renderer(fig)
@@ -3398,7 +3560,14 @@ def collisions(fig, pad=0.004):
             found.append((n, 'text/edge',
                           (f'{" ".join(t.get_text().split())!r} runs off '
                            'the figure')))
+    found += [(n, 'text/text', f'{a!r} over {b!r}') for n, a, b in _overprinted(fig, r)]
     for n, ax in enumerate(fig.axes):
+        # The helpers refuse a fit on such an axis; its scale may be set later.
+        for scale in {ax.get_xscale(), ax.get_yscale()} - {'linear'}:
+            for helper in {a._figtools_fit for a in [*ax.get_lines(), *ax.texts]
+                           if hasattr(a, '_figtools_fit') and a.get_visible()}:
+                found.append((n, 'fit/scale', (f"{helper}'s fit is a straight line in the "
+                                               f'values given, drawn on a {scale} scale')))
         inv = ax.transAxes.inverted()
         texts = [t for t in ax.texts if t.get_visible() and t.get_text().strip()]
         # Names that are the marks themselves (`label_scatter`) are data:
@@ -3522,14 +3691,17 @@ def band(ax, x: ArrayLike, lo: ArrayLike, hi: ArrayLike, color=None,
     lo, hi = np.asarray(lo, float), np.asarray(hi, float)
     if np.any(lo > hi):
         raise ValueError('band: lower bound above upper bound')
+    around = None
     if color is None:
         lines = _data_lines(ax)
         if not lines:
             raise ValueError('band: no plotted line to take a colour from; '
                              'pass color=')
-        color = lines[-1].get_color()
-    return _Drawn([ax.fill_between(x, lo, hi, color=color, alpha=alpha, lw=0,
-                                   zorder=1.5)])
+        around = lines[-1]
+        color = around.get_color()
+    drawn = ax.fill_between(x, lo, hi, color=color, alpha=alpha, lw=0, zorder=1.5)
+    drawn._figtools_around = around   # whose uncertainty it is, for the digest
+    return _Drawn([drawn])
 
 
 def pointrange(ax, x: ArrayLike, y: ArrayLike, lo: ArrayLike, hi: ArrayLike,
@@ -3565,18 +3737,60 @@ def pointrange(ax, x: ArrayLike, y: ArrayLike, lo: ArrayLike, hi: ArrayLike,
     return _Drawn([ln, bars])
 
 
-def _ols_line(x, y):
-    """Intercept and slope of y on x, plus the fit's R²."""
+def _ols_line(x, y, helper):
+    """Intercept and slope of y on x, plus the fit's R²; `helper` is who
+    asks, for the errors.
+
+    From deviations from the means, so that a regressor far from zero, as a
+    year or a sum in euros is, costs no precision."""
     if len(x) < 2:
-        raise ValueError('OLS line needs at least two observations')
+        raise ValueError(f'{helper}: a fit needs at least two observations')
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
-        raise ValueError('OLS line: non-finite values; drop missings first')
-    X = np.column_stack([np.ones(len(x)), x])
-    b, *_ = np.linalg.lstsq(X, y, rcond=None)
-    resid = y - X @ b
-    tss = float(((y - y.mean()) ** 2).sum())
-    r2 = 1 - float((resid ** 2).sum()) / tss if tss > 0 else float('nan')
-    return b, r2
+        raise ValueError(f'{helper}: non-finite values; drop missings first')
+    dx, dy = x - x.mean(), y - y.mean()
+    sxx, syy, sxy = float(dx @ dx), float(dy @ dy), float(dx @ dy)
+    if not sxx > 0:
+        raise ValueError(f'{helper}: x takes a single value, so no line can be '
+                         'fitted; leave out the fit')
+    b = sxy / sxx
+    resid = dy - b * dx
+    r2 = 1 - float(resid @ resid) / syy if syy > 0 else float('nan')
+    return (float(y.mean() - b * x.mean()), b), r2
+
+
+def _refuse_scales(ax, helper, what):
+    """Raise ValueError when an axis of `ax` is not linear: a fit is a
+    straight line in the values given, which another scale would bend."""
+    for name, scale in (('x', ax.get_xscale()), ('y', ax.get_yscale())):
+        if scale != 'linear':
+            raise ValueError(
+                f'{helper}: {what} a straight line in the values given, and the '
+                f"{name}-axis is on a {scale} scale, where that line is not "
+                'straight and is rarely the one meant. To fit in logs, pass the '
+                'logs, such as np.log10(x), on a linear axis; otherwise leave '
+                'the fit out')
+
+
+def _partialled(v, controls):
+    """`v` less its projection on `controls` and a constant, with its mean
+    added back.
+
+    Each control is centred and scaled to unit variance first. Solved in raw
+    units, least squares drops as noise whatever is small beside the largest
+    column, and more of it the more observations there are: with a year and
+    its square, or assets in euros, that is the constant and the year
+    themselves, and the slope comes out wrong with no warning."""
+    dev = controls - controls.mean(axis=0)
+    size = np.sqrt((dev ** 2).mean(axis=0))
+    # Constant columns say nothing beside the intercept. Their deviations are
+    # rounding, which dividing by its own size would turn into a regressor.
+    keep = size > 1e-12 * np.abs(controls).max(axis=0)
+    dv = v - v.mean()
+    if keep.any():
+        z = dev[:, keep] / size[keep]
+        # The cutoff is fixed: the default grows with the observations.
+        dv = dv - z @ np.linalg.lstsq(z, dv, rcond=1e-12)[0]
+    return dv + v.mean()
 
 
 def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
@@ -3595,8 +3809,10 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
 
     `fit` draws the OLS line through the observations as a background
     reference curve (`refcurve`); `note` writes N and that fit's R² in the
-    top-left corner, at the running text size. The names print two points
-    below it, as `label_points` does. `color` is one colour for every name (anything
+    top-left corner, at the running text size. Both describe a straight line
+    in the values given, so on an axis that is not linear they are an error:
+    pass the logs on a linear axis instead. The names print two points below
+    the running size, as `label_points` does. `color` is one colour for every name (anything
     matplotlib reads as a colour, an RGB tuple included) or a sequence of
     one per name.
 
@@ -3613,6 +3829,8 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
         raise ValueError(f'label_scatter: {len(colors)} colours for '
                          f'{len(labels)} labels')
     fontsize = _text_size() - 2 if fontsize is None else fontsize
+    if fit or note:
+        _refuse_scales(ax, 'label_scatter', 'fit and note describe')
     drawn = _Drawn()
     for xi, yi, text, c in zip(x, y, labels, colors):
         t = ax.annotate(str(text), xy=(xi, yi), ha='center', va='center',
@@ -3625,15 +3843,17 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     ax.update_datalim(np.column_stack([xa, ya]))
     ax.autoscale_view()
     if fit or note:
-        b, r2 = _ols_line(xa, ya)
+        b, r2 = _ols_line(xa, ya, 'label_scatter')
         if fit:
             gx = np.array([xa.min(), xa.max()])
             drawn += refcurve(ax, gx, b[0] + b[1] * gx)
+            drawn[-1]._figtools_fit = 'label_scatter'
         if note:
             drawn.append(ax.annotate(
                 f'N = {len(x)}   R² = {r2:.2f}', xy=(0.02, 0.97),
                 xycoords='axes fraction', ha='left', va='top',
                 color=GREY['text'], fontsize=_text_size()))
+            drawn[-1]._figtools_fit = 'label_scatter'
     return drawn
 
 
@@ -3677,7 +3897,8 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
     The fit line's slope comes from the underlying observations, not the
     bin means: the dots are the visual, the microdata are the estimate. The
     line runs from the first bin mean to the last, as Stata's `binscatter`
-    draws it, so the panel frames the dots.
+    draws it, so the panel frames the dots. On an axis that is not linear
+    the fit is an error: pass the logs on a linear axis instead.
     Missing values are an error rather than silently dropped; filter them
     before calling.
 
@@ -3687,6 +3908,8 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
     x, y = np.asarray(x, float), np.asarray(y, float)
     if x.ndim != 1 or x.shape != y.shape:
         raise ValueError(f'binscatter: x {x.shape} against y {y.shape}')
+    if fit:
+        _refuse_scales(ax, 'binscatter', 'the fit is')
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise ValueError('binscatter: non-finite values; drop missings first')
     if controls is not None:
@@ -3695,11 +3918,13 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
             C = C[:, None]
         if len(C) != len(x) or not np.isfinite(C).all():
             raise ValueError('binscatter: controls misshaped or non-finite')
-        C = np.column_stack([np.ones(len(x)), C])
-        bx, *_ = np.linalg.lstsq(C, x, rcond=None)
-        by, *_ = np.linalg.lstsq(C, y, rcond=None)
-        x = x - C @ bx + x.mean()
-        y = y - C @ by + y.mean()
+        left = _partialled(x, C)
+        # What the controls leave of an x they determine is rounding, and a
+        # slope on it is noise.
+        if x.std() > 0 and left.std() < 1e-6 * x.std():
+            raise ValueError('binscatter: the controls determine x, so nothing of '
+                             'it is left to vary; drop one of them')
+        x, y = left, _partialled(y, C)
     if (not isinstance(bins, (int, np.integer)) or isinstance(bins, bool)
             or not 1 <= bins <= len(x)):
         raise ValueError(f'binscatter: bins must be a whole number from 1 to '
@@ -3732,13 +3957,13 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
                s=5.5 ** 2, zorder=2)
     slope = None
     if fit:
-        b, _ = _ols_line(x, y)
+        b, _ = _ols_line(x, y, 'binscatter')
         # Across the dots, not the observations: with skewed x the largest
         # observations sit far beyond the last bin mean, and a line drawn
         # out to them would run where no dot is shown and set the panel's
         # width by the single most extreme one. The bin means are sorted.
         gx = np.array([xm[0], xm[-1]])
-        refcurve(ax, gx, b[0] + b[1] * gx)
+        refcurve(ax, gx, b[0] + b[1] * gx)[0]._figtools_fit = 'binscatter'
         slope = float(b[1])
     return _Binned(xm, ym, slope)
 
@@ -3797,6 +4022,17 @@ _XREF_ENTRY = re.compile(rb'(\d{10}) (\d{5}) ([nf])')
 _PICKLE_PROTOCOL = 5
 
 
+@cache
+def _is_installed(obj):
+    """Whether a function or class comes with Python or an installed package,
+    figtools included, rather than from code the user may be editing."""
+    name = obj.__module__ or ''
+    if name.split('.')[0] in (__name__, 'matplotlib', 'mpl_toolkits'):
+        return True
+    file = getattr(sys.modules.get(name), '__file__', None)
+    return name in sys.builtin_module_names if file is None else _is_library_file(file)
+
+
 class _CanonicalPickler(pickle.Pickler):
     """Pickles a figure to the same bytes in every process that draws it,
     and every time.
@@ -3808,10 +4044,21 @@ class _CanonicalPickler(pickle.Pickler):
     callback registry pickles the next callback id it would hand out, and
     takes it from its counter as it does, so each pickle of the same figure
     would differ from the last and the fingerprint would depend on how often
-    the figure had been pickled; the id goes out as 0.
+    the figure had been pickled; the id goes out as 0. So does the counter
+    behind an axis of categories, which from Python 3.14 does not pickle.
+
+    A function or a class goes into a pickle by name alone, so a tick
+    formatter whose code changed would leave the fingerprint, and the figure
+    on disk, as they were. Library code changes when the library is
+    upgraded; the user's own changes at any time, and with it whatever it
+    reads, so a figure that carries some is refused.
     """
 
     def reducer_override(self, obj):
+        if isinstance(obj, (type, types.FunctionType)) and not _is_installed(obj):
+            raise pickle.PicklingError(f'{obj.__qualname__} is not library code')
+        if isinstance(obj, itertools.count):
+            return itertools.count, (0,)
         if isinstance(obj, TransformNode):
             reduced = obj.__reduce_ex__(_PICKLE_PROTOCOL)
             if len(reduced) > 2 and isinstance(reduced[2], dict) and '_parents' in reduced[2]:
@@ -3826,8 +4073,8 @@ class _CanonicalPickler(pickle.Pickler):
 def _figure_fingerprint(fig):
     """The sha256 of the figure's canonical pickle: every artist, data
     array, colour, font setting and size it holds. None for a figure that
-    does not pickle, as one with a lambda tick formatter, which `save` then
-    writes every time.
+    does not pickle, as one with a tick formatter written by the user, which
+    `save` then writes every time.
     """
     buffer = io.BytesIO()
     try:
@@ -4126,20 +4373,20 @@ def _library_roots():
 def _in_library(frame):
     """Whether a stack frame runs library code rather than the user's:
     figtools, matplotlib, any installed package, Python's standard library
-    or a frozen module.
-
-    An installed package is told by a `site-packages` or `dist-packages`
-    folder in its path, which holds however the environment is reached, as
-    through a link to a shared cache; the standard library by its folder,
-    both resolved.
-    """
+    or a frozen module."""
     if _in_package(frame):
         return True
     if frame.f_globals.get('__name__', '').split('.')[0] in ('matplotlib', 'mpl_toolkits'):
         return True
     name = frame.f_code.co_filename
-    if name.startswith('<frozen '):
-        return True
+    return name.startswith('<frozen ') or _is_library_file(name)
+
+
+def _is_library_file(name):
+    """Whether a file belongs to an installed package, told by a
+    `site-packages` or `dist-packages` folder in its path, which holds
+    however the environment is reached, as through a link to a shared cache;
+    or to the standard library, told by its folder, both resolved."""
     if {'site-packages', 'dist-packages'} & {p.lower() for p in Path(name).parts}:
         return True
     real = os.path.normcase(os.path.realpath(name))
@@ -4229,7 +4476,7 @@ def _recorded_path(source, folder):
     return Path(path).as_posix()
 
 
-def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=None):
+def save(fig, path, targets=None, widths=None, digest=None, png=None):
     """Write `path`.pdf for the paper and `path`_<target>.pdf for the rest.
 
     Each PDF is exactly its target's physical width, its height keeping the
@@ -4302,10 +4549,6 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
     code leaves it as it is, and so does code moved within its file: its
     lines are where the code was when the figure last changed.
 
-    `retouch=True` also pickles the live figure beside the PDFs, as
-    `path`.pkl, stamped with this figtools version; `load` reopens it for
-    hand-adjustment without rerunning the analysis.
-
     Each PDF carries, in its document catalog, which the LaTeX engines do
     not copy into a document that includes it, a fingerprint of what it was
     drawn from: the figure itself (its pickle, every artist, value, colour,
@@ -4316,17 +4559,18 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
     checked again nor rewritten, so rerunning a document writes only the
     figures that changed. The line of the call is not in the fingerprint,
     so code moved within its file leaves the PDF as it was, while a script
-    moved or renamed rewrites it. A figure that cannot be pickled, as one
-    with a lambda tick formatter, has no fingerprint and is written every
-    time; a named function in place of the lambda gives it one. A font file
+    moved or renamed rewrites it. A figure that carries code of your own, as
+    one with a tick formatter you wrote does, has no fingerprint and is
+    written every time, since the code may have changed; matplotlib's own
+    formatters (`PercentFormatter`, a format string) leave it one. A font file
     replaced on disk under the same name is the one change to how a figure
     is drawn that the fingerprint misses. The fingerprint depends on the
     fonts of the machine that drew the figure, which is why it stays in the
     PDF and out of the companion.
 
     Returns the paths of the PDFs, each followed by its PNG when `png` is
-    given, written now or found current, and of the pickle; the companion's
-    path is `path`.digest.txt.
+    given, written now or found current; the companion's path is
+    `path`.digest.txt.
     """
     # Imported here, not at the top, since the module reads GREY from this one.
     from . import digest as _digest
@@ -4427,9 +4671,8 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
             # bbox_inches=None would not do: savefig reads None as the
             # rcParam. A file already current is left as it is; the PNG,
             # which carries its fingerprint as it is written, goes first.
-            # The names of areas, and of lines inside the panel, are held
-            # where the check above placed them (see
-            # `_writing`), so the files show what passed.
+            # The labels are held where the check above placed them (see
+            # `_on_draw`), so the files show what passed.
             _writing.add(fig)
             try:
                 with mpl.rc_context({'savefig.bbox': 'standard'}):
@@ -4455,59 +4698,4 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
     _digest.write_companion(_digest.companion_path(path),
                             _digest.companion(path.name, record, files, described,
                                               created=created))
-    if retouch:
-        pkl = path.with_name(path.name + '.pkl')
-        # Read back by `load`, which reopens the figure only under the
-        # version that wrote it (see there).
-        fig._figtools_version = __version__
-        with open(pkl, 'wb') as f:
-            pickle.dump(fig, f)
-        written.append(pkl)
     return _Drawn(written)
-
-
-def load(path):
-    """Reopen a figure pickled by `save(..., retouch=True)`.
-
-    The figure comes back live: the deferred label placement travels in the
-    pickle, so edits re-solve on the next draw and `save` works on it
-    again.
-
-    The pickle holds figtools' private state as the version that wrote it
-    lays it out, so it reopens only under that version: `save` stamps the
-    pickle with its version, and `load` raises ValueError for a pickle
-    stamped with another or with none, or that refers to code this version
-    lacks. Rerun the code that drew the figure to get one this version
-    reads. Unpickling a file runs code from it: load only files you wrote.
-    """
-    with open(path, 'rb') as f:
-        try:
-            fig = pickle.load(f)
-        except (AttributeError, ImportError) as e:
-            # Another version's pickle can name a private function or class
-            # this version does not have, and fails before its stamp is read.
-            raise ValueError(f'load: {path} refers to code that figtools '
-                             f'{__version__} lacks ({e}), so another version '
-                             f'pickled it; rerun the code that drew the '
-                             f'figure and save it again with retouch=True'
-                             ) from e
-    if not isinstance(fig, mpl.figure.Figure):
-        raise TypeError(f'load: {path} holds a {type(fig).__name__}, not a '
-                         f'figure pickled by save(..., retouch=True)')
-    # Another version's state can load without error and still be wrong:
-    # one that keeps its placement under another attribute name comes back
-    # with its labels disconnected from the draw, and nothing says so.
-    found = getattr(fig, '_figtools_version', None)
-    if found != __version__:
-        wrote = ('carries no figtools version (figtools before 0.8.0 '
-                 'recorded none)' if found is None
-                 else f'was pickled by figtools {found}')
-        raise ValueError(f'load: {path} {wrote}, and this is figtools '
-                         f'{__version__}; rerun the code that drew the '
-                         f'figure and save it again with retouch=True')
-    # Pickling drops the canvas, and the draw hook that re-runs placement
-    # was registered on it; reconnect, or the reopened figure's labels
-    # would go stale on the first resize.
-    if getattr(fig, '_figtools_jobs', None):
-        fig.canvas.mpl_connect('draw_event', _on_draw)
-    return fig

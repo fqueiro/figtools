@@ -71,11 +71,41 @@ def _num(f):
     return float(f'{f:.6g}')
 
 
+def _period_name(axis):
+    """For an axis pandas' own `.plot()` drew against dates, a function from
+    a position to the period there, such as 2000-01 or 2000Q1; None for any
+    other axis.
+
+    Pandas plots a regular dated index by the number of periods since 1970,
+    months or quarters or years, which read as matplotlib's days since 1970
+    would be dates in 1970 whatever the data. The axis carries the frequency
+    that says what a position counts.
+    """
+    freq, pandas = getattr(axis, 'freq', None), sys.modules.get('pandas')
+    if freq is None or pandas is None:
+        return None
+
+    def name(v):
+        whole = math.floor(v + 1e-6)
+        period = pandas.Period(ordinal=whole, freq=freq)
+        part = v - whole
+        if part < 1e-6:
+            return str(period)
+        # Between two periods, where a rule or a span may stand: the moment.
+        return (period.start_time + part * ((period + 1).start_time - period.start_time)
+                ).isoformat(timespec='minutes')
+    return name
+
+
 def _axis_kind(axis):
-    """How an axis is read: ('number' | 'date' | 'category', position -> label)."""
+    """How an axis is read: ('number' | 'date' | 'category', what turns a
+    position into its label: a dict, or for pandas' periods a function)."""
     fmt = axis.get_major_formatter()
     conv = (axis.get_converter() if hasattr(axis, 'get_converter')
             else getattr(axis, 'converter', None))
+    period = _period_name(axis)
+    if period is not None:
+        return 'date', period
     if 'Date' in type(conv).__name__ or 'Date' in type(fmt).__name__:
         return 'date', None
     if isinstance(fmt, matplotlib.category.StrCategoryFormatter):
@@ -106,6 +136,8 @@ def _reader(kind, mapping):
             return str(v)
         if not np.isfinite(f):
             return None
+        if kind == 'date' and mapping is not None:
+            return mapping(f)
         if kind == 'date':
             t = mdates.num2date(f)
             if (t.hour, t.minute, t.second, t.microsecond) == (0, 0, 0, 0):
@@ -198,6 +230,34 @@ def _line_note(parts):
     return note
 
 
+def _error_bars(s, coll, X, Y, xd, yd, missing):
+    """Add to the series `s` the ranges that one set of error bars shows, all
+    vertical or all horizontal, one per point; `xd` and `yd` are the points,
+    None when the bars were drawn without them (`fmt='none'`, and every error
+    bar `bar` draws). A point with no bar, its estimate or its error missing
+    or left out by `errorevery`, gets None."""
+    segs = [np.asarray(sg, float) for sg in coll.get_segments()]
+    drawn = [sg for sg in segs if len(sg)]
+    if not drawn:
+        return
+    # A vertical bar stands at its point's x, a horizontal one at its y.
+    j = 0 if all(abs(sg[0][0] - sg[-1][0]) < 1e-12 for sg in drawn) else 1
+    at, along = ((X, Y), (Y, X))[j]
+    if xd is None:
+        s['xy'[j]] = [at(sg[0][j]) if len(sg) else None for sg in segs]
+    elif len(segs) != len(xd):   # `errorevery`: matched to the points by place
+        points, left = (xd, yd)[j], list(drawn)
+        segs = []
+        for p in points:
+            k = next((k for k, sg in enumerate(left) if abs(sg[0][j] - p) < 1e-9 * max(1, abs(p))), None)
+            segs.append(np.empty((0, 2)) if k is None else left.pop(k))
+        if left:
+            missing.append(f'{len(left)} error bars that stand at no point not digested; see the image')
+    ends = [sorted((sg[0][1 - j], sg[-1][1 - j])) if len(sg) else (np.nan, np.nan) for sg in segs]
+    lo, hi = (('lo', 'hi'), ('xlo', 'xhi'))[j]
+    s[lo], s[hi] = [along(a) for a, _ in ends], [along(b) for _, b in ends]
+
+
 def _contour_series(cs, X, Y, missing):
     """A contour set as series, one per level that draws anything.
 
@@ -281,6 +341,19 @@ def _panel(ax):
             p[name] = scale
     series, rules, shades, points, notes, images, missing = [], [], [], [], [], [], []
     claimed = set()
+    of_line = {}   # each line's series, by the line's id, for the bands drawn around it
+
+    # `refline` and `shade` leave the label they wrote on the rule or the
+    # span, which is thus known to be its name wherever another stands.
+    written = set()
+
+    def name_written(artist):
+        label = getattr(artist, '_figtools_named', None)
+        if label is None or label not in ax.texts:
+            return {}
+        written.add(id(label))
+        text = ' '.join(label.get_text().split())
+        return {'label': text} if text and label.get_visible() else {}
 
     # Containers first: their artists also sit in the generic lists below.
     for c in ax.containers:
@@ -307,32 +380,20 @@ def _panel(ax):
             line, caps, bars = c.lines
             claimed.update(id(a) for a in (line, *caps, *bars) if a is not None)
             s = {'kind': 'errorbar', 'label': _label(c)}
+            xd = yd = None
             if line is not None:
                 xd = np.asarray(line.get_xdata(orig=False), float)
                 yd = np.asarray(line.get_ydata(orig=False), float)
                 s |= {'color': _color(line.get_color()),
                       'x': [X(v) for v in xd], 'y': [Y(v) for v in yd]}
             else:
-                # Bars without their points (`fmt='none'`, and every error bar
-                # `bar` draws): each bar's position and range are all the
-                # figure shows. A vertical bar stands at its point's x, a
-                # horizontal one at its y, so with both the point is known.
+                # Bars without their points: each bar's position and range are
+                # all the figure shows. With both a vertical and a horizontal
+                # one the point is known.
                 s |= {'color': _first_color(bars[0].get_colors()) if bars else None,
                       'note': 'error bars drawn without their points'}
             for coll in bars:
-                segs = [np.asarray(sg, float) for sg in coll.get_segments()]
-                if line is not None and len(segs) != len(xd):
-                    continue
-                if all(abs(sg[0][0] - sg[-1][0]) < 1e-12 for sg in segs):
-                    if line is None:
-                        s['x'] = [X(sg[0][0]) for sg in segs]
-                    s['lo'] = [Y(min(sg[0][1], sg[-1][1])) for sg in segs]
-                    s['hi'] = [Y(max(sg[0][1], sg[-1][1])) for sg in segs]
-                else:
-                    if line is None:
-                        s['y'] = [Y(sg[0][1]) for sg in segs]
-                    s['xlo'] = [X(min(sg[0][0], sg[-1][0])) for sg in segs]
-                    s['xhi'] = [X(max(sg[0][0], sg[-1][0])) for sg in segs]
+                _error_bars(s, coll, X, Y, xd, yd, missing)
             if 'x' not in s and 'y' not in s:
                 continue   # neither points nor bars: nothing was drawn
             series.append(s)
@@ -352,10 +413,11 @@ def _panel(ax):
             if getattr(ln, '_figtools_refcurve', False):
                 s['role'] = 'guide'
             series.append(s)
+            of_line[id(ln)] = s
         elif len(xd) >= 2 and np.allclose(yd, yd[0]) and xd.min() >= 0 and xd.max() <= 1:
-            rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0])})
+            rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0]), **name_written(ln)})
         elif len(yd) >= 2 and np.allclose(xd, xd[0]) and yd.min() >= 0 and yd.max() <= 1:
-            rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0])})
+            rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0]), **name_written(ln)})
         else:
             missing.append('a line drawn outside data coordinates')
 
@@ -430,7 +492,8 @@ def _panel(ax):
                      'color': _first_color(coll.get_facecolors()),
                      'x': [X(k) for k in keys],
                      'lo': [Y(min(cols[k])) for k in keys],
-                     'hi': [Y(max(cols[k])) for k in keys]}
+                     'hi': [Y(max(cols[k])) for k in keys],
+                     '_around': of_line.get(id(getattr(coll, '_figtools_around', None)))}
                 _name_in_place(s, coll, None)
                 series.append(s)
         else:
@@ -459,7 +522,8 @@ def _panel(ax):
         if isinstance(pa, mpl.patches.Rectangle):
             if tr is ax.get_xaxis_transform(which='grid'):
                 x0, x1 = sorted((float(pa.get_x()), float(pa.get_x() + pa.get_width())))
-                shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1})
+                shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1,
+                               **name_written(pa)})
                 continue
             if tr is ax.get_yaxis_transform(which='grid'):
                 y0, y1 = sorted((float(pa.get_y()), float(pa.get_y() + pa.get_height())))
@@ -480,9 +544,14 @@ def _panel(ax):
             s['base'] = [_num(b) for b in base]
         series.append(s)
 
+    # An anchor is kept as the caller gave it, a date or a category's name
+    # included; the readers take the number it is plotted at.
+    def plotted(v, convert):
+        return float(np.ravel(convert(v))[0])
+
     ylabels, xlabels = [], []
     for t in ax.texts:
-        if not t.get_visible():
+        if not t.get_visible() or id(t) in written:
             continue
         txt = ' '.join(str(t.get_text()).split())
         # Direct line labels (label_lines, label_lines_inside) repeat the
@@ -500,16 +569,18 @@ def _panel(ax):
             xc = t.xycoords
             x, y = t.xy
             if xc == 'data':
-                points.append({'text': txt, 'x': X(x), 'y': Y(y), 'color': color})
+                points.append({'text': txt, 'x': X(plotted(x, ax.convert_xunits)),
+                               'y': Y(plotted(y, ax.convert_yunits)), 'color': color})
             elif isinstance(xc, tuple) and tuple(xc) == ('axes fraction', 'data'):
-                ylabels.append((float(y), txt))
+                ylabels.append((plotted(y, ax.convert_yunits), txt))
             elif isinstance(xc, tuple) and tuple(xc) == ('data', 'axes fraction'):
-                xlabels.append((float(x), txt))
+                xlabels.append((plotted(x, ax.convert_xunits), txt))
             else:
                 notes.append({'text': txt, 'color': color})
         elif t.get_transform() is ax.transData:
             x, y = t.get_position()
-            points.append({'text': txt, 'x': X(x), 'y': Y(y), 'color': color})
+            points.append({'text': txt, 'x': X(plotted(x, ax.convert_xunits)),
+                           'y': Y(plotted(y, ax.convert_yunits)), 'color': color})
         else:
             notes.append({'text': txt, 'color': color})
 
@@ -552,36 +623,43 @@ def _panel(ax):
     def near(a, b):
         return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
 
-    for value, txt in ylabels:
-        rule = next((r for r in rules if r['axis'] == 'y' and near(r['_raw'], value)), None)
-        if rule is not None:
-            rule['label'] = txt
-        else:
-            notes.append({'text': txt})
-    for value, txt in xlabels:
-        shade = next((s for s in shades if s['axis'] == 'x'
-                      and s['_lo'] - 1e-9 <= value <= s['_hi'] + 1e-9), None)
-        rule = None if shade else next(
-            (r for r in rules if r['axis'] == 'x' and near(r['_raw'], value)), None)
-        target = shade or rule
-        if target is not None:
-            target['label'] = txt
-        else:
-            notes.append({'text': txt})
+    # What is left was written by hand: it names the unnamed rule it stands on,
+    # or the unnamed span it stands in, and is otherwise a note.
+    for axis, labels in (('y', ylabels), ('x', xlabels)):
+        for value, txt in labels:
+            target = next((r for r in rules if r['axis'] == axis and 'label' not in r
+                           and near(r['_raw'], value)), None)
+            if target is None and axis == 'x':
+                target = next((s for s in shades if s['axis'] == 'x' and 'label' not in s
+                               and s['_lo'] - 1e-9 <= value <= s['_hi'] + 1e-9), None)
+            if target is not None:
+                target['label'] = txt
+            else:
+                notes.append({'text': txt})
 
     # A key's entries name series by colour; carry the names onto the series.
-    named = {n['color']: n['text'] for n in notes if n.get('_names') and n.get('color')}
+    # Entries that share a colour, told apart by their words ('WCDE, solid';
+    # 'census rounds, dashed'), leave open which series each is: these stay
+    # unnamed, beside the entries listed as notes.
+    entries = {}
+    for n in notes:
+        if n.get('_names') and n.get('color'):
+            entries.setdefault(n['color'], set()).add(n['text'])
     for s in series:
-        if s['label'] is None and s.get('color') in named:
-            s['label'] = named[s['color']]
+        names = entries.get(s.get('color'), ())
+        if s['label'] is None and len(names) == 1:
+            s['label'], = names
             s['named_by'] = 'key'
-    # A band drawn in a line's colour is that line's uncertainty.
+    # A band is the uncertainty of the line `band` drew it around, or, drawn
+    # otherwise, of the one named line in its colour.
     for s in series:
+        around = s.pop('_around', None)
         if s['kind'] == 'band' and s['label'] is None:
-            m = next((t for t in series if t['kind'] in ('line', 'points')
-                      and t.get('label') and t.get('color') == s.get('color')), None)
-            if m is not None:
-                s['label'] = f'band: {m["label"]}'
+            same = {t['label'] for t in series if t['kind'] in ('line', 'points')
+                    and t.get('label') and t.get('color') == s.get('color')}
+            name = around['label'] if around else same.pop() if len(same) == 1 else None
+            if name:
+                s['label'] = f'band: {name}'
 
     for r in rules:
         r.pop('_raw', None)

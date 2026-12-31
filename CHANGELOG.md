@@ -6,17 +6,72 @@ the steps to upgrade.
 
 ## 0.15.0 (unreleased)
 
-`save` is the one place a figure's values are recorded, in the companion
-beside its files. The Quarto hook, the store of displayed figures and the
-commands `render-digest` and `fig-check` are gone. Code that draws and saves
-figures runs unchanged; a project that used the hook or the commands has
-steps to take, below.
+A review of the package found figures that came out wrong without an error:
+data cut off, files showing the labels elsewhere than the check had passed
+them, axis labels printed over each other, a wrong slope, wrong names in the
+companion. They are fixed, and some figures change with them. `save` is also
+the one place a figure's values are now recorded: the Quarto hook, the store
+of displayed figures, the commands `render-digest` and `fig-check`, and
+`load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.
 
 ### Changes that alter figures
 
-- None. The first run after upgrading writes every PDF once more, as after
-  any upgrade, since the fingerprint `save` compares includes figtools'
-  version.
+- The files show the labels where the check passed them. Labels at the ends
+  of lines, on rules and shaded periods, beside points and in a key were
+  placed again while each file was written, and text measures a little
+  differently in the PDF's renderer and at a PNG's resolution, so a label
+  near its wrapping width could break otherwise there and move those around
+  it, over a line or off the page.
+- `label_lines` ends the panel where the data end, not where the last
+  labelled line does: a scatter, a band, a bar or an unlabelled line that
+  runs further is no longer cut off. Panels sharing the x-axis end at the
+  data of the longest, whichever is labelled first.
+- An axis goes on autoscaling after a helper has made room on it. A rule's
+  or a shaded period's label, or names inside the panel, used to fix the
+  limits, so a taller series drawn next, or in the next panel of a shared
+  axis, was cut off.
+- The gap between a line's end and its label holds when the x-range changes
+  after `label_lines`.
+- `dotplot` leaves rows with equal values in the order given.
+
+### What the check reports
+
+`save` refuses a figure for these where it wrote one before.
+
+- Tick labels, axis labels, titles and figure-level text printed over one
+  another or over a label, as `'text/text'`: the years of an axis at a
+  slide's size, the titles of neighbouring panels. Slanted labels are
+  measured along their slant.
+- A fit whose axis was made logarithmic after it was drawn, as
+  `'fit/scale'`.
+
+### Errors where a figure was wrong
+
+- `label_scatter` with `fit` or `note`, and `binscatter`'s fit, raise on an
+  axis that is not linear, where the line drawn was the fit neither in
+  levels nor in logs.
+- `dotplot` raises when an earlier call on the same y-axis has its rows in
+  another order: the second call renamed the rows of the first.
+- `binscatter` raises when the controls determine x, or x is constant.
+
+### Values corrected
+
+- `binscatter` with controls gave a wrong slope and wrong bin means when a
+  control was large in scale or a polynomial, such as a year and its square,
+  from some 30,000 observations. The controls are now centred and scaled
+  before they are partialled out.
+- In the companion: a rule inside a shaded period keeps its name, which went
+  to the period, whose own was lost; series sharing a colour that several
+  key entries have are left unnamed rather than all given the last entry's
+  name; a band is named after the line it was drawn around; dates drawn by
+  pandas' `.plot()` are the periods of its axis, not dates in 1970.
+- `save` failed on a rule or a shaded period named at a date or a category,
+  and on error bars with a missing value. The companion now gives the date
+  or the name, and NA for a bar that is missing or left out by `errorevery`.
+- `save` kept a PDF as current when the code of a tick formatter, or of a
+  scale's function, had changed. A figure carrying code of your own is now
+  written every time. One with categories on an axis is left as it is when
+  current on Python 3.14 too.
 
 ### Other changes
 
@@ -32,6 +87,9 @@ steps to take, below.
   the same check at each size it writes, and `collisions(fig)` on any
   figure.
 - `render-digest` is gone. The companion is a text file, read as it is.
+- `save(..., retouch=True)` and `load`, which pickled a figure and reopened
+  it, are gone.
+- `label_points` takes dates and category names.
 - In `figtools.digest`, `describe(fig)` takes no `cap` and returns every
   point. `markdown`, `csv_rows` and the functions behind the commands are
   gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
@@ -57,6 +115,10 @@ steps to take, below.
    `assert not ft.collisions(fig)`.
 4. Change `figtools[check]` to `figtools` in the project's dependencies.
 5. Delete `~/.local/share/render-digests` once nothing reads it.
+6. Where `save` now refuses a slide for text over text, show fewer ticks
+   (`ax.set_xticks`), turn or shorten the labels, or write the paper version
+   alone with `targets=('paper',)`.
+7. Drop `retouch=True` and `load`: rerun the code that draws the figure.
 
 ## 0.14.0 (2026-12-30)
 

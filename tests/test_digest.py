@@ -16,6 +16,7 @@ import pytest
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import pandas as pd
 
 import figtools as ft
 from figtools import digest
@@ -225,6 +226,117 @@ def test_key_entries_name_unlabelled_series_by_colour():
     p = panel(fig)
     assert [s['label'] for s in p['series']] == ['first', 'second']
     assert all(s['named_by'] == 'key' for s in p['series'])
+
+
+def test_key_entries_that_share_a_colour_name_no_series():
+    """Their words tell them apart, 'solid' from 'dashed', which only a
+    reader of the words can match to the lines: both lines were given the
+    last entry's name. One entry for several lines still names them all."""
+    fig, (a, b) = plt.subplots(1, 2)
+    c = ft.PALETTE[0]
+    for ax in (a, b):
+        ax.plot([1, 2], [1, 2], color=c)
+        ax.plot([1, 2], [2, 3], color=c, ls='--')
+    ft.key(a, [('WCDE, solid', c), ('census rounds, dashed', c)])
+    ft.key(b, [('other countries', c)])
+    pa, pb = digest.describe(fig)['panels']
+    assert [s['label'] for s in pa['series']] == [None, None]
+    assert [n['text'] for n in pa['notes']] == ['WCDE, solid', 'census rounds, dashed']
+    assert [s['label'] for s in pb['series']] == ['other countries'] * 2
+
+
+def test_a_band_is_named_after_the_line_it_was_drawn_around():
+    fig, ax = plt.subplots()
+    for name, ls, up in (('men', '-', 0), ('women', '--', 3)):
+        ax.plot([1, 2], [1 + up, 2 + up], color=ft.PALETTE[0], ls=ls, label=name)
+        ft.band(ax, [1, 2], [up, 1 + up], [2 + up, 3 + up])
+    ax.fill_between([1, 2], 0, 1, color=ft.PALETTE[0])   # whose, the colour does not say
+    assert [s['label'] for s in panel(fig)['series']] == [
+        'men', 'women', 'band: men', 'band: women', None]
+
+
+def test_a_rule_and_the_period_it_stands_in_keep_their_own_names():
+    """Told by where the label stands, the rule's name went to the period,
+    whose own was lost."""
+    for order in (1, -1):
+        fig, ax = plt.subplots()
+        ax.plot([2000, 2012], [0, 1])
+        for draw in (lambda ax=ax: ft.shade(ax, 2004, 2010, 'recession'),
+                     lambda ax=ax: ft.shade(ax, 2005, 2007, 'its trough'),
+                     lambda ax=ax: ft.refline(ax, 2006, 'reform', axis='x'),
+                     lambda ax=ax: ft.refline(ax, 2004, 'start', axis='x'))[::order]:
+            draw()
+        p = panel(fig)
+        assert {(r['value'], r['label']) for r in p['rules']} == {(2006, 'reform'), (2004, 'start')}
+        assert {(s['from'], s['label']) for s in p['shades']} == {(2004, 'recession'), (2005, 'its trough')}
+        assert 'notes' not in p
+
+
+def test_labels_written_by_hand_name_the_rule_or_the_period_they_stand_on():
+    fig, ax = plt.subplots()
+    ax.axhline(0.5)
+    ax.axvspan(0.6, 0.8)
+    ax.axvline(0.7)
+    for text, xy, coords in (('level', (0.1, 0.5), ('axes fraction', 'data')),
+                             ('reform', (0.7, 0.9), ('data', 'axes fraction')),
+                             ('period', (0.7, 0.1), ('data', 'axes fraction')),
+                             ('neither', (0.2, 0.9), ('data', 'axes fraction'))):
+        ax.annotate(text, xy=xy, xycoords=coords)
+    p = panel(fig)
+    assert {r['label'] for r in p['rules']} == {'level', 'reform'}
+    assert [s['label'] for s in p['shades']] == ['period']
+    assert [n['text'] for n in p['notes']] == ['neither']
+
+
+def test_rules_periods_and_notes_at_dates_and_categories_are_read(tmp_path):
+    """Their labels are anchored at the date or the name given, which is no
+    number; `save` failed on the figure."""
+    fig, ax = plt.subplots()
+    ax.plot([dt.date(2000, 1, 1), dt.date(2010, 1, 1)], [0, 1])
+    ft.refline(ax, dt.date(2005, 6, 1), 'reform', axis='x')
+    ft.shade(ax, np.datetime64('2007-01-01'), np.datetime64('2009-01-01'), 'crisis')
+    ax.annotate('peak', xy=(pd.Timestamp(2002, 1, 1), 0.8))
+    p = panel(fig)
+    assert p['rules'] == [{'axis': 'x', 'value': '2005-06-01', 'label': 'reform'}]
+    assert p['shades'] == [{'axis': 'x', 'from': '2007-01-01', 'to': '2009-01-01', 'label': 'crisis'}]
+    assert [(q['text'], q['x']) for q in p['points']] == [('peak', '2002-01-01')]
+    ft.save(fig, tmp_path / 'dates')
+
+    fig, ax = plt.subplots()
+    ax.plot(['a', 'b', 'c'], [1, 2, 3])
+    ft.refline(ax, 'b', 'the middle one', axis='x')
+    assert panel(fig)['rules'] == [{'axis': 'x', 'value': 'b', 'label': 'the middle one'}]
+    ft.save(fig, tmp_path / 'names')
+
+
+@pytest.mark.parametrize(('freq', 'periods'), [
+    ('YS', ['2015', '2016', '2017']), ('QS', ['2015Q1', '2015Q2', '2015Q3']),
+    ('MS', ['2015-01', '2015-02', '2015-03']), ('D', ['2015-01-01', '2015-01-02', '2015-01-03'])])
+def test_dates_drawn_by_pandas_are_the_periods_of_its_axis(freq, periods):
+    """Pandas plots them by the number of periods since 1970; read as days
+    they were dates in 1970."""
+    fig, ax = plt.subplots()
+    index = pd.date_range('2015-01-01', periods=3, freq=freq)
+    pd.Series([1.0, 2.0, 3.0], index=index).plot(ax=ax, label='output')
+    ft.refline(ax, index[1], 'reform', axis='x')
+    p = panel(fig)
+    assert p['xkind'] == 'date' and p['series'][0]['x'] == periods
+    assert p['rules'][0]['value'] == periods[1]
+    ax.axvline(index[1].to_period(index.freqstr[0]).ordinal + 0.5)
+    assert panel(fig)['rules'][1]['value'].startswith('201')
+
+
+def test_missing_error_bars_leave_a_gap_and_not_an_error():
+    fig, (a, b, c, d) = plt.subplots(1, 4)
+    a.errorbar([1, 2, 3], [1, np.nan, 3], yerr=[0.5, np.nan, 1], fmt='o')
+    b.bar(['x', 'y', 'z'], [1, 2, 3], yerr=[0.5, np.nan, 1])
+    c.errorbar([1, 2, 3, 4], [1, 2, 3, 4], yerr=0.5, errorevery=2, fmt='o')
+    d.errorbar([1, 2], [5, 6], xerr=[0.5, np.nan], yerr=[np.nan, 1], fmt='o')
+    pa, pb, pc, pd_ = (p['series'][0] for p in digest.describe(fig)['panels'])
+    assert (pa['y'], pa['lo'], pa['hi']) == ([1, None, 3], [0.5, None, 2], [1.5, None, 4])
+    assert (pb['x'], pb['lo'], pb['hi']) == (['x', None, 'z'], [0.5, None, 2], [1.5, None, 4])
+    assert (pc['lo'], pc['hi']) == ([0.5, None, 2.5, None], [1.5, None, 3.5, None])
+    assert (pd_['lo'], pd_['hi'], pd_['xlo'], pd_['xhi']) == ([None, 5], [None, 7], [0.5, None], [1.5, None])
 
 
 def test_a_panel_letter_names_no_series():

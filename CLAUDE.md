@@ -20,6 +20,10 @@ steps; this file holds the working rules.
   `collisions` reports) or breaks code gets its `CHANGELOG.md` entry in the
   same commit, and its reason in the docstring or comment where the value
   lives.
+- The tests let a label move as long as it stays clear, so run
+  `uv run python tests/compare_figures.py HEAD --sheet <folder>` on any
+  change to the library and look at what it lists: a refactoring alters no
+  figure.
 - The gallery (`docs/gallery`, `docs/readme_figure.py`) runs in the tests
   and must stay clean; a change that alters figures regenerates the PNGs by
   running the scripts, and each is looked at before committing.

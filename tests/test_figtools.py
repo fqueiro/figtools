@@ -11,12 +11,14 @@ under test and as the check on the placement: the two are tested against each
 other, since a detector that never fires would pass a chart full of overlaps.
 """
 
+import contextlib
+import datetime as dt
+import importlib
 import importlib.metadata
 import inspect
 import io
 import linecache
 import os
-import pickle
 import re
 import runpy
 import shutil
@@ -839,16 +841,6 @@ def test_a_closed_figure_is_checked_and_saved_as_an_open_one(tmp_path):
     plt.close(opened)
 
 
-def test_a_figure_pickled_after_closing_reopens_and_saves(tmp_path):
-    ft.setup()
-    fig = _crowded_figure()
-    plt.close(fig)
-    ft.save(fig, tmp_path / 'f', retouch=True)
-    again = ft.load(tmp_path / 'f.pkl')
-    assert ft.collisions(again) == []
-    ft.save(again, tmp_path / 'again')
-
-
 def test_a_figure_made_without_pyplot_is_checked_and_saved(tmp_path):
     ft.setup()
     fig = matplotlib.figure.Figure(figsize=(5.9, 3.0))
@@ -1508,13 +1500,10 @@ def test_save_writes_each_target_and_restores_the_figure(tmp_path):
     ax.plot(yr, np.linspace(1, 2, 20), label='a')
     ax.plot(yr, np.linspace(2, 1, 20), label='b')
     ft.label_lines(ax)
-    ft.save(fig, tmp_path / 'demo', retouch=True)
+    ft.save(fig, tmp_path / 'demo')
     assert (tmp_path / 'demo.pdf').exists()
     assert (tmp_path / 'demo_slides.pdf').exists()
-    assert (tmp_path / 'demo.pkl').exists()
     assert tuple(fig.get_size_inches()) == pytest.approx((6.4, 4.8))
-    back = ft.load(tmp_path / 'demo.pkl')
-    assert ft.collisions(back) == []   # came back live and clean
     plt.close(fig)
 
 
@@ -1525,48 +1514,6 @@ def test_save_rejects_an_unknown_target(tmp_path):
     with pytest.raises(ValueError, match='unknown targets'):
         ft.save(fig, tmp_path / 'x', targets=('poster',))
     plt.close(fig)
-
-
-def test_a_reopened_figure_from_another_version_is_refused(tmp_path):
-    """Another version's pickle can load and still be wrong (its label
-    placement disconnected from the draw), so `load` refuses it. A figure
-    pickled without the stamp stands in for one from before the stamp."""
-    ft.setup()
-    fig = _small_figure()
-    unstamped = tmp_path / 'old.pkl'
-    unstamped.write_bytes(pickle.dumps(fig))
-    with pytest.raises(ValueError, match=rf'no figtools version.*'
-                                         rf'figtools {re.escape(ft.__version__)}'
-                                         r'.*rerun the code'):
-        ft.load(unstamped)
-    fig._figtools_version = '0.7.0'
-    other = tmp_path / 'other.pkl'
-    other.write_bytes(pickle.dumps(fig))
-    with pytest.raises(ValueError, match=rf'figtools 0\.7\.0.*'
-                                         rf'figtools {re.escape(ft.__version__)}'
-                                         r'.*rerun the code'):
-        ft.load(other)
-    plt.close(fig)
-
-
-def test_a_pickle_naming_code_this_version_lacks_or_holding_no_figure_is_refused(
-        tmp_path, monkeypatch):
-    """A pickle from a version with private names this one lacks fails
-    inside unpickling, before its stamp can be read; `load` says what to do
-    rather than passing matplotlib's AttributeError on."""
-    class _Gone:
-        pass
-    _Gone.__module__, _Gone.__qualname__ = 'figtools', '_Gone'
-    monkeypatch.setattr(ft, '_Gone', _Gone, raising=False)
-    future = tmp_path / 'future.pkl'
-    future.write_bytes(pickle.dumps(_Gone()))
-    monkeypatch.delattr(ft, '_Gone')
-    with pytest.raises(ValueError, match=r'lacks.*rerun the code'):
-        ft.load(future)
-    junk = tmp_path / 'junk.pkl'
-    junk.write_bytes(pickle.dumps([1, 2]))
-    with pytest.raises(TypeError, match=r'holds a list, not a figure'):
-        ft.load(junk)
 
 
 def test_save_takes_targets_from_any_iterable_and_refuses_none_or_a_string(tmp_path):
@@ -1895,6 +1842,47 @@ def test_a_figure_that_cannot_be_pickled_is_written_every_time(tmp_path):
     for name in first:
         assert first[name][0] is None
         assert again[name][1] != first[name][1]
+
+
+def test_a_figure_is_written_again_when_a_formatter_of_the_users_changes(tmp_path, monkeypatch):
+    """A function goes into the fingerprint's pickle by name alone, so with
+    its body changed the figure on disk would pass for current."""
+    ft.setup()
+    path = tmp_path / 'my_ticks.py'
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(sys, 'dont_write_bytecode', True)
+    for body in ("f'{v:.0f} km'", "f'{v:.0f} miles'"):
+        path.write_text('import matplotlib.ticker as mt\n'
+                        f'def ticks(v, p):\n    return {body}\n'
+                        f'class Ticks(mt.ScalarFormatter):\n'
+                        f'    def __call__(self, v, p=None):\n        return {body}\n')
+        sys.modules.pop('my_ticks', None)
+        importlib.invalidate_caches()
+        module = importlib.import_module('my_ticks')
+        for name, formatter in (('function', matplotlib.ticker.FuncFormatter(module.ticks)),
+                                ('class', module.Ticks())):
+            fig = _small_figure()
+            fig.axes[0].yaxis.set_major_formatter(formatter)
+            assert ft._figure_fingerprint(fig) is None
+            before = (tmp_path / f'{name}.pdf').read_bytes() if body.endswith("miles'") else b''
+            ft.save(fig, tmp_path / name, targets=('paper',))
+            assert (tmp_path / f'{name}.pdf').read_bytes() != before
+            plt.close(fig)
+    monkeypatch.delitem(sys.modules, 'my_ticks')
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax: ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1)),
+    lambda ax: ax.yaxis.set_major_formatter('{x:.1f}'),
+    lambda ax: ax.set_yscale('log'),
+    lambda ax: ax.twinx().bar(['a', 'b'], [1, 2]),   # a counter Python 3.14 does not pickle
+], ids=['percent', 'format string', 'log', 'categories'])
+def test_library_formatters_and_scales_leave_a_figure_its_fingerprint(draw):
+    ft.setup()
+    fig = _small_figure()
+    draw(fig.axes[0])
+    assert ft._figure_fingerprint(fig) is not None
+    plt.close(fig)
 
 
 def test_the_fingerprint_is_the_same_in_two_fresh_processes():
@@ -2644,8 +2632,7 @@ def test_label_area_refuses_what_is_not_an_area(call, error, message):
 def test_save_writes_a_named_map_at_every_size_and_leaves_it_current(tmp_path):
     """The names re-solve at each size `save` writes, the figure comes back
     as the document left it, its fingerprint holds (the names' state
-    pickles), a second identical figure leaves both PDFs as they are, and a
-    retouch pickle reopens and saves again."""
+    pickles), and a second identical figure leaves both PDFs as they are."""
     ft.setup()
 
     def draw():
@@ -2662,21 +2649,17 @@ def test_save_writes_a_named_map_at_every_size_and_leaves_it_current(tmp_path):
     fig.canvas.draw()
     on_screen = [t.get_text() for t in fig.axes[0].texts]
     assert ft._figure_fingerprint(fig) is not None
-    paths = ft.save(fig, tmp_path / 'map', retouch=True)
-    assert [p.name for p in paths] == ['map.pdf', 'map_slides.pdf', 'map.pkl']
+    paths = ft.save(fig, tmp_path / 'map')
+    assert [p.name for p in paths] == ['map.pdf', 'map_slides.pdf']
     fig.canvas.draw()
     assert [t.get_text() for t in fig.axes[0].texts] == on_screen
     plt.close(fig)
-    before = {p: p.stat().st_mtime_ns for p in paths[:2]}
+    before = {p: p.stat().st_mtime_ns for p in paths}
     again = draw()
     again.canvas.draw()   # as the first was, so the two are drawn alike
     ft.save(again, tmp_path / 'map')
     plt.close(again)
-    assert {p: p.stat().st_mtime_ns for p in paths[:2]} == before
-    reopened = ft.load(tmp_path / 'map.pkl')
-    ft.save(reopened, tmp_path / 'reopened', targets=('slides',))
-    assert (tmp_path / 'reopened_slides.pdf').exists()
-    plt.close(reopened)
+    assert {p: p.stat().st_mtime_ns for p in paths} == before
 
 
 def test_the_files_save_writes_show_the_names_where_the_check_put_them(tmp_path, monkeypatch):
@@ -3201,17 +3184,15 @@ def test_save_places_the_names_at_each_size_and_leaves_the_files_current(tmp_pat
 
     fig = draw()
     monkeypatch.setattr(matplotlib.figure.Figure, 'draw', spy)
-    paths = ft.save(fig, tmp_path / 'trade', png=100, retouch=True)
+    paths = ft.save(fig, tmp_path / 'trade', png=100)
     monkeypatch.setattr(matplotlib.figure.Figure, 'draw', plain)
     files = {w: [s for s in seen if s[0] == w and s[1]] for w in (5.9, 4.1)}
     for drawn in files.values():   # each file shows the names where the check put them
         assert len(drawn) >= 2 and all(before == after == drawn[0][2] for *_, before, after in drawn)
     assert files[5.9][0][2] != files[4.1][0][2]   # worked out anew at each size
-    before = {p: p.stat().st_mtime_ns for p in paths[:4]}
+    before = {p: p.stat().st_mtime_ns for p in paths}
     ft.save(draw(), tmp_path / 'trade', png=100)
-    assert {p: p.stat().st_mtime_ns for p in paths[:4]} == before
-    reopened = ft.load(tmp_path / 'trade.pkl')
-    ft.save(reopened, tmp_path / 'reopened', targets=('slides',))
+    assert {p: p.stat().st_mtime_ns for p in paths} == before
     plt.close('all')
 
 
@@ -3550,15 +3531,300 @@ def test_save_refuses_a_png_resolution_that_is_none(tmp_path, png, error):
 
 
 def test_save_keeps_any_other_suffix_as_part_of_the_name(tmp_path):
-    """Taken for an extension, the suffix of 'fig.v2' would send the pickle
-    to 'fig.pkl'."""
+    """Taken for an extension, the suffix of 'fig.v2' would send the figure
+    to 'fig.pdf'."""
     ft.setup()
     fig = _small_figure()
-    written = ft.save(fig, tmp_path / 'fig.v2', retouch=True)
-    assert [p.name for p in written] == ['fig.v2.pdf', 'fig.v2_slides.pdf',
-                                         'fig.v2.pkl']
+    written = ft.save(fig, tmp_path / 'fig.v2')
+    assert [p.name for p in written] == ['fig.v2.pdf', 'fig.v2_slides.pdf']
     written = ft.save(fig, tmp_path / 'fig.pdf', targets=('paper',))
     assert [p.name for p in written] == ['fig.pdf']
+    plt.close(fig)
+
+
+# --- what is plotted stays in the panel ---------------------------------------
+
+def _limits(fig, ax):
+    fig.canvas.draw()
+    return (*sorted(ax.get_xlim()), *sorted(ax.get_ylim()))
+
+
+@pytest.mark.parametrize('name', [
+    lambda ax, top: ft.refline(ax, top, 'the top'),
+    lambda ax, top: ft.refline(ax, 2010, 'reform', axis='x'),
+    lambda ax, top: ft.shade(ax, 2008, 2012, 'crisis'),
+    lambda ax, top: ft.label_lines_inside(ax),
+], ids=['rule', 'vertical rule', 'shade', 'names inside'])
+def test_a_helper_that_makes_room_leaves_room_for_what_is_plotted_later(name):
+    """Making room for its label sets the limits, which switches autoscaling
+    off unless told otherwise: a taller series drawn next, here or in the
+    next panel of a shared axis, was then cut off, with nothing to show it."""
+    ft.setup()
+    x = np.arange(2000, 2021)
+    for sharey in (False, True):
+        fig, axes = ft.panels(2, sharey=True) if sharey else plt.subplots()
+        first, last = axes if sharey else (axes, axes)
+        for i, (ax, top) in enumerate(((first, 1), (last, 3))):
+            for k in range(4):
+                ax.plot(x, top * np.sin(x / 3 + k) ** 2, label=f'series {k}',
+                        color=ft.PALETTE[k], ls='-' if i == 0 else '--')
+            if sharey or i == 0:
+                name(ax, top)
+        *_, low, high = _limits(fig, last)
+        assert low <= 0 and high >= 3
+        *_, again = _limits(fig, last)
+        assert again == high   # settled, not growing from draw to draw
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('more', [
+    lambda ax, x: ax.scatter(x, x * 0 + 5),
+    lambda ax, x: ax.plot(x, x * 0 + 5, color='0.6'),
+    lambda ax, x: ft.refcurve(ax, x, x * 0 + 5),
+    lambda ax, x: ax.fill_between(x, 4, 6, color='0.9'),
+    lambda ax, x: ax.vlines(x, 4, 6),
+    lambda ax, x: ax.bar(x, 5),
+], ids=['scatter', 'unlabelled line', 'reference curve', 'band', 'intervals', 'bars'])
+@pytest.mark.parametrize('side', ['right', 'left'])
+@pytest.mark.parametrize('first', [True, False], ids=['before', 'after'])
+def test_label_lines_ends_the_panel_where_the_data_do(more, side, first):
+    """The panel ends at the data, so that the grid stops with them: at all
+    of them, not at the labelled line that ends first."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.tick_params(labelleft=False)
+    if first:
+        more(ax, np.arange(1990, 2031))
+    ax.plot([2000, 2020], [0, 10], label='labelled')
+    ft.label_lines(ax, side=side)
+    if not first:
+        more(ax, np.arange(1990, 2031))
+    left, right, *_ = _limits(fig, ax)
+    assert left <= 1990 and right >= 2030
+    end = right - 2030 if side == 'right' else 1990 - left
+    assert end < 1   # and only a hair past them, half a bar at most
+    plt.close(fig)
+
+
+def test_shared_panels_end_where_the_longest_does_whichever_is_labelled_first():
+    ft.setup()
+    fig, axes = ft.panels(2, sharex=True)
+    for ax, start, stop in zip(axes, (2000, 1980), (2030, 2020), strict=True):
+        x = np.arange(start, stop + 1)
+        ax.plot(x, x * 0.1, label='series')
+        ft.label_lines(ax)
+    left, right, *_ = _limits(fig, axes[0])
+    assert left <= 1980 and 2030 <= right < 2031
+    label = axes[0].texts[0]   # as far from its line's end as on a panel of its own
+    gap = ft._x_frac(axes[0], label.get_position()[0]) - ft._x_frac(axes[0], 2030)
+    assert gap == pytest.approx(ft._LABEL_GAP, abs=1e-6)
+    plt.close(fig)
+
+
+# --- the files show what was checked ------------------------------------------
+
+def test_the_files_show_every_label_where_the_check_passed_it(tmp_path, monkeypatch):
+    """Text measures a little wider or narrower in the PDF's renderer and at
+    a PNG's resolution than on screen. Placed again while a file is written,
+    a label near its wrapping width breaks otherwise there, and the labels
+    around it move to places no check has seen."""
+    ft.setup()
+    names = ['Portugal', 'Less than high school', 'Some college', 'Own-account workers',
+             'Northern Europe', 'High school graduates', 'Public administration']
+    seen, plain = [], matplotlib.figure.Figure.savefig
+
+    def places(fig):
+        return [(t.get_text(), t.get_position(), t.xy) for ax in fig.axes for t in ax.texts]
+
+    def spy(self, *args, **kw):
+        before = places(self)
+        plain(self, *args, **kw)
+        seen.append(places(self) == before)
+
+    monkeypatch.setattr(matplotlib.figure.Figure, 'savefig', spy)
+    rng = np.random.default_rng(3)
+    for i in range(6):
+        fig, ax = plt.subplots(figsize=(5.9, 3.0))
+        for name in rng.choice(names, 3, replace=False):
+            ax.plot(range(2000, 2021), np.cumsum(rng.normal(size=21)), label=name)
+        ft.refline(ax, 0, '2000 level')
+        ft.label_lines(ax)
+        with contextlib.suppress(RuntimeError):   # no clear stretch left for the rule's label
+            ft.save(fig, tmp_path / str(i), png=150, targets=('paper',))
+        plt.close(fig)
+    assert len(seen) >= 6 and all(seen)
+
+
+# --- text over text -----------------------------------------------------------
+
+def _texts_reported(fig):
+    return [what for _, kind, what in ft.collisions(fig) if kind == 'text/text']
+
+
+def test_collisions_reports_tick_labels_and_titles_printed_over_each_other():
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(2.0, 1.6))
+    ax.plot(['2010q1', '2011q1', '2012q1', '2013q1'], [1, 2, 3, 4])
+    assert _texts_reported(fig) == ["'2010q1' over '2011q1'", "'2011q1' over '2012q1'",
+                                    "'2012q1' over '2013q1'"]
+    fig, axes = plt.subplots(1, 2, figsize=(3.5, 1.6))
+    axes[0].set_title('Entry by unemployed founders')
+    axes[1].set_title('Exit')
+    assert _texts_reported(fig) == ["'Entry by unemployed founders' over 'Exit'"]
+    fig, axes = plt.subplots(1, 2, figsize=(3.5, 1.6))
+    axes[0].set_xlabel('% rehired within 6 months')
+    axes[1].set_xlabel('years since the start')
+    assert _texts_reported(fig) == ["'% rehired within 6 months' over 'years since the start'"]
+    fig, ax = plt.subplots()
+    ax.set_title('A title', loc='center')
+    ax.text(0.5, 1.02, 'a note', transform=ax.transAxes, ha='center')
+    fig.text(0.5, 0.5, 'across')
+    fig.text(0.5, 0.5, 'the middle')
+    assert set(_texts_reported(fig)) == {"'a note' over 'A title'", "'across' over 'the middle'"}
+    plt.close('all')
+
+
+@pytest.mark.parametrize('turn', [30, 45, 90, -40])
+def test_slanted_tick_labels_that_do_not_touch_are_not_reported(turn):
+    """The upright boxes around neighbouring slanted labels overlap, though
+    the labels run clear of each other."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.5, 3.2))
+    ax.bar(['Manufacturing', 'Construction', 'Accommodation', 'Transport', 'Services'], [1, 2, 3, 2, 1])
+    plt.setp(ax.get_xticklabels(), rotation=turn, ha='right' if turn > 0 else 'left',
+             rotation_mode='anchor')
+    fig.canvas.draw()
+    boxes = [t.get_window_extent() for t in ax.get_xticklabels()]
+    assert turn == 90 or any(a.overlaps(b) for a, b in pairwise(boxes))
+    assert _texts_reported(fig) == []
+    plt.close(fig)
+
+
+def test_text_that_is_not_drawn_is_over_nothing():
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(2.0, 1.6))
+    ax.plot(['2010q1', '2011q1', '2012q1', '2013q1'], [1, 2, 3, 4])
+    ax.axis('off')
+    ax.set_xlim(0, 3)
+    ax.annotate('left out', xy=(3.2, 2.5))   # as matplotlib does what is anchored outside
+    x, y = fig.transFigure.inverted().transform(ax.transData.transform((3.2, 2.5)))
+    fig.text(x, y, 'shown')
+    fig.text(x, y, 'hidden', visible=False)
+    assert _texts_reported(fig) == []
+    plt.close(fig)
+
+
+def test_save_refuses_a_size_at_which_the_axis_runs_together(tmp_path):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.0))
+    ax.plot([f'{y}h{h}' for y in range(2006, 2011) for h in (1, 2)], range(10))
+    ft.save(fig, tmp_path / 'f', targets=('paper',))
+    with pytest.raises(RuntimeError, match=r"slides size.*\n.*text/text +'2006h1' over '2006h2'"):
+        ft.save(fig, tmp_path / 'f')
+    plt.close(fig)
+
+
+# --- fits ---------------------------------------------------------------------
+
+@pytest.mark.parametrize('controls', ['year and its square', 'euros'])
+def test_binscatter_partials_out_controls_of_any_scale(controls):
+    """In raw units least squares drops as noise what is small beside the
+    largest column, and more of it the more observations there are: the
+    slope here came out at -1.1."""
+    rng = np.random.default_rng(0)
+    n = 60_000
+    year = rng.integers(1986, 2020, n).astype(float)
+    t = year - 2003
+    if controls == 'euros':
+        w, pull = np.column_stack([np.exp(rng.normal(14, 2.5, n)), year]), 0.5 * t
+        x = 0.05 * t + rng.normal(size=n)
+    else:
+        w, pull = np.column_stack([year, year ** 2]), 0.2 * t - 0.05 * t ** 2
+        x = 0.1 * t + 0.01 * t ** 2 + rng.normal(size=n)
+    y = x + pull + rng.normal(size=n)
+    centred = (w - w.mean(axis=0)) / w.std(axis=0)
+    right = np.linalg.lstsq(np.column_stack([np.ones(n), x, centred]), y, rcond=None)[0][1]
+    fig, ax = plt.subplots()
+    assert ft.binscatter(ax, x, y, controls=w).slope == pytest.approx(right, abs=1e-8)
+    assert right == pytest.approx(1, abs=0.02)
+    plt.close(fig)
+
+
+def test_binscatter_refuses_an_x_that_does_not_vary():
+    rng = np.random.default_rng(0)
+    year, born = rng.integers(2000, 2020, 500), rng.integers(1940, 1980, 500)
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match='the controls determine x'):
+        ft.binscatter(ax, year - born, rng.normal(size=500), controls=np.column_stack([year, born]))
+    with pytest.raises(ValueError, match='x takes a single value'):
+        ft.binscatter(ax, np.full(50, 3.0), rng.normal(size=50))
+    x = rng.normal(size=500)   # a constant control says nothing the intercept does not
+    assert ft.binscatter(ax, x, 2 * x, controls=np.full(500, 7.0)).slope == pytest.approx(2)
+    plt.close(fig)
+
+
+def test_a_fit_is_refused_on_an_axis_that_is_not_linear():
+    """The line is straight in the values given, so on a log axis it is
+    neither the fit in levels nor the one in logs."""
+    x, y = [1, 10, 100], [1, 2, 3]
+    for scale in ('set_xscale', 'set_yscale'):
+        fig, ax = plt.subplots()
+        getattr(ax, scale)('log')
+        with pytest.raises(ValueError, match=r'label_scatter: .*log scale.*pass the logs'):
+            ft.label_scatter(ax, x, y, 'abc', fit=True)
+        with pytest.raises(ValueError, match='label_scatter'):
+            ft.label_scatter(ax, x, y, 'abc', note=True)
+        with pytest.raises(ValueError, match=r'binscatter: .*log scale'):
+            ft.binscatter(ax, x, y, bins=3)
+        assert not ax.texts and not ax.collections   # refused before drawing anything
+        ft.label_scatter(ax, x, y, 'abc')
+        assert ft.binscatter(ax, x, y, bins=3, fit=False).slope is None
+        plt.close(fig)
+
+
+def test_collisions_reports_a_fit_whose_axis_was_made_log_afterwards():
+    ft.setup()
+    fig, ax = plt.subplots()
+    ft.label_scatter(ax, [1, 10, 100], [1, 2, 3], 'abc', fit=True)
+    assert ft.collisions(fig) == []
+    ax.set_xscale('log')
+    assert [kind for _, kind, _ in ft.collisions(fig)] == ['fit/scale']
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_dotplot_refuses_rows_in_another_order_than_the_axis_has(shared):
+    """The names belong to the axis, which the second call writes anew, so
+    the first call's dots would stand against the wrong ones."""
+    fig, axes = ft.panels(2, sharey=True)
+    first, second = axes if shared else (axes[0], axes[0])
+    names = ['a', 'b', 'c']
+    ft.dotplot(first, names, [3, 2, 1])
+    with pytest.raises(ValueError, match='sort=False'):
+        ft.dotplot(second, names, [1, 2, 3])
+    ft.dotplot(second, ['c', 'b', 'a'], [1.5, 2.5, 0.5], sort=False)   # the first call's order
+    assert [t.get_text() for t in first.get_yticklabels()] == ['c', 'b', 'a']
+    fig, axes = ft.panels(2)
+    ft.dotplot(axes[0], names, [3, 2, 1])
+    ft.dotplot(axes[1], names, [1, 2, 3])   # an axis of its own
+    plt.close('all')
+
+
+def test_dotplot_leaves_tied_rows_in_the_order_given():
+    fig, ax = plt.subplots()
+    names = [f'row {i}' for i in range(40)]
+    ft.dotplot(ax, names, [1.0] * 40)
+    assert [t.get_text() for t in ax.get_yticklabels()] == names
+    plt.close(fig)
+
+
+def test_label_points_takes_dates():
+    ft.setup()
+    fig, ax = plt.subplots()
+    days = [dt.date(2000, 1, 1), dt.date(2005, 1, 1), dt.date(2010, 1, 1)]
+    ax.plot(days, [1, 3, 2], 'o')
+    ft.label_points(ax, days[:2], [1, 3], ['first', 'second'], avoid=[(days[2], 2)])
+    assert ft.collisions(fig) == []
     plt.close(fig)
 
 

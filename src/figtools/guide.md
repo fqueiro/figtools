@@ -37,7 +37,10 @@ Regression coefficients:
   `ft.refline(ax, date, 'reform', axis='x')` at the treatment date.
 - A ranked list: `ft.dotplot(ax, names, est, ci=(lo, hi))`, with
   `ft.refline(ax, 0, axis='x')`. A dot plot's values lie along x, so its
-  zero rule is vertical.
+  zero rule is vertical. To compare estimates by row, in one panel or in
+  panels sharing the y-axis, sort the rows once beforehand and pass
+  `sort=False` to every call: the names belong to the axis, and rows in
+  another order raise.
 
 ## Inputs
 
@@ -53,6 +56,9 @@ Regression coefficients:
   which suits a few continuous controls; absorb high-dimensional fixed
   effects first and pass the residuals. Its docstring says when the
   residualised bin means misstate the shape of E[y | x, w].
+- The fits of `binscatter` and `label_scatter` are straight lines in the
+  values given and raise on a log axis: to fit in logs, pass the logs on a
+  linear axis.
 - A missing value (NaN, a pandas NA, a Polars null) is NaN to the helpers:
   `binscatter` raises on any, and a line breaks at one. Drop or fill
   missing values first.
@@ -108,7 +114,8 @@ Regression coefficients:
   `label_lines_inside` raise when two lines they name cannot be told apart,
   so past seven series give each line its own colour, dash pattern or
   marker. `key` entries may share a colour when their words tell them apart
-  ('WCDE, solid'; 'census rounds, dashed').
+  ('WCDE, solid'; 'census rounds, dashed'); the digest then cannot tell
+  which series each entry names, so give the lines labels too.
 - Text sizes come from `setup(base=...)` alone; pass no font size by hand.
   For slides, raise the base.
 - Axis limits are left to autoscale; a limit set by hand states its reason
@@ -175,9 +182,9 @@ Regression coefficients:
   rcParams, the fonts, the matplotlib and figtools versions, the target,
   its width, the digest choice and the calling file), and `save` leaves a
   PDF whose fingerprint matches as it is, so rerunning a document writes
-  only the figures that changed. A figure that cannot be pickled, as one
-  with a lambda tick formatter, is written every time: pass a named
-  function.
+  only the figures that changed. A figure with a tick formatter of your own
+  is written every time, since its code may have changed; matplotlib's
+  (`PercentFormatter`, a format string such as `'{x:.1f}'`) avoid that.
 - The drawing helpers return what they drew in a list, for restyling:
   `rule, label = ft.refline(ax, 0, 'zero')`,
   `stems, dots = ft.dotplot(ax, names, est)`,
@@ -195,7 +202,9 @@ Regression coefficients:
   the same check at each size it writes.
 - The check measures every text the figure draws, including a key packed
   from offset boxes or a legend, each counted as one label. It tests text
-  against other text, the figure's edge, lines (`plot`, `hlines`,
+  against other text, tick labels, axis labels and titles included (years
+  that run together at the slide's size: show fewer ticks, turn them, or
+  leave the slide out with `targets=('paper',)`), the figure's edge, lines (`plot`, `hlines`,
   `vlines`, `contour`), scatter markers at their drawn size, and the drawn
   outlines of filled shapes: bars, arrows, rectangles, polygons and bands.
 - A label may sit wholly inside a shape or clear of it, never across its
