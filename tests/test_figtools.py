@@ -72,6 +72,11 @@ def test_spread_preserves_the_vertical_order_of_series(ys):
     assert (np.argsort(np.argsort(ys)) == np.argsort(np.argsort(out))).all()
 
 
+@pytest.mark.parametrize('anchor, expected', [(0.99, 0.95), (0.0, 0.05), (0.6, 0.6)])
+def test_spread_moves_a_single_label_only_as_far_as_the_panel_requires(anchor, expected):
+    assert _spread([anchor], 0.075, lo=0.05, hi=0.95) == [expected]
+
+
 def test_spread_separates_coincident_labels():
     out = sorted(_spread([0.5, 0.5, 0.5], 0.075, lo=LO, hi=HI))
     assert all(b - a >= 0.075 - 1e-9 for a, b in pairwise(out))
