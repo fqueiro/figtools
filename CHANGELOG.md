@@ -4,6 +4,57 @@ Each release lists first the changes that alter how a figure is drawn, so
 that a project can tell whether upgrading will change its figures, and then
 the steps to upgrade.
 
+## 0.15.0 (unreleased)
+
+`save` is the one place a figure's values are recorded, in the companion
+beside its files. The Quarto hook, the store of displayed figures and the
+commands `render-digest` and `fig-check` are gone. Code that draws and saves
+figures runs unchanged; a project that used the hook or the commands has
+steps to take, below.
+
+### Changes that alter figures
+
+- None. The first run after upgrading writes every PDF once more, as after
+  any upgrade, since the fingerprint `save` compares includes figtools'
+  version.
+
+### Other changes
+
+- `setup` no longer files the values of the figures a notebook displays
+  under `~/.local/share/render-digests`, nor touches how a notebook
+  displays them. A figure's values are kept when it is saved.
+- The post-render step `python -m figtools.digest post-render`, which wrote
+  a rendered Quarto document's figures, tables and printed output as text,
+  is gone, and the environment variable `FIGTOOLS_DIGEST_DIR` with it.
+  `python -m figtools.digest` now exits with an error saying that it is not
+  a command.
+- `fig-check` is gone, and the extra `figtools[check]` with it. `save` runs
+  the same check at each size it writes, and `collisions(fig)` on any
+  figure.
+- `render-digest` is gone. The companion is a text file, read as it is.
+- In `figtools.digest`, `describe(fig)` takes no `cap` and returns every
+  point. `markdown`, `csv_rows` and the functions behind the commands are
+  gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
+- A cell run in a notebook kernel is placed in the `.py` or `.qmd` of the
+  working directory that holds it, during a Quarto render too, where the
+  document Quarto named used to be the only one searched. A cell that two
+  files of the folder share gets no `source:` line.
+- A figure whose axes box is placed by hand (`layout='none'`) keeps it when
+  a script writes it with matplotlib's own `savefig` before `save`, as it
+  does when a notebook displays it.
+
+### Migrating from 0.14
+
+1. In a project that renders with Quarto, delete the line
+   `post-render: python -m figtools.digest post-render` from `_quarto.yml`.
+   With it, a render still writes its page and then ends in an error.
+2. Save with `save` any figure whose values a program should read.
+3. Replace a `fig-check` step by running the code: `save` raises on a
+   figure whose labels collide. For a figure that is not saved, add
+   `assert not ft.collisions(fig)`.
+4. Change `figtools[check]` to `figtools` in the project's dependencies.
+5. Delete `~/.local/share/render-digests` once nothing reads it.
+
 ## 0.14.0 (2026-12-30)
 
 `label_lines` writes at the lines' starts too, in the left margin, and

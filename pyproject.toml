@@ -27,38 +27,24 @@ dependencies = [
     "numpy>=2.0",
 ]
 
-[project.optional-dependencies]
-# fig-check reads the front matter of documents and Quarto's project files,
-# which are YAML; the library itself never parses YAML, so the core installs
-# without it and `figtools[check]` adds it.
-check = [
-    "pyyaml>=6.0.2",
-]
-
 [project.urls]
 Homepage = "https://github.com/fqueiro/figtools"
 Issues = "https://github.com/fqueiro/figtools/issues"
 Changelog = "https://github.com/fqueiro/figtools/blob/main/CHANGELOG.md"
 
-[project.scripts]
-fig-check = "figtools.check:main"
-render-digest = "figtools.digest:main"
-
 [dependency-groups]
-# IPython and the inline backend are the notebook side the digest hooks into;
-# the library imports them only when running under a kernel. Polars and
-# pandas are there for the tests that pass their columns to the helpers as
-# they are; pandas starts at 2.2.2, the first release that works with NumPy
-# 2, since older ones either crash on import against it or refuse to install
-# beside it. PyYAML is there for the tests of fig-check, whose users get it
-# from the `check` extra.
+# IPython and the inline backend are there for the tests that run the library
+# as a notebook does; the library imports them only under a kernel. Polars
+# and pandas are there for the tests that pass their columns to the helpers
+# as they are; pandas starts at 2.2.2, the first release that works with
+# NumPy 2, since older ones either crash on import against it or refuse to
+# install beside it.
 dev = [
     "pytest>=8",
     "ipython>=8",
     "matplotlib-inline>=0.1.7",
     "pandas>=2.2.2",
     "polars>=1.44.2",
-    "pyyaml>=6.0.2",
 ]
 
 [build-system]

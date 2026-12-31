@@ -44,8 +44,8 @@ Regression coefficients:
 - Every helper converts its data with `np.asarray(..., float)`, so NumPy
   arrays, lists, pandas Series and Polars columns go in as they are.
 - Aggregate large data before plotting. A scatter of a million points is
-  slow to draw and makes a heavy PDF, and the digest keeps at most 5,000
-  points per series. `ft.binscatter(ax, x, y)` bins the microdata itself
+  slow to draw and makes a heavy PDF and a companion with a line per
+  point. `ft.binscatter(ax, x, y)` bins the microdata itself
   and fits the slope on every observation.
 - `binscatter` cuts bins at quantiles of x and keeps tied values in one
   bin, so `bins` is a maximum and a discrete x gets one bin per value.
@@ -62,8 +62,7 @@ Regression coefficients:
 - `setup()` turns on constrained layout, which makes room for the labels
   hanging in the margin; never call `tight_layout()`. In code that shares
   a process with other plotting, use `with ft.style():` instead, which
-  undoes the style on leaving. Calling `set_matplotlib_formats` after
-  `setup()` drops the digest; call `setup()` again after it.
+  undoes the style on leaving.
 - No legends, and no axis label or panel title that repeats the caption;
   an axis label stays where the ticks alone would mislead, as on a
   scatter of two variables. A panel title (`ax.set_title`) names what
@@ -129,12 +128,10 @@ Regression coefficients:
   labels near the top. figtools keeps the limits and the box, `save` writes
   each figure at the same size, and the check refuses a label that does not
   fit.
-- In a Quarto or Jupyter document, a captioned figure cell produces the
-  figure and nothing else: end it with `plt.show()`, a drawing helper or
-  `save`, and give tables cells of their own. A cell ending on a bare
-  matplotlib call such as `ax.set_xlabel(...)`, or on `panels` or
-  `collisions`, displays its return value as a second output, and Quarto
-  splits the figure into subfigures with the caption on the wrong one.
+- In a notebook, end a figure cell with `plt.show()`, a drawing helper or
+  `save`. A cell ending on a bare matplotlib call such as
+  `ax.set_xlabel(...)`, or on `panels` or `collisions`, prints its return
+  value under the figure.
 - `save(fig, path)` writes `path.pdf` 5.9 in wide and `path_slides.pdf`
   4.1 in wide, uncropped, so figures built alike come out the same size,
   and refuses any size at which labels collide or text runs off the
@@ -154,9 +151,10 @@ Regression coefficients:
   every value the figure plots, one per line. Track the companions in git
   and ignore the PDFs and PNGs (`*.pdf` and `*.png` in the figures folder's
   `.gitignore`), so a change to a figure shows as a diff of its values.
-  Read a figure's data from its companion (`render-digest figure
-  <file>.pdf` prints it for a PDF, a PNG or a variant such as
-  `path_slides.pdf`), never from the image, which holds none.
+  Read a figure's data from its companion, which a variant such as
+  `path_slides.pdf` shares, never from the image, which holds none. A
+  figure that is only displayed leaves no record: save it to keep its
+  values.
 - The source line names the first caller of `save` outside figtools, so a
   wrapper of your own records its own line. The creation line names the
   innermost line of your code that was running when pyplot created the
@@ -164,12 +162,11 @@ Regression coefficients:
   libraries, so figures drawn in functions of their own and saved in one
   loop each name their function; a helper of your own that creates every
   figure names itself. `setup()` arms the creation record: a figure created
-  before it, or not through pyplot, has no creation line. In a notebook
-  kernel, as in a Quarto render, both lines name the document holding the
-  cell: the one Quarto names, else a `.py` or `.qmd` in the working
-  directory. A cell found in no document, or in two places (two identical
-  cells; outside Quarto, a copy of the document in the same folder), gets
-  no line.
+  before it, or not through pyplot, has no creation line. Where an editor
+  runs a script cell by cell, both lines name the `.py` or `.qmd` in the
+  working directory that holds the cell. A cell found in no file, or in two
+  places (two identical cells, a copy of the script in the same folder),
+  gets no line.
 - The companion is rewritten only when its text changes other than in the
   line numbers of the call and of the creation, so after code moves within
   its file a recorded line is a hint: look near it. Rerunning unchanged
@@ -196,13 +193,6 @@ Regression coefficients:
 
 - `assert not ft.collisions(fig)` checks a figure in a script; `save` runs
   the same check at each size it writes.
-- `fig-check <folder>` runs every document in the folder (percent-format
-  `.py`, `.qmd`, `.ipynb`) and checks each figure; `fig-check <folder>
-  <document>` runs one, named by its stem or its file name. It exits 0 when
-  every figure is clean, 1 on overlaps, 2 when a document raised an error.
-  It needs `pip install "figtools[check]"`, and runs each document in the
-  folder Quarto would, so it can be called from anywhere. `save` measures
-  but writes nothing under it, so a check leaves figure files as they were.
 - The check measures every text the figure draws, including a key packed
   from offset boxes or a legend, each counted as one label. It tests text
   against other text, the figure's edge, lines (`plot`, `hlines`,
@@ -219,20 +209,3 @@ Regression coefficients:
   across neither its own area's edge nor another layer's. The names `label_scatter` prints may overlap one
   another, but any other label over one is reported. The placement helpers
   steer clear of what the check measures.
-- With `post-render: python -m figtools.digest post-render` in the
-  project's `_quarto.yml`, `render-digest where <document>` names the folder
-  holding the rendered document's figures as text (`outputs.md`, a CSV per
-  figure), under `~/.local/share/render-digests` or `FIGTOOLS_DIGEST_DIR`.
-  The hook reads figures linked beside the page as well as embedded ones,
-  so `embed-resources` is not needed, and skips pages made from plain
-  `.md`; a PDF render's figures are under `pdf/` in the same folder,
-  numbered in drawing order.
-- A figure a notebook displays carries nothing figtools wrote: its digest
-  is filed in the store, `_figures/` under the same root, keyed by the
-  hash of the image, so `render-digest figure <image>` reads it back for a
-  PNG, JPEG, SVG or PDF a kernel displayed. Pages and PNGs need no
-  tracking for this; ignore them in git with the PDFs.
-- `render-digest prune [<project folder>]` lists the digests of documents
-  that no longer exist, store entries unused for 30 days, and companions
-  in the project whose PDFs are gone, and removes them after asking
-  (`--yes` without).

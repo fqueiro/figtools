@@ -16,9 +16,9 @@ uv sync
 ```
 
 `uv sync` installs figtools in editable mode with the development tools:
-pytest, IPython and the inline backend for the notebook side of the digest,
-Polars and pandas for the tests that pass their columns, and PyYAML for
-`fig-check`.
+pytest, IPython and the inline backend for the tests that run the library as
+a notebook does, and Polars and pandas for the tests that pass their
+columns.
 
 ## Tests
 
@@ -45,8 +45,8 @@ the project's environment and rewrite `uv.lock`.
 ## Code
 
 - `src/figtools/__init__.py` holds the style, the label placement, the
-  helpers and `save`; `check.py` the `fig-check` command; `digest.py` the
-  digest and the `render-digest` command.
+  helpers and `save`; `digest.py` the digest and the companion `save`
+  writes it to.
 - Strings in single quotes. Comments give the reason for the code. Docstrings
   describe what the code does now, with no history.
 - Label placement is measured. A change to the placement must keep
@@ -73,14 +73,13 @@ with the change.
 
 ## The digest
 
-The digest is read by programs, so its format is a contract, described in
-the docstring of `src/figtools/digest.py`; so is the companion `save`
-writes beside each figure, whose `source:` line an editor reads. A new
+The companion `save` writes beside each figure is read by programs, its
+digest by scripts and its `source:` line by editors, so its format is a
+contract, described in the docstring of `src/figtools/digest.py`. A new
 kind of artist or helper mark that `describe` learns to read gets a test
 that draws it and checks the values and labels that come back, and
-`markdown`, `csv_rows` and `companion` learn to write it. The companion's
-text must stay deterministic: two runs of the same code give the same
-bytes.
+`companion` learns to write it. The companion's text must stay
+deterministic: two runs of the same code give the same bytes.
 
 ## The changelog
 

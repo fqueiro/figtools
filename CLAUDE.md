@@ -6,10 +6,12 @@ reasons behind each rule, CONTRIBUTING.md the setup, tests and release
 steps; this file holds the working rules.
 
 - The library is `src/figtools/__init__.py` (style, labelling engine, plot
-  helpers, export), `src/figtools/check.py` (the `fig-check` CLI) and
-  `src/figtools/digest.py` (the figure digest and the `render-digest` CLI).
-  The style module is one file by design: the placement machinery is
-  tightly coupled and the public API is small.
+  helpers, export) and `src/figtools/digest.py` (the figure digest and the
+  companion `save` writes). The style module is one file by design: the
+  placement machinery is tightly coupled and the public API is small.
+- `save` alone records a figure's values: a figure is tracked because
+  someone chose to save it. Nothing hooks into Quarto, Jupyter or a render,
+  or writes outside the folder `save` is given.
 - `src/figtools/guide.md`, printed by `python -m figtools`, is the page
   sessions in other projects read before writing code with the library.
   It says what to do and README.md why, one home per rule; a change to a
@@ -21,11 +23,10 @@ steps; this file holds the working rules.
 - The gallery (`docs/gallery`, `docs/readme_figure.py`) runs in the tests
   and must stay clean; a change that alters figures regenerates the PNGs by
   running the scripts, and each is looked at before committing.
-- The digest is a contract with the projects' render step (`digest.py`'s
-  docstring has the mechanism): a new artist type or helper mark that
-  `describe` learns to read gets a test that checks the values and labels
-  that come back, and `markdown`, `csv_rows` and `companion` learn to write
-  it.
+- The companion's text is a contract with the programs that read it
+  (`digest.py`'s docstring has the format): a new artist type or helper
+  mark that `describe` learns to read gets a test that checks the values
+  and labels that come back, and `companion` learns to write it.
 - Run `uv run pytest` before committing. A release is a pushed tag
   `vX.Y.Z` after `uv version X.Y.Z` (CONTRIBUTING.md); never tag or
   publish unasked, since PyPI never takes a version back.

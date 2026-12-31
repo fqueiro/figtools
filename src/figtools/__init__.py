@@ -82,17 +82,14 @@ markers, for restyling), in a list that a notebook displays as nothing, so
 a helper call ending a cell prints no output between the figure and its
 caption. `binscatter` returns its bin means and slope the same way.
 
-Every figure has a digest of its plotted data (`digest`), so a reader that
-cannot see the image, a program or a language model working from the
-rendered document or the paper, can still read the figure: its series,
-values, rules and annotations, and after a Quarto render the document's
-tables and printed output beside them. `save` writes it, with the lines of
-code that created the figure and that called `save`, into a plain-text
-companion beside the PDFs; a figure
-a notebook displays has it filed in a store outside the project under the
-hash of the image. No figure file carries it, so neither does a paper or a
-page that includes one. The digest holds the plotted values themselves, the
-observations of a scatter included: `setup(digest=False)` turns it off, and
+Every figure `save` writes has a digest of its plotted data (`digest`), so
+a reader that cannot see the image, a program or a language model working
+from the paper, can still read the figure: its series, values, rules and
+annotations. `save` writes it, with the lines of code that created the
+figure and that called `save`, into a plain-text companion beside the PDFs.
+No figure file carries it, so neither does a paper or a page that includes
+one. The digest holds the plotted values themselves, the observations of a
+scatter included: `setup(digest=False)` turns it off, and
 `save(..., digest=False)` leaves it out of one figure's companion.
 """
 
@@ -174,14 +171,9 @@ PALETTE = ['#0077BB', '#CC3311', '#009988', '#EE7733',
 # default reads small in a paper column or on a projected slide.
 BASE_SIZE = 11.0
 
-# Whether figures have their digest kept: the choice the last `setup` made, which
-# `save` follows unless told otherwise.
+# Whether companions hold their figure's digest: the choice the last `setup`
+# made, which `save` follows unless told otherwise.
 _digest_on = True
-
-# Set by fig-check's worker before it runs a document: `save` then measures the
-# figure at each size, raising as usual, and writes nothing, so checking a
-# document leaves the files it produces as they were.
-_checking = False
 
 
 class _Drawn(list):
@@ -319,6 +311,34 @@ class _LinearScale(mpl.scale.LinearScale):
         axis.set_major_locator(_WholeNumberLocator())
 
 
+def _start_inline_backend():
+    """In a notebook kernel, start matplotlib's inline backend if it is still
+    pending, as it is until the first figure.
+
+    Starting it applies the kernel's own rc settings and switches on
+    interactive mode. `setup` has it done before the style is set, so that
+    the style has the last word, and `style` before it opens its rc context,
+    which would otherwise switch interactive mode off again on leaving, and
+    the notebook would display no figure from then on. Does nothing in a
+    script, in a shell with no kernel (terminal IPython, which keeps its
+    window backend) or under a backend other than the inline one.
+    """
+    ipython = sys.modules.get('IPython')   # a running shell has imported it
+    shell = ipython.get_ipython() if ipython is not None else None
+    if getattr(shell, 'kernel', None) is None:
+        return
+    try:
+        backend = mpl.get_backend(auto_select=False)
+    except TypeError:   # matplotlib before 3.10
+        backend = dict.__getitem__(mpl.rcParams, 'backend')
+    # None: no backend chosen yet, which in a kernel means the inline one.
+    if backend is not None and 'inline' not in str(backend):
+        return
+    from matplotlib_inline.backend_inline import configure_inline_support
+    if getattr(configure_inline_support, 'current_backend', 'unset') != 'inline':
+        shell.enable_matplotlib('inline')
+
+
 def setup(base=BASE_SIZE, digest=True):
     """Apply the figure style. Call once per document.
 
@@ -332,38 +352,26 @@ def setup(base=BASE_SIZE, digest=True):
     document (a slide deck, a poster) by changing `base`, never by touching
     individual elements.
 
-    `digest` decides whether figures have a digest of their plotted data
-    kept (see `figtools.digest`). When true, every figure a notebook kernel
-    displays from here on has its digest filed in the digest store, under
-    the hash of the image, and every companion `save` writes holds it. The
+    `digest` decides whether the companion `save` writes beside each figure
+    holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
     scatter included, so pass `digest=False` for figures of confidential
-    data; `save(..., digest=...)` decides for one figure's companion. The
-    digest is armed before the style is applied because resolving the
-    inline backend may apply the kernel's own rc settings, and the style
-    below has the last word.
+    data; `save(..., digest=...)` decides for one figure's companion.
 
     The effects reach the whole process, not only the figures the calling
     code draws: the rcParams change globally; matplotlib's linear scale is
     replaced by one that refuses fractional ticks on whole-number data (see
     `_WholeNumberLocator`), and every axes any library creates afterwards
-    gets it; every figure pyplot creates has the place in the code that
+    gets it; and every figure pyplot creates has the place in the code that
     created it noted, through matplotlib's figure hooks, for the companion
-    `save` writes; and in a notebook kernel the formatters that display
-    figures are wrapped to file the digest. `style` applies the same inside a
-    `with` block and undoes it on leaving.
+    `save` writes. `style` applies the same inside a `with` block and undoes
+    it on leaving.
     """
     global _digest_on
     if not isinstance(digest, bool):
         raise TypeError(f'setup: digest must be True or False, not {digest!r}')
-    # Imported here, not at the top: `python -m figtools.digest` would
-    # otherwise run a module the package had already imported.
-    from . import digest as _digest
-    if digest:
-        _digest.install()
-    else:
-        _digest.uninstall()
     _digest_on = digest
+    _start_inline_backend()
     # Whole-number ticks on whole-number data (see `_WholeNumberLocator`).
     # There is no rcParam for the default locator, so the rule travels on
     # the scale every axes is created with.
@@ -464,36 +472,24 @@ def style(base=BASE_SIZE, digest=True):
     For code that shares a process with other plotting. On leaving the
     block the rcParams are as they were on entering it, the linear scale is
     the one registered then (matplotlib's own unless `setup` had run), and
-    the notebook's figure formatters file the digest exactly when they did
-    then. Draw and save the figures inside the block: settings read only
-    when a figure is saved, such as the resolution of saved images, revert
-    on leaving.
+    `save` follows the digest choice made then. Draw and save the figures
+    inside the block: settings read only when a figure is saved, such as the
+    resolution of saved images, revert on leaving.
     """
     global _digest_on
-    from . import digest as _digest
     # matplotlib has no public way to read which class a scale name maps to,
     # and re-registering that class is the only way to put it back.
     scale = mpl.scale._scale_mapping['linear']
-    armed, choice = _digest.installed(), _digest_on
-    if digest:
-        # Arming the digest may resolve the notebook's inline backend, which
-        # switches on interactive mode; done inside the rc context, that
-        # would be reverted on leaving and later figures would no longer
-        # display. Resolving the backend is not part of the style.
-        _digest.install()
+    choice = _digest_on
+    _start_inline_backend()   # before the rc context, which would undo it
     try:
         with mpl.rc_context():
             setup(base, digest)
             yield
     finally:
         # The digest first: should putting the scale back raise, the choice
-        # `save` follows and the formatters are already as they were.
+        # `save` follows is already as it was.
         _digest_on = choice
-        if _digest.installed() != armed:
-            if armed:
-                _digest.install()
-            else:
-                _digest.uninstall()
         # From matplotlib 3.11, registering a scale whose constructor takes
         # the axis, as matplotlib's own linear scale still does, emits a
         # PendingDeprecationWarning addressed to the scale's author; under
@@ -4043,8 +4039,8 @@ def _stored_png_key(png):
     return found[0].decode('ascii')
 
 
-# What a notebook cell's code is looked for in when no Quarto render names
-# its document: the percent scripts and Quarto documents of the folder.
+# The files of the working directory a notebook cell's code is looked for in:
+# scripts an editor runs cell by cell, and documents holding Python chunks.
 _DOCUMENT_SUFFIXES = ('.py', '.qmd')
 
 
@@ -4139,13 +4135,43 @@ def _in_library(frame):
     return any(real.startswith(root + os.sep) for root in _library_roots())
 
 
+@contextlib.contextmanager
+def _keep_layout(fig):
+    """Leave a figure drawn without a layout engine without one.
+
+    Saving switches the engine off and then restores it, and matplotlib
+    restores "none" by reading the default, which `setup()` points at
+    constrained layout: a figure whose axes box was placed by hand
+    (`layout='none'`) would have it re-laid out on every later draw.
+    """
+    engine = fig.get_layout_engine()
+    try:
+        yield
+    finally:
+        if engine is None and fig.get_layout_engine() is not None:
+            fig.set_layout_engine('none')
+
+
 def _note_creation(fig):
     """Note where `fig` is being created: the innermost frame of the user's
     code, past figtools, matplotlib and every other library, so that a
     figure `panels` or a library such as pandas creates for the user is
     placed at the user's call. Run by pyplot through matplotlib's figure
     hooks (`setup` adds it). Only the frame's place is kept; `save` looks a
-    notebook cell up in its document when it writes the companion."""
+    notebook cell up in its document when it writes the companion.
+
+    A figure created without a layout engine also has its canvas keep it
+    without one (`_keep_layout`) whoever writes an image of it, `savefig` or
+    a notebook displaying it, so the box is still the one placed by hand
+    when `save` is called afterwards."""
+    if fig.get_layout_engine() is None:
+        write = fig.canvas.print_figure
+
+        def print_figure(*args, **kw):
+            with _keep_layout(fig):
+                return write(*args, **kw)
+
+        fig.canvas.print_figure = print_figure
     frame = sys._getframe(1)
     while frame is not None and _in_library(frame):
         frame = frame.f_back
@@ -4161,63 +4187,22 @@ def _source_lines(text):
     return [line.rstrip() for line in re.split(r'\r\n|\r|\n', text)]
 
 
-def _quarto_document():
-    """The document the Quarto render running this kernel executes, or None
-    when no render started the kernel.
-
-    Quarto names the document in the kernel's environment.
-    `QUARTO_EXECUTE_INFO` is a file holding its absolute path, deleted at
-    the end of the render, while a kernel kept between renders (Quarto's
-    kernel daemon, which serves one document) keeps the environment of the
-    render that started it, so later renders find the file gone.
-    `QUARTO_DOCUMENT_PATH` is the document's folder, absolute or relative
-    to the folder Quarto was started in, which the kernel does not know
-    (both occur: a single file outside a project gives a relative one, and
-    so did a project whose `_quarto.yml` names no type); such a render runs
-    its code in the document's own folder.
-    """
-    info = os.environ.get('QUARTO_EXECUTE_INFO')
-    if info:
-        try:
-            named = json.loads(Path(info).read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            named = None
-        named = named.get('document-path') if isinstance(named, dict) else None
-        if isinstance(named, str) and os.path.isabs(named):
-            return Path(named)
-    name = os.environ.get('QUARTO_DOCUMENT_FILE')
-    if name:
-        folder = os.environ.get('QUARTO_DOCUMENT_PATH', '')
-        return Path(folder if os.path.isabs(folder) else os.getcwd(), name)
-    return None
-
-
-def _cell_documents():
-    """The files a notebook cell's code may come from: the document a
-    Quarto render names (`_quarto_document`), or, in a kernel that Quarto
-    did not start (VS Code's interactive window, Jupyter), the percent
-    scripts and Quarto documents of its working directory.
-    """
-    named = _quarto_document()
-    if named is not None:
-        return [named]
-    return sorted(p for p in Path.cwd().iterdir()
-                  if p.suffix in _DOCUMENT_SUFFIXES and p.is_file())
-
-
 def _cell_source(cell, line):
     """The document and line of line `line` of a notebook cell whose source
     is `cell`, a list of lines: where the cell's lines appear as one
-    contiguous block in the files `_cell_documents` names. None unless they
-    appear exactly once, in a single file, since a block found twice, or in
-    a file that could not be read, could be either copy."""
+    contiguous block in a script or document of the working directory
+    (`_DOCUMENT_SUFFIXES`). None unless they appear exactly once, in a
+    single file, since a block found twice, or in a file that could not be
+    read, could be either copy."""
     block = _source_lines(''.join(cell))
     while block and not block[-1]:
         block.pop()
     if not block or not 1 <= line <= len(block):
         return None
     found = []
-    for doc in _cell_documents():
+    for doc in Path.cwd().iterdir():
+        if doc.suffix not in _DOCUMENT_SUFFIXES or not doc.is_file():
+            continue
         try:
             lines = _source_lines(doc.read_text(encoding='utf-8', errors='replace'))
         except OSError:
@@ -4293,12 +4278,12 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
     The source line's file is relative to the companion's folder, with
     forward slashes (absolute where no relative path exists, as on another
     drive), and the line is the 1-based line of the call; the caller is the
-    first stack frame outside figtools. Code run in a notebook kernel, as
-    in a Quarto render, is placed in the document whose lines hold the
-    calling cell's lines as one contiguous block: the document Quarto
-    names, or else a `.py` or `.qmd` file in the working directory. When
-    the caller cannot be placed with certainty (a cell found in no document
-    or more than once, code run from a string), the line is left out.
+    first stack frame outside figtools. Code run in a notebook kernel, as an
+    editor runs a script cell by cell, is placed in the `.py` or `.qmd` file
+    of the working directory whose lines hold the calling cell's lines as
+    one contiguous block. When the caller cannot be placed with certainty (a
+    cell found in no file or more than once, code run from a string), the
+    line is left out.
 
     After it, a line `created: <file>:<line>` gives where the figure was
     created, written the same way: the innermost line of the calling code,
@@ -4340,11 +4325,9 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
 
     Returns the paths of the PDFs, each followed by its PNG when `png` is
     given, written now or found current, and of the pickle; the companion's
-    path is `path`.digest.txt. Under `fig-check`,
-    `save` measures the figure at each size and raises as usual but writes
-    nothing, the companion included, returning the paths it would have
-    written, so a check leaves a document's files as they were.
+    path is `path`.digest.txt.
     """
+    # Imported here, not at the top, since the module reads GREY from this one.
     from . import digest as _digest
     if digest is not None and not isinstance(digest, bool):
         raise TypeError(f'save: digest must be None, True or False, '
@@ -4392,17 +4375,16 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
                          f'targets out to write paper, slides and every '
                          f'target widths names')
     w0, h0 = fig.get_size_inches()
-    # Taken before any resizing, from the figure as the document left it; a
-    # check writes nothing, so it has no use for any of them. The digest is
-    # read once, from the figure as handed over, so the companion is the
-    # same whether or not the PDFs were current; nothing it holds depends
-    # on the size the figure is drawn at.
-    fingerprint = None if _checking else _figure_fingerprint(fig)
+    # Taken before any resizing, from the figure as the document left it. The
+    # digest is read once, from the figure as handed over, so the companion
+    # is the same whether or not the PDFs were current; nothing it holds
+    # depends on the size the figure is drawn at.
+    fingerprint = _figure_fingerprint(fig)
     context = _write_context() if fingerprint else None
-    caller = None if _checking else _caller()
+    caller = _caller()
     source = _recorded_path(caller[0], path.parent) if caller else None
-    creator = None if _checking else _resolve(_created.get(fig))
-    described = _digest.describe(fig, cap=None) if keep_digest and not _checking else None
+    creator = _resolve(_created.get(fig))
+    described = _digest.describe(fig) if keep_digest else None
     written, files = [], []
     resized = False
     try:
@@ -4435,9 +4417,6 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
                 raise RuntimeError(f'save: labels overlap or text runs off '
                                    f'the figure at the {t} size, nothing '
                                    f'written for it:\n{what}')
-            if _checking:
-                written += outs
-                continue
             # The whole figure, not the tight box `setup` sets for other
             # saves: that box crops to the drawn content and pads it, so
             # each file would miss its target width by its own amount.
@@ -4451,7 +4430,7 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
             # `_writing`), so the files show what passed.
             _writing.add(fig)
             try:
-                with mpl.rc_context({'savefig.bbox': 'standard'}), _digest._keep_layout(fig):
+                with mpl.rc_context({'savefig.bbox': 'standard'}), _keep_layout(fig):
                     if not image_current:
                         fig.savefig(image, dpi=png, metadata=(
                             {_FINGERPRINT_KEY: image_key} if image_key else None))
@@ -4468,16 +4447,13 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
         if resized:
             fig.set_size_inches(w0, h0)
             _draw_quietly(fig)
-    if not _checking:
-        record = f'{source}:{caller[1]}' if source else None
-        created = (f'{_recorded_path(creator[0], path.parent)}:{creator[1]}'
-                   if creator else None)
-        _digest.write_companion(_digest.companion_path(path),
-                                _digest.companion(path.name, record, files, described,
-                                                  created=created))
-    if retouch and _checking:
-        written.append(path.with_name(path.name + '.pkl'))
-    elif retouch:
+    record = f'{source}:{caller[1]}' if source else None
+    created = (f'{_recorded_path(creator[0], path.parent)}:{creator[1]}'
+               if creator else None)
+    _digest.write_companion(_digest.companion_path(path),
+                            _digest.companion(path.name, record, files, described,
+                                              created=created))
+    if retouch:
         pkl = path.with_name(path.name + '.pkl')
         # Read back by `load`, which reopens the figure only under the
         # version that wrote it (see there).

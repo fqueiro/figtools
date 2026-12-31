@@ -13,14 +13,16 @@ other, since a detector that never fires would pass a chart full of overlaps.
 
 import importlib.metadata
 import inspect
-import json
+import io
 import linecache
+import os
 import pickle
 import re
 import runpy
 import shutil
 import subprocess
 import sys
+import textwrap
 import warnings
 from itertools import pairwise
 from pathlib import Path
@@ -788,6 +790,23 @@ def test_save_keeps_an_axes_box_placed_by_hand(tmp_path, build):
     plt.close(fig)
 
 
+def test_displaying_a_figure_keeps_an_axes_box_placed_by_hand(tmp_path):
+    """A notebook displays a figure by writing an image of it, as `savefig`
+    does, which switches the layout engine off and back on as `save` does.
+    The box must still be the one placed when `save` is called after it."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 2.2), layout='none')
+    fig.subplots_adjust(left=0.1, right=0.85, bottom=0.2, top=0.95)
+    ax.plot([0, 1], [0, 1])
+    box = ax.get_position().bounds
+    fig.canvas.print_figure(io.BytesIO(), format='png', bbox_inches='tight')
+    fig.savefig(tmp_path / 'plain.png')
+    ft.save(fig, tmp_path / 'f')
+    fig.canvas.draw()
+    assert ax.get_position().bounds == box
+    plt.close(fig)
+
+
 def test_dotplot_keeps_a_limit_set_before_it():
     ft.setup()
     fig, ax = plt.subplots()
@@ -1497,20 +1516,6 @@ def test_a_pickle_naming_code_this_version_lacks_or_holding_no_figure_is_refused
         ft.load(junk)
 
 
-def test_save_under_fig_check_writes_nothing_and_still_refuses_a_bad_figure(
-        tmp_path, monkeypatch):
-    ft.setup()
-    monkeypatch.setattr(ft, '_checking', True)
-    fig = _small_figure()
-    returned = ft.save(fig, tmp_path / 'fig', retouch=True)
-    assert [p.name for p in returned] == ['fig.pdf', 'fig_slides.pdf', 'fig.pkl']
-    assert list(tmp_path.iterdir()) == []
-    fig.text(1.2, 0.5, 'off the edge')
-    with pytest.raises(RuntimeError, match='runs off'):
-        ft.save(fig, tmp_path / 'bad')
-    plt.close(fig)
-
-
 def test_save_takes_targets_from_any_iterable_and_refuses_none_or_a_string(tmp_path):
     """The checks and the writing each pass over `targets`, so a generator
     would be spent after the first and nothing written, with no error."""
@@ -2162,34 +2167,25 @@ def test_setup_adds_the_creation_hook_once_and_style_takes_it_away():
         assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook']
 
 
-# A percent-format document, and one of its cells as a notebook kernel
-# receives it from Quarto: option lines kept, the cell well below the top.
+# A script marked into cells, and one of its cells as an editor sends it to a
+# notebook kernel, the cell well below the top.
 _DOCUMENT = '''\
-# %% [markdown]
-r"""
----
-title: x
-jupyter: python3
----
-"""
+"""Draw the figure."""
 
 # %%
 import figtools as ft
 
 # %%
-#| label: fig-x
-#| fig-cap: "A figure."
+# the figure
 
 ft.save(fig, out, targets=('paper',))
 '''
 _CELL = '''\
-#| label: fig-x
-#| fig-cap: "A figure."
+# the figure
 
 ft.save(fig, out, targets=('paper',))
 '''
 _SAVE_LINE = _DOCUMENT.splitlines().index("ft.save(fig, out, targets=('paper',))") + 1
-_QUARTO_NAMES = ('QUARTO_EXECUTE_INFO', 'QUARTO_DOCUMENT_PATH', 'QUARTO_DOCUMENT_FILE')
 
 
 def _run_cell(monkeypatch, tmp_path, out, cell=_CELL):
@@ -2205,11 +2201,8 @@ def _run_cell(monkeypatch, tmp_path, out, cell=_CELL):
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
-    """A project holding `code/doc.py` and an empty `figures/`, in an
-    environment no Quarto render has set."""
-    for name in _QUARTO_NAMES:
-        monkeypatch.delenv(name, raising=False)
+def project(tmp_path):
+    """A project holding `code/doc.py` and an empty `figures/`."""
     (tmp_path / 'code').mkdir()
     (tmp_path / 'figures').mkdir()
     (tmp_path / 'code' / 'doc.py').write_text(_DOCUMENT, encoding='utf-8')
@@ -2239,45 +2232,17 @@ def test_a_figure_created_in_a_cell_is_placed_in_its_document(project, monkeypat
     assert _pdf_source(pdf) == f'../code/doc.py:{line + 2}'
 
 
-@pytest.mark.parametrize('render', ['info file', 'daemon', 'single file'])
-def test_a_cell_is_placed_in_the_document_quarto_names(project, monkeypatch, render):
-    """Quarto's name narrows the search to its document, so a copy of the
-    cell elsewhere does not make the record ambiguous. Under its kernel
-    daemon the info file is gone after the first render; a document outside
-    any project has a folder relative to where Quarto started, and runs in
-    its own folder."""
-    code = project / 'code'
-    (code / 'copy.py').write_text(_DOCUMENT, encoding='utf-8')
-    elsewhere = project / 'elsewhere'
-    elsewhere.mkdir()
-    (elsewhere / 'doc.py').write_text(_DOCUMENT, encoding='utf-8')
-    info = project / 'execute-info'
-    if render == 'info file':
-        info.write_text(json.dumps({'document-path': str(code / 'doc.py')}))
-    monkeypatch.setenv('QUARTO_EXECUTE_INFO', str(info))
-    monkeypatch.setenv('QUARTO_DOCUMENT_FILE', 'doc.py')
-    monkeypatch.setenv('QUARTO_DOCUMENT_PATH', 'code' if render == 'single file' else str(code))
-    monkeypatch.chdir(code if render == 'single file' else elsewhere)
-    _run_cell(monkeypatch, project, project / 'figures' / 'fig')
-    assert _pdf_source(project / 'figures' / 'fig.pdf') == f'../code/doc.py:{_SAVE_LINE}'
-
-
 @pytest.mark.parametrize('layout', ['in no document', 'in two documents',
-                                    'twice in one document', 'not in the named document'])
+                                    'twice in one document'])
 def test_a_cell_placed_without_certainty_records_nothing(project, monkeypatch, layout):
     code = project / 'code'
     doc = code / 'doc.py'
     if layout == 'in no document':
-        doc.write_text(_DOCUMENT.replace('#| label: fig-x', '#| label: fig-y'), encoding='utf-8')
+        doc.write_text(_DOCUMENT.replace('# the figure', '# a figure'), encoding='utf-8')
     elif layout == 'in two documents':
         (code / 'copy.qmd').write_text(f'```{{python}}\n{_CELL}```\n', encoding='utf-8')
-    elif layout == 'twice in one document':
-        doc.write_text(_DOCUMENT + '\n# %%\n' + _CELL, encoding='utf-8')
     else:
-        (code / 'other.py').write_text(_DOCUMENT, encoding='utf-8')
-        doc.write_text('', encoding='utf-8')
-        monkeypatch.setenv('QUARTO_DOCUMENT_PATH', str(code))
-        monkeypatch.setenv('QUARTO_DOCUMENT_FILE', 'doc.py')
+        doc.write_text(_DOCUMENT + '\n# %%\n' + _CELL, encoding='utf-8')
     monkeypatch.chdir(code)
     _run_cell(monkeypatch, project, project / 'figures' / 'fig')
     pdf = project / 'figures' / 'fig.pdf'
@@ -2325,26 +2290,91 @@ def test_style_undoes_the_rcparams_and_the_scale_on_leaving():
         ft.setup()
 
 
-def test_style_puts_back_the_digest_as_it_found_it(monkeypatch):
-    """The notebook formatters carry the digest after the block exactly
-    when they did before it, and `save` follows the choice made before it.
-    Outside a notebook there are no formatters to wrap, so a stand-in
-    records whether they would carry it."""
-    shell = {'armed': False}
-    monkeypatch.setattr(digest, 'installed', lambda: shell['armed'])
-    monkeypatch.setattr(digest, 'install', lambda: shell.update(armed=True))
-    monkeypatch.setattr(digest, 'uninstall', lambda: shell.update(armed=False))
+def test_style_puts_back_the_digest_choice_as_it_found_it():
+    """After the block, `save` follows the choice made before it."""
     try:
         ft.setup(digest=False)
         with ft.style():
-            assert shell['armed'] and ft._digest_on
-        assert not shell['armed'] and not ft._digest_on
+            assert ft._digest_on
+        assert not ft._digest_on
         ft.setup()
         with ft.style(digest=False):
-            assert not shell['armed'] and not ft._digest_on
-        assert shell['armed'] and ft._digest_on
+            assert not ft._digest_on
+        assert ft._digest_on
     finally:
         ft.setup()
+
+
+# A notebook kernel's shell with the inline backend named and not started, as
+# before a notebook's first figure. In an interpreter of its own, since the
+# backend is the process's.
+_NOTEBOOK = '''
+import sys
+import matplotlib
+from IPython.core.interactiveshell import InteractiveShell
+from traitlets.config import Config
+ip = InteractiveShell.instance(config=Config(InlineBackend={'rc': {'font.size': 20.0}}))
+ip.kernel = object()
+from matplotlib.figure import Figure
+import matplotlib.pyplot as plt
+import figtools as ft
+assert 'matplotlib_inline.backend_inline' not in sys.modules   # still to start
+'''
+
+
+def _in_a_notebook(code):
+    env = os.environ | {'MPLBACKEND': 'module://matplotlib_inline.backend_inline'}
+    run = subprocess.run([sys.executable, '-c', _NOTEBOOK + textwrap.dedent(code)],
+                         env=env, capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
+
+
+def test_in_a_notebook_the_style_has_the_last_word_over_the_kernel():
+    """The inline backend applies its own rc settings when it starts, which
+    is at the first figure unless `setup` starts it before the style."""
+    _in_a_notebook('''
+        ft.setup()
+        plt.subplots()
+        assert plt.rcParams['font.size'] == ft.BASE_SIZE
+        ''')
+
+
+def test_a_notebook_whose_first_figure_is_in_a_style_block_shows_later_ones():
+    """The inline backend shows figures only in interactive mode, which it
+    switches on when it starts. Started inside the block, the mode would be
+    switched off again on leaving it."""
+    _in_a_notebook('''
+        with ft.style():
+            plt.subplots()
+        assert matplotlib.is_interactive()
+        ''')
+
+
+def test_setup_leaves_how_a_notebook_displays_figures_alone():
+    _in_a_notebook('''
+        import matplotlib_inline.backend_inline   # starts the backend
+        def shown():
+            fmts = ip.display_formatter.formatters
+            return {m: f.for_type(Figure) for m, f in fmts.items()}
+        before = shown()
+        assert before['image/png'] is not None
+        ft.setup()
+        assert shown() == before
+        ''')
+
+
+def test_setup_leaves_terminal_ipython_with_its_own_backend(monkeypatch):
+    """Its shell has no kernel; started there, the inline backend would keep
+    `plt.show()` from opening a window."""
+    from types import SimpleNamespace
+
+    import IPython
+    calls = []
+    monkeypatch.setattr(IPython, 'get_ipython',
+                        lambda: SimpleNamespace(enable_matplotlib=calls.append))
+    monkeypatch.setattr(matplotlib, 'get_backend', lambda *a, **k: None)
+    ft.setup()
+    assert calls == []
 
 
 def test_leaving_style_puts_matplotlib_scale_back_without_a_warning():
@@ -2424,10 +2454,8 @@ def test_label_area_names_each_layer_of_a_contour_map_inside_it():
     assert [(s['label'], s['named_by']) for s in regions] == [
         ('search', 'label'), ('suspend', 'label'), ('program', 'label')]
     assert 'points' not in p   # the names are not loose labelled points
-    text = digest.companion('fig', None, [('fig.pdf', 5.9, 4.4)], digest.describe(fig, cap=None))
+    text = digest.companion('fig', None, [('fig.pdf', 5.9, 4.4)], digest.describe(fig))
     assert 'series 2: suspend (region, levels 0.5 to 1.5, named in place, #cc3311)' in text
-    md = '\n'.join(digest.markdown(digest.describe(fig), 'fig-m'))
-    assert 'suspend (region, levels 0.5 to 1.5, named in place):' in md
     plt.close(fig)
 
 
@@ -3431,7 +3459,6 @@ def test_save_writes_a_png_beside_each_pdf_at_its_size(tmp_path):
                          'file: fig_slides.png, 4.1 x 3.075 in, 150 dpi']
     # A saved PNG leads to its companion, as its PDF does.
     assert digest.find_companion(tmp_path / 'fig_slides.png') == tmp_path / 'fig.digest.txt'
-    assert digest.figure_digest(tmp_path / 'fig.png').startswith('figure: fig\n')
 
 
 def test_a_current_png_is_left_and_a_missing_or_coarser_one_written(tmp_path):
@@ -3465,16 +3492,6 @@ def test_save_refuses_a_png_resolution_that_is_none(tmp_path, png, error):
     fig = _small_figure()
     with pytest.raises(error, match='png'):
         ft.save(fig, tmp_path / 'fig', png=png)
-    assert list(tmp_path.iterdir()) == []
-    plt.close(fig)
-
-
-def test_save_under_fig_check_writes_no_png(tmp_path, monkeypatch):
-    ft.setup()
-    monkeypatch.setattr(ft, '_checking', True)
-    fig = _small_figure()
-    returned = ft.save(fig, tmp_path / 'fig', targets=('paper',), png=150)
-    assert [p.name for p in returned] == ['fig.pdf', 'fig.png']
     assert list(tmp_path.iterdir()) == []
     plt.close(fig)
 

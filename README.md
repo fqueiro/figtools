@@ -12,20 +12,17 @@ It does four things:
 - **A check that no label collides with anything.** `collisions(fig)`
   measures the drawn figure and reports any label on a line, a marker, a
   shape or another label, and any text cut off at the edge. `save` refuses
-  to write such a figure, and `fig-check` checks every figure in a folder
-  of documents.
+  to write such a figure.
 - **Figures at the size of their destination.** `save` writes each figure
   at the exact width of a paper's text column and of a slide, so its type
   lands on the page at the point size `setup` chose.
 - **Figures that lead back to their data and code.** Beside each figure it
   saves, `save` writes a plain-text companion holding every value the
-  figure plots and the lines of code that created and saved it, so a figure found
-  anywhere leads back to both, and a change to a figure shows as a diff in
-  version control. After a Quarto render a hook writes each document's
-  figures, tables and printed output as text, so a script or a language
-  model working from a paper's figures or a rendered document reads the
-  values each figure shows. No figure file carries any of this, so neither
-  does a paper or a page that includes one. The values include every
+  figure plots and the lines of code that created and saved it. A figure
+  found anywhere leads back to both, a change to a figure shows as a diff
+  in version control, and a script or a language model reads the values the
+  figure shows. The figure file itself carries none of this, so neither
+  does a paper or a page that includes it. The values include every
   plotted point, a scatter's raw observations among them, so for
   confidential data turn them off with `ft.setup(digest=False)`.
 
@@ -46,9 +43,8 @@ pip install figtools
 ```
 
 or, in a [uv](https://docs.astral.sh/uv/) project, `uv add figtools`.
-figtools needs Python 3.11 or later, matplotlib and NumPy. The `fig-check`
-command also reads YAML, and the `check` extra installs PyYAML for it:
-`pip install "figtools[check]"`.
+figtools needs Python 3.11 or later, matplotlib and NumPy, and works in
+scripts and in notebooks.
 
 Pin the version in each project that uses figtools. The library decides
 sizes, colours and label placement, so a new release can change how a
@@ -199,31 +195,6 @@ runs the check at each size it writes and raises instead of writing a
 figure whose labels collide or whose text is cut off at the edge, so a bad
 figure never reaches the disk.
 
-`fig-check` checks every figure in a folder of documents without rendering
-them. It runs each document's code as Quarto or Jupyter would (the `# %%`
-cells of a percent-format `.py`, the Python chunks of a `.qmd`, the code
-cells of a `.ipynb`), in the folder Quarto runs it in, and measures each
-figure at the size an HTML render gives it, read from `fig-width` and
-`fig-height` as Quarto reads them (7 by 5 inches when nothing sets them).
-A `.py` file counts as a document when it has a `# %% [markdown]` or
-`# %% [raw]` cell. A figure the document saves with `save` is measured at
-each size and not written, so a check leaves the document's figure files as
-they were. It needs the `check` extra.
-
-```sh
-fig-check docs                  # every document in docs/
-fig-check docs report           # one document, by stem or file name
-fig-check docs --figs figures   # also write each figure as a PNG
-```
-
-Every document is checked, even after one fails. The exit code can gate a
-commit or a CI job:
-
-- 0: every figure is clean.
-- 1: some document has overlaps, and none crashed.
-- 2: some document raised an error, whose traceback is printed, or the
-  check could not start (wrong arguments, or PyYAML missing).
-
 ## A figure's data and code, beside it
 
 Each call to `save` writes, beside the PDFs, one plain-text companion:
@@ -265,9 +236,8 @@ notes.
 
 A figure found anywhere, in a paper's figure folder or attached to an
 email, thus leads back to its data and to the code that drew it. The
-companion is a text file, which any editor reads without figtools;
-`render-digest figure employment_slides.pdf` prints the companion of a PDF
-or of one of its variants. An editor can follow the `created:` line from a
+companion is a text file, which any editor reads without figtools. An
+editor can follow the `created:` line from a
 figure in a paper to the code that drew it, or the `source:` line to the
 line that saved it.
 
@@ -284,15 +254,14 @@ therefore where the code was when the figure last changed, and an editor
 following it should look near it. `save` writes the companion on every call, also when it finds
 the PDFs current, so a deleted or stale companion comes back.
 
-The caller is the first stack frame outside figtools. A notebook kernel,
-which is how Quarto runs a percent script or a `.qmd`, compiles each cell
+The caller is the first stack frame outside figtools. An editor that runs a
+script cell by cell sends each cell to a notebook kernel, which compiles it
 under the name of a temporary file and counts its lines from the cell's
-top, so `save` looks for the document whose lines hold the cell's lines as
-one block, and adds the line within the cell to where the block starts. The
-document searched is the one Quarto names when it renders, or else every
-`.py` and `.qmd` in the kernel's working directory. A wrong record is worse
-than none: a cell found in no document or in two places, or code run from a
-string, gets no `source:` line. A relative path holds when the project
+top. `save` therefore looks among the `.py` and `.qmd` files of the working
+directory for the one whose lines hold the cell's lines as one block, and
+adds the line within the cell to where the block starts. A wrong record is
+worse than none: a cell found in no file or in two places, or code run from
+a string, gets no `source:` line. A relative path holds when the project
 moves or syncs to another machine with its figures and code together; where
 none exists, as across two drives, the path is absolute.
 
@@ -300,8 +269,7 @@ The creation is noted when pyplot creates the figure, through matplotlib's
 figure hooks, which `setup()` arms: the place is the innermost line of your
 code then running, past figtools, matplotlib and every other installed
 library, so a figure that `panels` or pandas' `plot` creates is placed at
-your call to it. It is placed in a notebook's document as the call to
-`save` is, and kept beside the figure rather than on it, so the figure's
+your call to it. In a cell it is placed as the call to `save` is, and kept beside the figure rather than on it, so the figure's
 fingerprint does not move with the line. A figure created before `setup()`
 or other than through pyplot, or one whose place is not known for certain,
 gets no `created:` line.
@@ -313,15 +281,7 @@ alone
 a hash of what drew it. In a PDF it sits in the document catalog: pdfLaTeX
 and LuaLaTeX copy an included PDF's document information into the paper,
 but no LaTeX engine copies its catalog. In a PNG it sits in a text chunk,
-which a page embedding the PNG carries along. A figure a notebook displays carries nothing either,
-its digest going into a store outside the project, so a self-contained
-HTML page, which embeds its images, holds the pixels and nothing more.
-
-The companion holds the plotted values, so a repository that tracks it
-publishes them. For figures of confidential data,
-`ft.save(fig, path, digest=False)`, or `ft.setup(digest=False)` for every
-figure, leaves in the companion the source and file lines and a line
-saying the digest is off.
+which a page embedding the PNG carries along.
 
 ## The digest
 
@@ -333,104 +293,22 @@ the outline of each region a filled contour colours, and each contour
 line); the reference rules and shaded periods with their names; named
 points; and notes. A series takes its name from its label, from the name
 `label_area` wrote inside it ("named in place"), or from a key entry in
-its colour ("named by the key"). The digest of a
-figure `save` writes goes into its companion. That of a figure a notebook
-kernel (Jupyter, VS Code's interactive window, a Quarto render) displays
-after `setup()` goes into a store outside the project,
-`~/.local/share/render-digests/_figures/`, under the sha256 of the image's
-bytes: the kernel displays the image as matplotlib drew it, PNG, JPEG, SVG
-or PDF, and a rendered page holds the same bytes, embedded or linked, so
-each of its figures finds its digest again. Terminal IPython runs no
-kernel, and there `setup` leaves the display alone.
+its colour ("named by the key"). `save` writes the digest into the
+figure's companion, and `describe(fig)` in `figtools.digest` returns that
+of a live figure. A figure that is only displayed leaves no record.
 
 **The digest holds the data.** It holds every plotted point, raw
-observations of a scatter included (up to 5,000 points per series in the
-store; a companion keeps them all), and anyone who has the companion or the
-store can read them back. A binned or aggregated figure holds only the
-aggregates it plots. For figures of confidential data, turn the digest off:
+observations of a scatter included, so anyone who has the companion can
+read them back, and a repository that tracks it publishes them. A binned or
+aggregated figure holds only the aggregates it plots. The digest is on by
+default. For figures of confidential data, turn it off:
 `ft.setup(digest=False)` for every figure, or
-`ft.save(fig, path, digest=False)` for one figure's companion.
+`ft.save(fig, path, digest=False)` for one. The companion then keeps its
+source and file lines and a line saying the digest is off.
 
-The digest is on by default. To read one back:
-
-```sh
-render-digest figure results/fig1.pdf
-```
-
-prints the companion of a PDF or PNG `save` wrote, or, for a PNG, JPEG,
-SVG or PDF a kernel displayed, such as a figure saved from a rendered page, the digest
-the store holds for it, as markdown tables. `describe(fig)` in
-`figtools.digest` returns the digest of a live figure.
-
-With Quarto, a post-render hook collects the digests after each render. In
-the project's `_quarto.yml`:
-
-```yaml
-project:
-  post-render: python -m figtools.digest post-render
-```
-
-For each rendered document the hook writes a folder holding `outputs.md`
-(the headings, each figure's values as tables, the page's tables as
-markdown and its printed output as code blocks, in document order), one CSV
-and one image per figure, and a manifest with the render time and a hash of
-the source. The folder is
-`~/.local/share/render-digests/<project folder>/<document path>/`, outside
-the repository; the environment variable `FIGTOOLS_DIGEST_DIR`, set to an
-absolute folder, moves the root, the store with it. The manifest records
-the project's path, and the hook refuses to overwrite the digest of another
-project with the same folder name while that project's folder still holds
-its `_quarto.yml`; give one of them its own root. The digest of a project
-that has moved or been deleted is stale, and the next render replaces it.
-
-A document rendered to PDF has its figures' digests written under `pdf/` in
-the same folder. Quarto deletes a PDF render's figure files once LaTeX has
-included them, so no image is left to look up; in a Quarto render of a
-document inside a project, the kernel therefore also records each figure it
-displays as PDF, in drawing order, with a hash of the document's source.
-The hook takes the newest render of the source as it now stands, numbers
-its figures in the order the document draws them, and removes the
-document's older renders. A render is told from the next by a name the
-kernel keeps in the notebook's namespace, which Quarto clears at the start
-and the end of each execution, also in a kernel its daemon keeps between
-renders.
-
-- `render-digest where <document>` prints the folder of a document.
-- `render-digest check <document>` exits 0 when the digest matches the
-  source, 1 when the source has changed since the render, and 2 when there
-  is no digest or the digest belongs to another project that still exists.
-- `render-digest prune [<project folder>]` lists the digests of documents
-  and projects that no longer exist, the store's entries neither written
-  nor read in 30 days and, given a project folder, the companions in it
-  none of whose PDFs exists; it removes them once you confirm (`--yes`
-  skips the question) and prints what it removed.
-
-The first two exit 2 with a message when the document lies in no Quarto
-project.
-
-The hook reads the paths Quarto passes in its environment, so it runs from
-a Quarto render only. It finds each output's source at the same path under
-the project folder as the output has under the output folder (`output-dir`,
-a website's `_site`, a book's `_book`), and reads each figure from the
-page, embedded in it or linked in the `<document>_files` folder Quarto
-writes beside it, so the page need not embed its resources. It skips, with
-a line saying why, a page made from plain Markdown (`.md`), which runs no
-figtools code, and a PDF that no single document made, such as a book's.
-It fails the render when an output has two sources among `.py`, `.qmd` and
-`.ipynb`, or a page has none at all, and, naming the figure, when a figure
-lost its caption to another output of its cell.
-
-Limits, each stated in the digest itself: a series longer than 5,000
-points is thinned evenly in the store; a large image grid is given by its
-shape and range only; colour or size that varies point by point is not
-decoded. A markdown table over about 600 cells is thinned to its first,
-last and extreme rows and says so, while the CSV keeps every row. Calling
-`set_matplotlib_formats` after `setup()` replaces the formatters that file
-the digest; call `setup()` again after it. In a PDF render, a figure the
-document draws but hides (`output: false`) takes a number though the PDF
-does not show it, a notebook that runs `%reset` itself splits its render in
-two, and figures displayed in a format other than PDF (`fig-format: png`)
-get no digest.
+The digest gives a large image grid by its shape and range only, and does
+not decode colour or size that varies point by point. It says so where
+either happens.
 
 ## Working with coding agents
 
@@ -448,14 +326,13 @@ whether a figure reads well:
   Before writing figure code, read the output of `uv run python -m figtools`.
   ```
 
-- `collisions`, `save` and `fig-check` turn "is this figure readable?" into
-  a check with an exit code, so an agent fixes overlaps until the check
-  passes, without looking at the figure after every change.
-- The digest lets an agent read the numbers a figure shows, from a saved
-  figure's companion or from a render's `outputs.md`, so the prose it
-  writes about a figure rests on the figure's values rather than on values
-  read off its pixels, and the companion's source line takes it to the code
-  that drew the figure.
+- `collisions` and `save` turn "is this figure readable?" into a check that
+  passes or fails, so an agent fixes overlaps until it passes, without
+  looking at the figure after every change.
+- The digest lets an agent read the numbers a figure shows from its
+  companion, so the prose it writes about a figure rests on the figure's
+  values rather than on values read off its pixels, and the companion's
+  source line takes it to the code that drew the figure.
 - Errors name the function and the fix, which an agent can act on
   directly.
 
@@ -565,25 +442,19 @@ such as a scale shared across figures, is never moved. A rule's label that
 then does not fit on its usual side goes to the other side of the rule, or
 stays outside the panel for the check to report.
 
-**A captioned figure cell shows the figure and nothing else.** In a Jupyter
-or Quarto document, a cell displays the value of its last statement when
-that statement is an expression. A bare matplotlib call such as
-`ax.set_xlabel(...)` returns an object that is then displayed as a second
-output, and so is a table. Quarto numbers the figure and that output as
-subfigures (a) and (b), gives the caption to the second output, and leaves
-the figure without one. The drawing helpers and `save` return values that
+**In a notebook, a figure cell shows the figure and nothing else.** A
+notebook displays the value of a cell's last statement, so a cell ending on
+a bare matplotlib call such as `ax.set_xlabel(...)` prints the object it
+returns under the figure. The drawing helpers and `save` return values that
 a notebook displays as nothing, so a cell may end on one of them; `panels`
 and `collisions` return values a notebook shows. End any other figure cell
-with `plt.show()`, and give tables cells of their own. The digest's Quarto
-hook fails the render and names any figure whose caption another output
-took over.
+with `plt.show()`.
 
 **`setup` changes the whole process.** It sets matplotlib's rcParams
-globally, replaces the linear scale with one that applies the whole-number
-tick rule to every axes created afterwards by any library, and in a
-notebook kernel wraps the formatters that display figures. Code that shares
-a process with other plotting can use `with ft.style():` instead, which
-applies the same inside the block and undoes it on leaving.
+globally, and replaces the linear scale with one that applies the
+whole-number tick rule to every axes created afterwards by any library.
+Code that shares a process with other plotting can use `with ft.style():`
+instead, which applies the same inside the block and undoes it on leaving.
 
 **Data in any array form.** The helpers convert their data with
 `np.asarray`, so lists, NumPy arrays, pandas Series and Polars columns all
@@ -620,8 +491,6 @@ work as they are.
 | `BASE_SIZE` | The default base type size, 11 points. |
 | `__version__` | The installed version. |
 | `figtools.digest` | Reads and writes the digest; `describe(fig)` returns a live figure's digest, `find_companion(pdf)` the companion of a saved figure. |
-| `fig-check` | The command that checks every figure in a folder of documents. |
-| `render-digest` | The command that reads digests back, runs the Quarto hook and prunes stale digests. |
 | `python -m figtools` | Prints the usage guide; `python -m figtools readme` prints this README. |
 
 The drawing helpers return what they drew (lines, labels, bands, markers)
