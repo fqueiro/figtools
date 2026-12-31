@@ -114,6 +114,9 @@ from typing import NamedTuple
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.backend_bases import FigureCanvasBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.layout_engine import PlaceHolderLayoutEngine
 from matplotlib.transforms import Bbox, TransformNode
 from numpy.typing import ArrayLike
 
@@ -3142,7 +3145,15 @@ _quiet = weakref.WeakSet()
 
 
 def _draw_quietly(fig):
-    """Draw `fig` without the warnings of `_warn_astray`."""
+    """Draw `fig` without the warnings of `_warn_astray`.
+
+    A figure outside pyplot has a bare canvas, which draws nothing and has
+    no renderer to measure text with. One made without pyplot starts so, and
+    from matplotlib 3.11 one that is closed becomes so, as a notebook closes
+    each figure once it has shown it. It gets the Agg canvas, matplotlib's
+    own for images."""
+    if type(fig.canvas) is FigureCanvasBase:
+        FigureCanvasAgg(fig)   # sets itself as the figure's canvas
     _quiet.add(fig)
     try:
         fig.canvas.draw()
@@ -4135,21 +4146,19 @@ def _in_library(frame):
     return any(real.startswith(root + os.sep) for root in _library_roots())
 
 
-@contextlib.contextmanager
-def _keep_layout(fig):
-    """Leave a figure drawn without a layout engine without one.
+def _hold_layout(fig):
+    """Have a figure without a layout engine keep the axes boxes placed by
+    hand (`layout='none'`), by giving it the engine that does nothing.
 
-    Saving switches the engine off and then restores it, and matplotlib
-    restores "none" by reading the default, which `setup()` points at
-    constrained layout: a figure whose axes box was placed by hand
-    (`layout='none'`) would have it re-laid out on every later draw.
+    Writing an image of a figure, by `save`, `savefig` or a notebook
+    displaying it, switches the engine off and then puts it back. Matplotlib
+    puts "none" back by reading the default, which `setup` points at
+    constrained layout, so every later draw would lay the boxes out anew.
+    An engine is put back as itself.
     """
-    engine = fig.get_layout_engine()
-    try:
-        yield
-    finally:
-        if engine is None and fig.get_layout_engine() is not None:
-            fig.set_layout_engine('none')
+    if fig.get_layout_engine() is None:
+        fig.set_layout_engine(PlaceHolderLayoutEngine(adjust_compatible=True,
+                                                      colorbar_gridspec=True))
 
 
 def _note_creation(fig):
@@ -4160,18 +4169,10 @@ def _note_creation(fig):
     hooks (`setup` adds it). Only the frame's place is kept; `save` looks a
     notebook cell up in its document when it writes the companion.
 
-    A figure created without a layout engine also has its canvas keep it
-    without one (`_keep_layout`) whoever writes an image of it, `savefig` or
-    a notebook displaying it, so the box is still the one placed by hand
-    when `save` is called afterwards."""
-    if fig.get_layout_engine() is None:
-        write = fig.canvas.print_figure
-
-        def print_figure(*args, **kw):
-            with _keep_layout(fig):
-                return write(*args, **kw)
-
-        fig.canvas.print_figure = print_figure
+    The figure's layout is held here too (`_hold_layout`), since a notebook
+    may display the figure, or the code write it with `savefig`, before
+    `save` is called."""
+    _hold_layout(fig)
     frame = sys._getframe(1)
     while frame is not None and _in_library(frame):
         frame = frame.f_back
@@ -4375,6 +4376,7 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
                          f'targets out to write paper, slides and every '
                          f'target widths names')
     w0, h0 = fig.get_size_inches()
+    _hold_layout(fig)   # before the fingerprint, which the engine is part of
     # Taken before any resizing, from the figure as the document left it. The
     # digest is read once, from the figure as handed over, so the companion
     # is the same whether or not the PDFs were current; nothing it holds
@@ -4430,7 +4432,7 @@ def save(fig, path, targets=None, widths=None, retouch=False, digest=None, png=N
             # `_writing`), so the files show what passed.
             _writing.add(fig)
             try:
-                with mpl.rc_context({'savefig.bbox': 'standard'}), _keep_layout(fig):
+                with mpl.rc_context({'savefig.bbox': 'standard'}):
                     if not image_current:
                         fig.savefig(image, dpi=png, metadata=(
                             {_FINGERPRINT_KEY: image_key} if image_key else None))

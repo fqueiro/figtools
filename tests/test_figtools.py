@@ -790,21 +790,74 @@ def test_save_keeps_an_axes_box_placed_by_hand(tmp_path, build):
     plt.close(fig)
 
 
-def test_displaying_a_figure_keeps_an_axes_box_placed_by_hand(tmp_path):
+@pytest.mark.parametrize('closed', [False, True])
+def test_displaying_a_figure_keeps_an_axes_box_placed_by_hand(tmp_path, closed):
     """A notebook displays a figure by writing an image of it, as `savefig`
-    does, which switches the layout engine off and back on as `save` does.
-    The box must still be the one placed when `save` is called after it."""
+    does, which switches the layout engine off and back on as `save` does,
+    then closes it, and may display it again. The box must still be the one
+    placed when `save` is called after it."""
     ft.setup()
     fig, ax = plt.subplots(figsize=(5.9, 2.2), layout='none')
     fig.subplots_adjust(left=0.1, right=0.85, bottom=0.2, top=0.95)
     ax.plot([0, 1], [0, 1])
     box = ax.get_position().bounds
     fig.canvas.print_figure(io.BytesIO(), format='png', bbox_inches='tight')
+    if closed:
+        plt.close(fig)
+        fig.canvas.print_figure(io.BytesIO(), format='png', bbox_inches='tight')
     fig.savefig(tmp_path / 'plain.png')
     ft.save(fig, tmp_path / 'f')
     fig.canvas.draw()
     assert ax.get_position().bounds == box
     plt.close(fig)
+
+
+def _crowded_figure():
+    fig, ax = plt.subplots(figsize=(5.9, 3.0))
+    for y in (0.50, 0.51, 0.90):
+        ax.plot([2000, 2010], [0.2, y], label=f'series {y:.2f}')
+    ft.label_lines(ax)
+    return fig
+
+
+def test_a_closed_figure_is_checked_and_saved_as_an_open_one(tmp_path):
+    """From matplotlib 3.11 closing a figure takes away the canvas that
+    draws it, and a notebook closes each figure once it has shown it. Its
+    labels are still placed, measured and refused as an open figure's."""
+    ft.setup()
+    opened, closed = _crowded_figure(), _crowded_figure()
+    plt.close(closed)
+    assert ft.collisions(opened) == ft.collisions(closed) == []
+    ft.save(opened, tmp_path / 'opened')
+    ft.save(closed, tmp_path / 'closed')
+    for name in ('', '_slides'):
+        a, b = ((tmp_path / f'{stem}{name}.pdf').stat().st_size for stem in ('opened', 'closed'))
+        assert abs(a - b) < 200   # the same drawing, but for the file's own entries
+    closed.text(1.2, 0.5, 'off the edge')
+    with pytest.raises(RuntimeError, match='runs off'):
+        ft.save(closed, tmp_path / 'bad')
+    plt.close(opened)
+
+
+def test_a_figure_pickled_after_closing_reopens_and_saves(tmp_path):
+    ft.setup()
+    fig = _crowded_figure()
+    plt.close(fig)
+    ft.save(fig, tmp_path / 'f', retouch=True)
+    again = ft.load(tmp_path / 'f.pkl')
+    assert ft.collisions(again) == []
+    ft.save(again, tmp_path / 'again')
+
+
+def test_a_figure_made_without_pyplot_is_checked_and_saved(tmp_path):
+    ft.setup()
+    fig = matplotlib.figure.Figure(figsize=(5.9, 3.0))
+    ax = fig.subplots()
+    ax.plot([2000, 2010], [0, 1], label='a')
+    ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    ft.save(fig, tmp_path / 'f')
+    assert (tmp_path / 'f.pdf').exists()
 
 
 def test_dotplot_keeps_a_limit_set_before_it():

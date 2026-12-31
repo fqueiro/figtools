@@ -39,6 +39,9 @@ steps to take, below.
   working directory that holds it, during a Quarto render too, where the
   document Quarto named used to be the only one searched. A cell that two
   files of the folder share gets no `source:` line.
+- `collisions` and `save` take a figure that has been closed, as a notebook
+  closes each figure once it has shown it, and one made without pyplot. On
+  matplotlib 3.11 they raised `this backend exposes no renderer`.
 - A figure whose axes box is placed by hand (`layout='none'`) keeps it when
   a script writes it with matplotlib's own `savefig` before `save`, as it
   does when a notebook displays it.
