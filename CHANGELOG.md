@@ -25,17 +25,19 @@ of displayed figures, the commands `render-digest` and `fig-check`, and
 - `label_lines` ends the panel where the data end, not where the last
   labelled line does: a scatter, a band, a bar or an unlabelled line that
   runs further is no longer cut off. Panels sharing the x-axis end at the
-  data of the longest, whichever is labelled first. Limits widened by
-  `set_xticks` or `set_xbound` after the call are kept, as are those of an
-  equal aspect.
+  data of the longest, whichever is labelled first. An x-axis widened by
+  the ticks you choose stays so, as do the limits of an equal aspect. A
+  point at 0 on a log axis, which is not drawn, no longer moves the end.
 - An axis goes on autoscaling after a helper has made room on it. A rule's
   or a shaded period's label, or names inside the panel, used to fix the
   limits, so a taller series drawn next, or in the next panel of a shared
-  axis, was cut off.
+  axis, was cut off. As in matplotlib alone, y ticks that widen the axis
+  therefore go after everything plotted.
 - The room made at the top for the name of a shaded period or a vertical
   rule over dense data is what the name takes. It was measured before the
   axis had scaled to the data, and could leave the axis many times as tall
-  as they are.
+  as they are. Room is also made over bars and markers, and enough of it on
+  a log axis, where `save` refused the figure.
 - The gap between a line's end and its label holds when the x-range changes
   after `label_lines`, whose labels are now placed anew across the panel as
   well as up it: their column is set with `x`, not by moving them.
@@ -48,10 +50,15 @@ of displayed figures, the commands `render-digest` and `fig-check`, and
 
 - Tick labels, axis labels, titles and figure-level text printed over one
   another or over a label, as `'text/text'`: the years of an axis at a
-  slide's size, the titles of neighbouring panels. Texts are compared line
-  by line and by the size of their letters, slanted ones along their slant.
+  slide's size, the titles of neighbouring panels, the ticks of an inset or
+  a secondary axis. Two texts are reported when their letters overlap, or
+  when they stand on one line with less than half a space between them.
 - A fit whose axis was made logarithmic after it was drawn, as
   `'fit/scale'`.
+
+It no longer refuses one for text matplotlib does not draw, such as a note
+at a point outside the panel, nor for a secondary axis, whose tick labels
+were taken for one block of text.
 
 ### Errors where a figure was wrong
 
@@ -78,8 +85,9 @@ of displayed figures, the commands `render-digest` and `fig-check`, and
   or the name, and NA for a bar that is missing or left out by `errorevery`.
   `shade` names a period between two categories, which raised, and puts the
   name in its middle on an axis pandas drew.
-- `save` kept a PDF as current when the code of a tick formatter, or of a
-  scale's function, had changed. A figure carrying code of your own is now
+- `save` kept a PDF as current when the code of a tick formatter, of a
+  scale's function or of a function called on a change of limits had
+  changed. A figure carrying code of your own is now
   written every time. One with categories on an axis is left as it is when
   current on Python 3.14 too.
 

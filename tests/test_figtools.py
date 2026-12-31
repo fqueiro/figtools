@@ -1894,6 +1894,28 @@ def test_code_of_the_users_is_known_behind_a_cache_and_from_a_notebook(monkeypat
         plt.close(fig)
 
 
+def test_a_figure_that_calls_code_of_the_users_is_written_every_time():
+    """A function called when a limit changes, as in matplotlib's example of
+    two scales, does not go into the figure's pickle, though it may set what
+    the figure shows. Matplotlib's own, and figtools', are no reason."""
+    ft.setup()
+    fig = _small_figure()
+    ax = fig.axes[0]
+    ft.refline(ax, 0.5, 'rule')
+    twin = ax.twinx()
+    assert ft._figure_fingerprint(fig) is not None
+
+    def follow(ax):
+        twin.set_ylim(*(2 * v for v in ax.get_ylim()))
+
+    for call in (follow, functools.partial(follow)):
+        cid = ax.callbacks.connect('ylim_changed', call)
+        assert ft._figure_fingerprint(fig) is None
+        ax.callbacks.disconnect(cid)
+        assert ft._figure_fingerprint(fig) is not None
+    plt.close(fig)
+
+
 @pytest.mark.parametrize('draw', [
     lambda ax: ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1)),
     lambda ax: ax.yaxis.set_major_formatter('{x:.1f}'),
@@ -3640,7 +3662,12 @@ def test_label_lines_ends_the_panel_where_the_data_do(more, side, first):
     lambda ax: ft.refline(ax, 5, 'target'),
     lambda ax: ax.vlines(2040, 0, 1, transform=ax.get_xaxis_transform()),
     lambda ax: ax.axvspan(2015, 2040),
-], ids=['labelled rule', 'strokes', 'stripe', 'refline', 'vertical stroke', 'span'])
+    lambda ax: ax.axline((2000, 1), slope=0.2, label='trend'),
+    lambda ax: ax.add_artist(matplotlib.patches.ConnectionPatch(
+        (2010, 5), (0.9, 0.9), 'data', 'axes fraction', axesA=ax, axesB=ax.figure.axes[1],
+        arrowstyle='->', in_layout=False)),
+], ids=['labelled rule', 'strokes', 'stripe', 'refline', 'vertical stroke', 'span', 'slanted rule',
+        'arrow to another panel'])
 @pytest.mark.parametrize('where', ['same panel', 'panel sharing x', 'second axis'])
 def test_what_crosses_the_panel_does_not_move_its_end(across, where, tmp_path):
     """Drawn in shares of the panel, it reaches the panel's edge wherever
@@ -3707,6 +3734,140 @@ def test_limits_the_author_widens_after_labelling_are_kept():
     ax.set_xticks([2000, 2010, 2030])
     ft.label_lines(ax)
     assert _limits(fig, ax)[1] == pytest.approx(2020.24)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('later', [
+    lambda ax: None,
+    lambda ax: ft.shade(ax, 2008, 2010, 'crisis'),
+    lambda ax: ax.scatter(2009, 2),
+], ids=['nothing', 'a period', 'a point'])
+def test_ticks_the_author_chose_are_still_reached_after_another_series(later):
+    """Matplotlib widens the limits to ticks when they are chosen, and
+    forgets it when the next series is drawn. Those chosen before the labels
+    hold the other end of the panel, those chosen after both."""
+    ft.setup()
+    for before, ticks, ends in ((True, [1980, 2000, 2030], (1980, 2020.24)),
+                                (False, [1980, 2000, 2030], (1980, 2030)),
+                                (False, [2005, 2015], (1999, 2020.24))):
+        fig, ax = plt.subplots()
+        ax.plot([2000, 2020], [0, 10], label='series')
+        if before:
+            ax.set_xticks(ticks)
+        ft.label_lines(ax)
+        if not before:
+            ax.set_xticks(ticks)
+        later(ax)
+        for _ in range(3):
+            fig.canvas.draw()
+            assert ax.get_xlim() == pytest.approx(ends, abs=0.01)
+        plt.close(fig)
+    fig, ax = plt.subplots()   # labelled on both sides, the ticks chosen before hold neither
+    ax.plot([2000, 2020], [0, 10], label='series')
+    ax.set_xticks([1980, 2000, 2030])
+    ax.tick_params(labelleft=False)
+    ft.label_lines(ax, texts=['10'])
+    ft.label_lines(ax, side='left')
+    later(ax)
+    for _ in range(3):
+        fig.canvas.draw()
+        assert ax.get_xlim() == pytest.approx((1999.76, 2020.24), abs=0.01)
+    plt.close(fig)
+
+
+def test_a_zero_on_a_log_axis_does_not_move_the_panels_end():
+    """The axis has no place for it, and puts it a thousand decades left."""
+    ft.setup()
+    age = np.arange(101)
+    for side, end in (('right', 105.7), ('left', 0.946)):
+        fig, ax = plt.subplots()
+        first = 0 if side == 'right' else 1   # a line cannot be labelled at a start not shown
+        ax.plot(age[first:], 10 + np.sqrt(age[first:]), label='series')
+        ax.scatter([0, 1, 10], [10, 11, 13])
+        ax.set_xscale('log')
+        ax.tick_params(labelleft=False)
+        with warnings.catch_warnings():
+            warnings.filterwarnings('error', message='Attempt to set non-positive')
+            ft.label_lines(ax, side=side)
+            for _ in range(2):
+                fig.canvas.draw()
+                assert ax.get_xlim()[side == 'right'] == pytest.approx(end, rel=0.01)
+        plt.close(fig)
+
+
+def test_axes_sharing_x_with_margins_of_their_own_end_at_the_data():
+    ft.setup()
+    year = np.arange(1990, 2021)
+    fig, left = plt.subplots()
+    left.bar(year, 0 * year + 1, color='0.9')
+    right = left.twinx()
+    right.margins(x=0)
+    right.set_yticks([])
+    right.plot(year, year, label='series')
+    ft.label_lines(right)
+    ends = [_limits(fig, right)[1]]
+    left.plot(year, 0 * year + 0.5, color='k')
+    ends += [_limits(fig, right)[1] for _ in range(2)]
+    assert ends == pytest.approx([ends[0]] * 3) and 2020.4 < ends[0] < 2021
+    plt.close(fig)
+
+
+def test_a_longer_series_costs_label_lines_no_more_measuring(monkeypatch):
+    """The two ends of a line are what is placed on the panel: every point
+    of it, for every panel sharing the axis, made a grid of daily series six
+    times as slow to draw."""
+    ft.setup()
+    calls = []
+    plain = ft._x_frac
+    monkeypatch.setattr(ft, '_x_frac', lambda ax, x: calls.append(x) or plain(ax, x))
+    counts = []
+    for n in (20, 5000):
+        fig, axes = plt.subplots(1, 3, sharex=True)
+        for ax in axes:
+            ax.plot(np.linspace(0, 1, n), np.linspace(0, 1, n), label='series')
+            ft.label_lines(ax)
+        calls.clear()
+        fig.canvas.draw()
+        counts.append(len(calls))
+        plt.close(fig)
+    assert counts[0] == counts[1] < 200
+
+
+def test_room_for_a_rules_label_cuts_nothing_off_under_an_equal_aspect(tmp_path):
+    """Matplotlib took the room made at the top back from both ends, at each
+    draw, and the bottom of the data with it."""
+    ft.setup()
+    x = np.linspace(0, 1, 41)
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    ax.scatter(x, x ** 1.3, s=10)
+    ft.refline(ax, 1.05, 'cap')
+    ax.axis('equal')
+    for width in (5.9, 4.1, 5.9):
+        fig.set_size_inches(width, width * 0.61)
+        for _ in range(3):
+            assert _limits(fig, ax)[2] < 0
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax, t: (ax.plot(t, np.exp(0.08 * (t - 1960))), ax.set_yscale('log'),
+                   ft.shade(ax, 2012, 2019, 'Euro crisis')),
+    lambda ax, t: (ax.hist(np.random.default_rng(1).normal(size=5000), 40, color='0.75'),
+                   ft.refline(ax, 0, 'cutoff', axis='x')),
+    lambda ax, t: (ax.bar(t, 100 + 3 * np.sin(t), color='0.75'),
+                   ft.shade(ax, 2007.5, 2012.5, 'crisis years')),
+    lambda ax, t: (ax.plot(t, 0 * t, 'o', color='0.4'), ax.plot(t, 0 * t + 1, 'o', ms=9, color='0.4'),
+                   ft.shade(ax, 2007.5, 2012.5, 'crisis years')),
+], ids=['a log axis', 'a histogram', 'bars', 'markers'])
+def test_a_label_gets_its_room_over_whatever_is_drawn(draw, tmp_path):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    draw(ax, np.arange(1960, 2021))
+    assert len(ft.save(fig, tmp_path / 'f')) == 2
+    ax.set_ylim(auto=True)
+    before = ax.get_ylim()[1]
+    ax.autoscale_view()
+    assert before >= ax.get_ylim()[1]
     plt.close(fig)
 
 
@@ -3905,13 +4066,15 @@ def test_text_over_text_is_reported_where_the_letters_share_ink(draw, width):
             canvas = matplotlib.backends.backend_agg.RendererAgg(
                 int(fig.bbox.width), int(fig.bbox.height), fig.dpi)
             text.draw(canvas)
-            ink.append(np.asarray(canvas.buffer_rgba())[..., 3] > 90)
+            ink.append(np.asarray(canvas.buffer_rgba())[..., 3] > 127)
     assert len(ink) > 5
 
     def shared(apart):
-        """The most pixels two texts share when one is moved up to `apart` sideways."""
-        return max(int((a & np.roll(b, k, axis=1)).sum())
-                   for a, b in combinations(ink, 2) for k in range(-apart, apart + 1))
+        """The most pixels two texts share when one is moved up to `apart`
+        sideways, a single row of them, where letters touch, apart."""
+        both = [a & np.roll(b, k, axis=1) for a, b in combinations(ink, 2)
+                for k in range(-apart, apart + 1)]
+        return max(int(m.sum()) for m in both if apart or m.any(axis=1).sum() != 1)
 
     if reported:
         assert shared(3) > 0, reported
@@ -3957,6 +4120,122 @@ def test_text_that_is_not_drawn_is_over_nothing():
     plt.close(fig)
 
 
+def _corner(ax, y, **scale):
+    """Both axes start at a labelled tick, in the panel's corner."""
+    ax.set(**scale)
+    ax.set_xlim(2000 if not scale else 1, 2020 if not scale else 1e4)
+    ax.set_ylim(*y)
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax: (_corner(ax, (1000, 5000)), ax.yaxis.set_major_formatter('{x:,.0f}')),
+    lambda ax: (_corner(ax, (1000, 5000)), ax.yaxis.set_major_formatter(r'\${x:,.0f}')),
+    lambda ax: _corner(ax, (1e-4, 1), xscale='log', yscale='log'),
+    lambda ax: ax.set_xticks(range(5), ['Gypsum', 'Paper', 'Glass', 'Quarry', 'Jute']),
+], ids=['thousands', 'dollars', 'powers of ten', 'letters with tails'])
+@pytest.mark.parametrize('width', [5.9, 4.1])
+def test_labels_that_meet_only_by_their_boxes_are_not_reported(draw, width):
+    """The room for a comma's tail lies under every digit of 1,000, and that
+    for an exponent over the whole of 10⁰."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(width, 0.61 * width))
+    draw(ax)
+    assert _texts_reported(fig) == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize(('width', 'years', 'reported'), [
+    (4.1, 11, True), (5.9, 16, True), (4.1, 9, False), (5.9, 13, False)])
+def test_years_with_no_space_between_them_are_reported(width, years, reported):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(width, 0.61 * width))
+    ax.set_xticks(range(years), range(2000, 2000 + years))
+    ax.set_yticks([])
+    assert bool(_texts_reported(fig)) == reported
+    plt.close(fig)
+
+
+def test_ticks_and_notes_that_are_not_drawn_are_not_measured():
+    """A tick hidden whole keeps labels that say they are visible, and a
+    note at a point outside the panel is left out by matplotlib."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    ax.bar(range(2000, 2021), range(21))
+    ax.set_xticks(range(2000, 2021))
+    for i, tick in enumerate(ax.xaxis.get_major_ticks()):
+        tick.set_visible(i % 5 == 0)
+    for x in range(2000, 2021):
+        ax.annotate(f'year {x}', (x, 5), xytext=(3, 30), textcoords='offset points')
+        ax.text(x, 5, f'{x}', clip_on=True)
+    ax.set_xlim(2009.5, 2010.5)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+def test_axes_laid_over_others_print_the_shared_labels_once():
+    ft.setup()
+    fig = plt.figure(figsize=(5.9, 3.6))
+    a = fig.add_subplot(111)
+    b = fig.add_subplot(111, sharex=a, frameon=False)
+    a.plot([2000, 2010], [0, 10])
+    b.plot([2000, 2010], [0, 100])
+    b.yaxis.tick_right()
+    b.grid(False)
+    assert _texts_reported(fig) == []
+    fig.text(0.5, 0.5, 'one')
+    fig.text(0.501, 0.5, 'one')   # not the same place
+    assert _texts_reported(fig) == ["'one' over 'one'"]
+    plt.close(fig)
+
+
+def test_insets_secondary_axes_and_subfigures_are_read():
+    ft.setup()
+
+    def secondary(step):
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        ax.plot(range(10), label='series')
+        ft.label_lines(ax)
+        ft.refline(ax, 4, 'average')
+        top = ax.secondary_xaxis('top', functions=(lambda x: x * 1e3, lambda x: x / 1e3))
+        top.set_xticks(np.arange(0, 9001, step))
+        return fig
+
+    def inset(step):
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        ax.plot(range(10))
+        small = ax.inset_axes([0.1, 0.6, 0.3, 0.3])
+        small.plot([2000, 2020], [0, 1])
+        small.set_xticks(range(2000, 2021, step))
+        return fig
+
+    def subfigures(words):
+        fig = plt.figure(figsize=(5.9, 3))
+        for sub in fig.subfigures(1, 2):
+            sub.subplots().plot(range(10))
+            sub.suptitle(words)
+        return fig
+
+    for make, clear, crowded in ((secondary, 3000, 500), (inset, 10, 2),
+                                 (subfigures, 'Wages', 'Employment in manufacturing firms')):
+        fig = make(clear)
+        assert ft.collisions(fig) == []
+        plt.close(fig)
+        fig = make(crowded)
+        assert _texts_reported(fig)
+        plt.close(fig)
+
+
+def test_a_text_over_the_foot_of_an_equation_is_reported():
+    ft.setup()
+    fig = plt.figure(figsize=(5.9, 3.6))
+    fig.text(0.2, 0.5, r'$\sum_{i=1}^{N} \frac{y_i}{N_i}$')
+    below = fig.text(0.2, 0.5 - 5 / 72 / 3.6, 'mean of the N', va='top')
+    assert len(_texts_reported(fig)) == 1
+    below.set_y(0.5 - 14 / 72 / 3.6)
+    assert _texts_reported(fig) == []
+    plt.close(fig)
+
+
 def test_the_labels_of_a_3d_axis_are_measured():
     ft.setup()
     fig = plt.figure(figsize=(4.1, 3))
@@ -3971,7 +4250,7 @@ def test_the_labels_of_a_3d_axis_are_measured():
 def test_save_refuses_a_size_at_which_the_axis_runs_together(tmp_path):
     ft.setup()
     fig, ax = plt.subplots(figsize=(5.9, 3.0))
-    ax.plot([f'{y}h{h}' for y in range(2006, 2011) for h in (1, 2)], range(10))
+    ax.plot([f'{y}h{h}' for y in range(2006, 2010) for h in (1, 2)], range(8))
     ft.save(fig, tmp_path / 'f', targets=('paper',))
     with pytest.raises(RuntimeError, match=r"slides size.*\n.*text/text +'2006h1' over '2006h2'"):
         ft.save(fig, tmp_path / 'f')

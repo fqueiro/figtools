@@ -94,6 +94,7 @@ scatter included: `setup(digest=False)` turns it off, and
 """
 
 import contextlib
+import copy
 import hashlib
 import importlib.metadata
 import io
@@ -117,7 +118,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.backend_bases import FigureCanvasBase
-from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg
 from matplotlib.layout_engine import PlaceHolderLayoutEngine
 from matplotlib.transforms import AffineDeltaTransform, Bbox, TransformNode
 from numpy.typing import ArrayLike
@@ -1226,6 +1227,12 @@ def _may_move(ax, axis):
     return auto or (fixed and tuple(now) == limits)
 
 
+def _stretched(ax):
+    """Whether matplotlib widens the limits at each draw to keep an equal
+    aspect, as after `ax.axis('equal')`."""
+    return ax.get_aspect() != 'auto' and ax.get_adjustable() == 'datalim'
+
+
 def _set_lim(ax, axis, lo, hi, auto=None):
     """Set the limits of `axis` as a helper, recording them on every axes
     sharing it, so `_may_move` can tell them from limits set by hand.
@@ -1234,7 +1241,11 @@ def _set_lim(ax, axis, lo, hi, auto=None):
     afterwards, here or in a panel sharing the axis, rescales it rather than
     being cut off. Whatever a helper needs of the limits it therefore asks
     for again at each draw; one that sets them once and for all passes
-    `auto` False."""
+    `auto` False. So does every one where an equal aspect sets the limits
+    in turn (`_stretched`), which would take the room made at one end from
+    both, at each draw."""
+    if _stretched(ax):
+        auto = False
     if axis == 'x':
         ax.set_xlim(lo, hi, auto=auto)
     else:
@@ -1257,11 +1268,49 @@ def _widened_by_hand(ax):
     limits, _ = getattr(ax, '_figtools_xlim', (now, False))
     if sorted(now) == sorted(limits):
         return False
-    ax.autoscale_view(scalex=True, scaley=False)
-    if sorted(ax.get_xlim()) == sorted(now):
-        return False
-    ax.set_xlim(now, auto=None)
+    # Of axes sharing x, with margins of their own, any may have scaled it.
+    for a in ax.get_shared_x_axes().get_siblings(ax):
+        if _autoscaled(a) == sorted(now):
+            return False
     return True
+
+
+def _autoscaled(ax):
+    """The x-limits autoscaling would give, in order, the limits left as
+    they are."""
+    now = ax.get_xlim()
+    ax.autoscale_view(scalex=True, scaley=False)
+    then = sorted(ax.get_xlim())
+    ax.set_xlim(now, auto=None)
+    return then
+
+
+def _hold_ticks(ax, side):
+    """Remember, as `label_lines` starts on one `side`, whether ticks the
+    author chose hold the panel's other end past the data: matplotlib
+    forgets that when the next series is drawn."""
+    held = getattr(ax, '_figtools_held', None)
+    if held is None:
+        (left, right), (lo, hi) = ax.get_xlim(), _autoscaled(ax)
+        if left > right:
+            lo, hi = hi, lo
+        along = partial(_x_frac, ax)
+        held = {'left': left if along(left) < along(lo) - 1e-6 else None,
+                'right': right if along(right) > along(hi) + 1e-6 else None}
+    ax._figtools_held = {**held, side: None, 'ticks': ax.xaxis.get_major_locator()}
+
+
+def _held_to(ax, side):
+    """The x value ticks chosen by the author hold one end of the panel to,
+    or None: those chosen before the labels, on the side without any, and
+    those chosen since, on both."""
+    held = ax._figtools_held
+    ticks = ax.xaxis.get_major_locator()
+    since = ticks is not held['ticks'] and isinstance(ticks, mpl.ticker.FixedLocator)
+    ends = _ends(ax, ticks.locs) if since else []
+    if not ends:
+        return held[side]
+    return (max if side == 'right' else min)(ends, key=partial(_x_frac, ax))
 
 
 def _in_data(transform, ax):
@@ -1276,6 +1325,8 @@ def _line_x(ax, line):
     one shifted by some pixels, as lines are moved apart, is where its data
     are."""
     transform = line.get_transform()
+    if isinstance(line, mpl.lines.AxLine):   # a slanted rule, its points of no meaning
+        return np.empty(0)
     xy = np.asarray(line.get_xydata(), float)
     if _in_data(transform, ax):
         if transform is not ax.transData:   # shifted in the data's units
@@ -1283,6 +1334,20 @@ def _line_x(ax, line):
     elif any(transform.contains_branch_seperately(ax.transData)) or _name(line) == 'unlabelled':
         return np.empty(0)
     return xy[np.isfinite(xy).all(axis=1), 0]
+
+
+def _ends(ax, x):
+    """The least and the greatest of the `x` values, of those the axis has a
+    place for: a log axis has none for 0, and would put it far to the left."""
+    x = np.asarray(x, float)
+    x = x[np.isfinite(x)]
+
+    def shown(lo, hi):
+        return tuple(ax.xaxis.limit_range_for_scale(lo, hi)) == (lo, hi)
+
+    if len(x) and not shown(x.min(), x.max()):
+        x = np.array([v for v in np.unique(x) if shown(v, v)])
+    return [float(x.min()), float(x.max())] if len(x) else []
 
 
 # What `_x_reach` found on each axes, kept while the jobs of one draw run: in a
@@ -1293,27 +1358,30 @@ _reached = None
 def _x_reach(ax):
     """The x values the data on `ax` reach, as plotted: the two ends of each
     line, scatter, band, bar, stroke and image, labelled or not, background
-    curves included. Rules, shaded spans and strokes across the panel mark
-    places on it rather than fill it with data, and are left out."""
+    curves included; and, apart, those of the labelled lines alone. Rules,
+    shaded spans, strokes across the panel and arrows mark places on it
+    rather than fill it with data, and are left out."""
     if _reached is not None and ax in _reached:
         return _reached[ax]
-    out = []
+    out, named, labelled = [], [], _plotted_lines(ax)
     for ln in ax.get_lines():
-        x = _line_x(ax, ln) if ln.get_visible() else ()
-        out += [x.min(), x.max()] if len(x) else []
+        ends = _ends(ax, _line_x(ax, ln)) if ln.get_visible() else []
+        out += ends
+        named += ends if ln in labelled else []
     for coll in ax.collections:
         if not coll.get_visible():
             continue
         if _in_data(coll.get_offset_transform(), ax):   # markers, arrows
             at = np.ma.filled(np.ma.asarray(coll.get_offsets(), float), np.nan)
-            at = at[np.isfinite(at).all(axis=1), 0]
-            out += [at.min(), at.max()] if len(at) else []
+            out += _ends(ax, at[np.isfinite(at).all(axis=1), 0])
         elif isinstance(coll.get_offset_transform(), AffineDeltaTransform):
             out += list(ax.dataLim.intervalx)   # `hexbin`, whose cells only the axes know
         elif _in_data(coll.get_transform(), ax):
             out += list(coll.get_datalim(ax.transData).intervalx)
     for pa in ax.patches:
-        if not pa.get_visible():
+        # An arrow's outline, that of one joining two panels above all, is
+        # worked out on the screen, and moves with the limits set from it.
+        if not pa.get_visible() or isinstance(pa, mpl.patches.FancyArrowPatch):
             continue
         if (isinstance(pa, mpl.patches.Rectangle) and not pa.get_angle()
                 and mpl.artist.Artist.get_transform(pa) is ax.transData
@@ -1324,10 +1392,10 @@ def _x_reach(ax):
     for im in ax.images:
         if im.get_visible() and _in_data(im.get_transform(), ax):
             out += list(im.get_extent()[:2])
-    out = [float(x) for x in out if np.isfinite(x)]
+    found = _ends(ax, out), _ends(ax, named)
     if _reached is not None:
-        _reached[ax] = out
-    return out
+        _reached[ax] = found
+    return found
 
 
 def _end_panel(ax, side):
@@ -1344,21 +1412,19 @@ def _end_panel(ax, side):
     everything plotted (`_x_reach`), so a scatter or an unlabelled line that
     runs past the labelled ones is not cut off with them. A limit set by
     hand is the figure's own decision (a horizon drawn past the data) and
-    stays, and so are limits that an equal aspect stretches past the data.
-    Shared x-axes are treated as one: every panel ends where the data of the
-    longest do. The left side is the mirror image.
+    stays, and so do limits that an equal aspect stretches past the data and
+    ends held by ticks the author chose (`_hold_ticks`). Shared x-axes are
+    treated as one: every panel ends where the data of the longest do. The
+    left side is the mirror image.
 
     Run at every draw, since the axis goes on autoscaling: what is plotted
     after the labels moves the end, and brings the padding back with it.
     """
-    if (not _may_move(ax, 'x') or _widened_by_hand(ax)
-            or (ax.get_aspect() != 'auto' and ax.get_adjustable() == 'datalim')):
+    if _stretched(ax) or not _may_move(ax, 'x') or _widened_by_hand(ax):
         return False
     along = partial(_x_frac, ax)
-    shared = ax.get_shared_x_axes().get_siblings(ax)
-    reach = [x for a in shared for x in _x_reach(a)]
-    named = [x for a in shared for ln in _plotted_lines(a) if ln.get_visible()
-             for x in _line_x(a, ln)]
+    found = [_x_reach(a) for a in ax.get_shared_x_axes().get_siblings(ax)]
+    reach, named = ([x for f in found for x in f[k]] for k in (0, 1))
     if not named:   # the lines were hidden or taken off after being labelled
         return False
     if side == 'right':
@@ -1367,11 +1433,15 @@ def _end_panel(ax, side):
     else:
         end, out = min(reach, key=along), -1
         span = along(max(named, key=along)) - along(end)
-    edge = _x_at(ax, along(end) + out * _END_PAD * span)
-    if abs(along(edge) - (side == 'right')) < 1e-6:
-        return False
     left, right = ax.get_xlim()
-    _set_lim(ax, 'x', *((left, edge) if side == 'right' else (edge, right)))
+    edges = {'left': left, 'right': right, side: _x_at(ax, along(end) + out * _END_PAD * span)}
+    for which, farther in (('left', min), ('right', max)):
+        held = _held_to(ax, which)
+        if held is not None:
+            edges[which] = farther(edges[which], held, key=along)
+    if abs(along(edges['left'])) < 1e-6 and abs(along(edges['right']) - 1) < 1e-6:
+        return False
+    _set_lim(ax, 'x', edges['left'], edges['right'])
     return True
 
 
@@ -1384,7 +1454,7 @@ def _left_axis_texts(ax):
     axis.get_majorticklabels()   # matplotlib writes the ticks' texts on asking
     lo, hi = sorted(axis.get_view_interval())
     texts = [tick.label1 for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]
-             if lo <= tick.get_loc() <= hi]
+             if tick.get_visible() and lo <= tick.get_loc() <= hi]
     if axis.get_label_position() == 'left':
         texts.append(axis.label)
     if axis.get_offset_text().get_ha() == 'left':
@@ -1551,6 +1621,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
                 'ax.set_ylabel; or keep the axis and make room for the labels between '
                 'it and the lines with ax.set_xlim(left=...)')
 
+    _hold_ticks(ax, side)
     _end_panel(ax, side)
 
     # A line whose end the limits clip off cannot be labelled at its end:
@@ -1873,19 +1944,34 @@ def _headroom(ax, box, curves, want):
     """Raise the top of the panel until `want` of it is free above the data.
 
     Only used where a label that must sit at a fixed x has no clear height
-    left to occupy: the alternative is printing it over a line. A top set by
-    hand stays, and the label stays on the data for `collisions` to report.
-    Returns whether the limit moved.
+    left to occupy: the alternative is printing it over a line. The data are
+    the curves in the label's column, and then any bar, area or marker the
+    label would still stand on above them. A top set by hand stays, and the
+    label stays on the data for `collisions` to report. Returns whether the
+    limit moved.
     """
     if not _may_move(ax, 'y'):
         return False
-    over = [c[(c[:, 0] >= box.x0 - 0.01) & (c[:, 0] <= box.x1 + 0.01)][:, 1]
-            for c in curves]
-    top = max((float(v.max()) for v in over if len(v)), default=0.0)
+
+    def height(points):
+        inside = (points[:, 0] >= box.x0 - 0.01) & (points[:, 0] <= box.x1 + 0.01)
+        return float(points[inside, 1].max(initial=0.0))
+
+    shapes, markers = _shapes(ax), _marker_boxes(ax)
+    top = max([1 - want, *map(height, curves)])
+    while True:
+        # Where the label will be, in the panel as it is now.
+        place = Bbox.from_extents(box.x0, top, box.x1, top / (1 - want))
+        on = [b.y1 for b in markers if b.overlaps(place)]
+        on += [height(_densify(p)) for s in shapes if _meets(place, s)
+               for p in s[2].to_polygons(closed_only=False)]
+        if max(on, default=0.0) <= top + 1e-9:
+            break
+        top = max(on)
     if top <= 1 - want:
         return False
-    y0, y1 = ax.get_ylim()
-    _set_lim(ax, 'y', y0, y0 + (y1 - y0) * top / (1 - want))
+    # Measured on the panel, so that a log axis gets the same room.
+    _set_lim(ax, 'y', ax.get_ylim()[0], float(_to_data(ax, [(0.0, top / (1 - want))])[0][1]))
     return True
 
 
@@ -3430,10 +3516,11 @@ def _texts_within(artist):
 def _text_blocks(artists):
     """Each of `artists` that draws text inside itself (a key assembled from
     offset boxes, `AnchoredText`, a legend), with those texts. Text, axes
-    and axis artists are left out: their text is measured on its own."""
+    and axis artists are left out: their text is measured on its own. A
+    secondary axis is axes too, though not of the class `Axes`."""
     out = []
     for a in artists:
-        if (isinstance(a, (mpl.text.Text, mpl.axis.Axis, mpl.axes.Axes))
+        if (isinstance(a, (mpl.text.Text, mpl.axis.Axis, mpl.axes._base._AxesBase))
                 or not a.get_visible()):
             continue
         texts = list(_texts_within(a))
@@ -3447,23 +3534,27 @@ def _drawn_texts(fig):
     for figure-level text): annotations, titles, axis labels, offset texts,
     the texts inside keys and legends, and the tick labels inside the view.
     Ticks outside the view exist as artists but are never drawn, so they
-    are skipped."""
-    for t in fig.texts:
-        yield -1, t
-    for _, texts in _text_blocks([*fig.artists, *fig.legends]):
-        for t in texts:
+    are skipped. The text of a subfigure is the figure's, and that of an
+    inset or a secondary axis its panel's."""
+    figures = [fig]
+    for f in figures:
+        figures += f.subfigs
+        for t in [*f.texts, *(t for _, ts in _text_blocks([*f.artists, *f.legends]) for t in ts)]:
             yield -1, t
-    for n, ax in enumerate(fig.axes):
-        if not ax.get_visible():
-            continue
-        for a in ax.get_children():
-            if isinstance(a, mpl.text.Text):
-                yield n, a
-        for _, texts in _text_blocks(ax.get_children()):
-            for t in texts:
+    for n, panel in enumerate(fig.axes):
+        axes = [panel]
+        for ax in axes:
+            if not ax.get_visible():
+                continue
+            axes += ax.child_axes
+            for a in ax.get_children():
+                if isinstance(a, mpl.text.Text):
+                    yield n, a
+            for _, texts in _text_blocks(ax.get_children()):
+                for t in texts:
+                    yield n, t
+            for t in _axis_texts(ax):
                 yield n, t
-        for t in _axis_texts(ax):
-            yield n, t
 
 
 def _is_shown(text, renderer):
@@ -3480,40 +3571,82 @@ def _is_shown(text, renderer):
     return clip is None or clip.overlaps(mpl.text.Text.get_window_extent(text, renderer))
 
 
-def _text_lines(text, renderer):
-    """The box around the letters of each line of a text, as its four
-    corners in pixels, turned as the text is.
+def _inked(text, canvas):
+    """The pixels a text's letters cover by more than half, drawn alone on
+    `canvas`: the first row and column of the smallest block holding them,
+    and the block. Two texts that touch within a pixel share none.
 
-    Matplotlib measures a text by one upright box around all of it. In such
-    boxes neighbouring slanted labels overlap although their words do not,
-    and so do the quarters of an axis with the years below some of them,
-    whose first lines are clear of one another; and each box keeps room for
-    accents and descenders whether there are any or not. Of the descenders,
-    the tail of a y or a g, the box here holds two fifths: rows may be that
-    close and still read. It gives up a fiftieth of the type size above and
-    below, since letters are measured in whole pixels and a tick label may
-    all but touch the corner of the next axis's."""
-    x, y = text.get_transform().transform((float(text.convert_xunits(text._x)),
-                                           float(text.convert_yunits(text._y))))
-    turn, font = np.deg2rad(text.get_rotation()), text.get_fontproperties()
-    along, up = np.array([np.cos(turn), np.sin(turn)]), np.array([-np.sin(turn), np.cos(turn)])
-    spare = 0.02 * renderer.points_to_pixels(text.get_fontsize())
-    out = []
-    for line, _, *start in text._get_layout(renderer)[1]:
-        if line.strip():
-            foot = np.ravel(start) + (x, y)   # from matplotlib 3.11 `start` is a pair in itself
-            words, math_ = text._preprocess_math(line)
-            w, h, d = renderer.get_text_width_height_descent(words, font, math_)
-            low, high = foot + (spare - 0.4 * d) * up, foot + (h - d - spare) * up
-            out.append([low, low + w * along, high + w * along, high])
-    return out
+    The letters settle what boxes around them cannot. Every box keeps room
+    for accents and tails whether there are any or not, that of 1,000 for
+    the comma's under every digit, so boxes meet where nothing does, as at
+    the corner two axes start from; and measured any smaller they would let
+    through rows that do overprint."""
+    bare = copy.copy(text)
+    bare._bbox_patch = None   # the frame or the halo round them is not letters
+    bare.set_path_effects([])
+    bare.set_color('black')
+    bare.set_alpha(None)
+    canvas.clear()
+    mpl.text.Text.draw(bare, canvas)
+    ink = np.asarray(canvas.buffer_rgba())[..., 3] > 127
+    rows, cols = np.flatnonzero(ink.any(axis=1)), np.flatnonzero(ink.any(axis=0))
+    if not len(rows):
+        return 0, 0, np.zeros((0, 0), bool)
+    return rows[0], cols[0], ink[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].copy()
+
+
+def _overlap(a, b, least):
+    """Whether two blocks of letters have more than `least` pixels in common,
+    in more than one row and one column: letters that touch may share one,
+    text being drawn at whole pixels."""
+    top, left = max(a[0], b[0]), max(a[1], b[1])
+    bottom = min(a[0] + a[2].shape[0], b[0] + b[2].shape[0])
+    right = min(a[1] + a[2].shape[1], b[1] + b[2].shape[1])
+    if bottom <= top or right <= left:
+        return False
+    one, other = (m[top - r:bottom - r, left - c:right - c] for r, c, m in (a, b))
+    both = one & other
+    return bool(both.sum() > least and min(both.any(axis=0).sum(), both.any(axis=1).sum()) > 1)
+
+
+# The least room between two words on one line, in type sizes: half a space.
+# With less, the years of an axis read as one long number. Letters are up to
+# 3% wider in a PDF than on screen, which it covers as well.
+_WORD_GAP = 0.15
+
+
+def _run_together(a, b, renderer):
+    """Whether two texts stand on one line, level or slanted, with less than
+    `_WORD_GAP` between them."""
+    words = []
+    for t in (a, b):
+        x, y = t.get_transform().transform((float(t.convert_xunits(t._x)),
+                                            float(t.convert_yunits(t._y))))
+        for line, _, *start in t._get_layout(renderer)[1]:
+            if line.strip():   # from matplotlib 3.11 `start` is a pair in itself
+                part, math_ = t._preprocess_math(line)
+                width = renderer.get_text_width_height_descent(part, t.get_fontproperties(), math_)[0]
+                words.append((t, np.ravel(start) + (x, y), width, np.deg2rad(t.get_rotation()),
+                              renderer.points_to_pixels(t.get_fontsize())))
+    for (one, p, w, turn, s), (other, q, v, turned, z) in combinations(words, 2):
+        if one is other or abs(np.sin(turn - turned)) > 0.01 or np.cos(turn - turned) < 0:
+            continue
+        ahead = float((q - p) @ (np.cos(turn), np.sin(turn)))
+        above = float((q - p) @ (-np.sin(turn), np.cos(turn)))
+        size = min(s, z)
+        if abs(above) < 0.3 * size and -v < ahead + _WORD_GAP * size and ahead < w + _WORD_GAP * size:
+            return True
+    return False
 
 
 def _overprinted(fig, renderer):
-    """The pairs of texts printed over each other that `collisions` does not
-    find panel by panel: tick labels, axis labels, titles and figure-level
-    text, among themselves, with the labels in the panels and across panels.
-    Each as (panel, one text, the other)."""
+    """The pairs of texts printed over each other, or run together on one
+    line, that `collisions` does not find panel by panel: tick labels, axis
+    labels, titles and figure-level text, among themselves, with the labels
+    in the panels and across panels. Each as (panel, one text, the other).
+
+    The same words in the same place read as one, and are left out: an axes
+    laid over another for a second scale prints the shared axis again."""
     seen, drawn = set(), []
     for n, t in _drawn_texts(fig):
         if id(t) not in seen and _is_shown(t, renderer):
@@ -3527,29 +3660,27 @@ def _overprinted(fig, renderer):
             inside[id(t)] = n
         if any(getattr(t, '_figtools_left', False) for t in ax.texts):
             margin |= {id(t): n for t in _left_axis_texts(ax)}
-    lines = [_text_lines(t, renderer) for _, t in drawn]
-    whose = [i for i, ls in enumerate(lines) for _ in ls]
-    corners = np.array([c for ls in lines for c in ls]).reshape(-1, 4, 2)
-    low, high = corners.min(axis=1), corners.max(axis=1)
+    size = np.array([renderer.points_to_pixels(t.get_fontsize()) for _, t in drawn])
+    boxes = np.array([mpl.text.Text.get_window_extent(t, renderer).extents
+                      for _, t in drawn]).reshape(-1, 4)
+    room = _WORD_GAP * size.max(initial=0)
+    low, high = boxes[:, :2] - room / 2, boxes[:, 2:] + room / 2
     close = np.triu(((low[:, None] < high) & (high[:, None] > low)).all(axis=2), 1)
-    out, told = [], set()
-    for k, m in np.argwhere(close):
-        i, j = whose[k], whose[m]
-        if i == j or (i, j) in told:
-            continue
+    canvas = RendererAgg(*fig.bbox.size, fig.dpi)
+    letters = cache(lambda i: _inked(drawn[i][1], canvas))
+    out = []
+    for i, j in np.argwhere(close):
         (n, a), (_, b) = drawn[i], drawn[j]
+        if a.get_text() == b.get_text() and np.abs(boxes[i] - boxes[j]).max() < 0.5:
+            continue
         if id(a) in inside and inside[id(a)] == inside.get(id(b)):
             continue
         if any(getattr(s, '_figtools_left', False) and margin.get(id(t)) == inside[id(s)]
                for s, t in ((a, b), (b, a))):
             continue
-        # Two boxes are apart when they are along a side of either.
-        pair = corners[[k, m]]
-        sides = np.concatenate([p[1:3] - p[0:2] for p in pair])
-        shadow = pair @ (sides / np.hypot(*sides.T)[:, None]).T   # (box, corner, side)
-        overlap = (np.minimum(*shadow.max(axis=1)) - np.maximum(*shadow.min(axis=1))).min()
-        if overlap > 0.5:
-            told.add((i, j))
+        # The least that counts is three pixels at the usual type size.
+        if (_run_together(a, b, renderer)
+                or _overlap(letters(i), letters(j), 0.012 * min(size[i], size[j]) ** 2)):
             out.append((n, *(' '.join(t.get_text().split()) for t in (a, b))))
     return out
 
@@ -3566,7 +3697,7 @@ def _axis_texts(ax):
         yield axis.offsetText
         lo, hi = sorted(axis.get_view_interval())
         for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
-            if lo <= tick.get_loc() <= hi:
+            if tick.get_visible() and lo <= tick.get_loc() <= hi:
                 yield tick.label1
                 yield tick.label2
 
@@ -3608,8 +3739,9 @@ def collisions(fig, pad=0.004):
     Tick labels, axis labels, titles and figure-level text are measured
     against one another and against the labels, in the panel or across
     panels: at a slide's size the years of an axis run together, and so do
-    the titles of neighbouring panels. Texts are measured line by line, by
-    the size of their letters, a slanted one along its slant.
+    the titles of neighbouring panels. Two are reported when their letters
+    overlap, or when they stand on one line with less than half a space
+    between them.
 
     A reference rule's label (`refline`) names the rule in place, so one
     that sits outside its panel is reported too: no helper moves a limit
@@ -3650,7 +3782,7 @@ def collisions(fig, pad=0.004):
     found = []
     W, H = fig.bbox.width, fig.bbox.height
     for n, t in _drawn_texts(fig):
-        if not t.get_visible() or not t.get_text().strip():
+        if not _is_shown(t, r):
             continue
         b = mpl.text.Text.get_window_extent(t, r)
         if b.x0 < -0.5 or b.y0 < -0.5 or b.x1 > W + 0.5 or b.y1 > H + 0.5:
@@ -3666,7 +3798,7 @@ def collisions(fig, pad=0.004):
                 found.append((n, 'fit/scale', (f"{helper}'s fit is a straight line in the "
                                                f'values given, drawn on a {scale} scale')))
         inv = ax.transAxes.inverted()
-        texts = [t for t in ax.texts if t.get_visible() and t.get_text().strip()]
+        texts = [t for t in ax.texts if _is_shown(t, r)]
         # Names that are the marks themselves (`label_scatter`) are data:
         # two of them overlapping are overlapping observations, which the
         # figure is supposed to show, and a name sits on lines and markers
@@ -4171,6 +4303,15 @@ class _CanonicalPickler(pickle.Pickler):
             if len(reduced) > 2 and isinstance(reduced[2], dict) and '_parents' in reduced[2]:
                 return (*reduced[:2], {**reduced[2], '_parents': {}}, *reduced[3:])
         if isinstance(obj, mpl.cbook.CallbackRegistry):
+            # It pickles without what it calls, which may set what the figure
+            # shows, as a second scale that follows the limits of the first.
+            for call in [ref() for calls in obj.callbacks.values() for ref in calls.values()]:
+                while isinstance(call, partial):   # matplotlib's own among them
+                    call = call.func
+                call = getattr(call, '__func__', call)
+                call = call if isinstance(call, _BY_NAME) else type(call)
+                if not _is_installed(call):
+                    raise pickle.PicklingError(f'{call.__qualname__} is not library code')
             reduced = obj.__reduce_ex__(_PICKLE_PROTOCOL)
             if len(reduced) > 2 and isinstance(reduced[2], dict) and '_cid_gen' in reduced[2]:
                 return (*reduced[:2], {**reduced[2], '_cid_gen': 0}, *reduced[3:])
