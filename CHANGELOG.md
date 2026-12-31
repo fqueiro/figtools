@@ -1,46 +1,18 @@
 # Changelog
 
-Each release lists first the changes that alter how a figure is drawn, so
-that a project can tell whether upgrading will change its figures, and then
-the steps to upgrade.
+Each release lists first the changes that alter how a figure is drawn, so that a project can tell whether upgrading will change its figures, and then the steps to upgrade.
 
 ## 0.15.0 (unreleased)
 
-A review of the package found figures that came out wrong without an error:
-data cut off, files showing the labels elsewhere than the check had passed
-them, axis labels printed over each other, a wrong slope, wrong names in the
-companion. They are fixed, and some figures change with them. `save` is also
-the one place a figure's values are now recorded: the Quarto hook, the store
-of displayed figures, the commands `render-digest` and `fig-check`, and
-`load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.
+A review of the package found figures that came out wrong without an error: data cut off, files showing the labels elsewhere than the check had passed them, axis labels printed over each other, a wrong slope, wrong names in the companion. They are fixed, and some figures change with them. `save` is also the one place a figure's values are now recorded: the Quarto hook, the store of displayed figures, the commands `render-digest` and `fig-check`, and `load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.
 
 ### Changes that alter figures
 
-- The files show the labels where the check passed them. Labels at the ends
-  of lines, on rules and shaded periods, beside points and in a key were
-  placed again while each file was written, and text measures a little
-  differently in the PDF's renderer and at a PNG's resolution, so a label
-  near its wrapping width could break otherwise there and move those around
-  it, over a line or off the page.
-- `label_lines` ends the panel where the data end, not where the last
-  labelled line does: a scatter, a band, a bar or an unlabelled line that
-  runs further is no longer cut off. Panels sharing the x-axis end at the
-  data of the longest, whichever is labelled first. The limits of an equal
-  aspect stay. A point at 0 on a log axis, which is not drawn, no longer
-  moves the end.
-- An axis goes on autoscaling after a helper has made room on it. A rule's
-  or a shaded period's label, or names inside the panel, used to fix the
-  limits, so a taller series drawn next, or in the next panel of a shared
-  axis, was cut off. As in matplotlib alone, ticks that widen an axis past
-  the data therefore go after everything plotted, shaded periods included.
-- The room made at the top for the name of a shaded period or a vertical
-  rule over dense data is what the name takes. It was measured before the
-  axis had scaled to the data, and could leave the axis many times as tall
-  as they are. Room is also made over bars and markers, and enough of it on
-  a log axis, where `save` refused the figure.
-- The gap between a line's end and its label holds when the x-range changes
-  after `label_lines`, whose labels are now placed anew across the panel as
-  well as up it: their column is set with `x`, not by moving them.
+- The files show the labels where the check passed them. Labels at the ends of lines, on rules and shaded periods, beside points and in a key were placed again while each file was written, and text measures a little differently in the PDF's renderer and at a PNG's resolution, so a label near its wrapping width could break otherwise there and move those around it, over a line or off the page.
+- `label_lines` ends the panel where the data end, not where the last labelled line does: a scatter, a band, a bar or an unlabelled line that runs further is no longer cut off. Panels sharing the x-axis end at the data of the longest, whichever is labelled first. The limits of an equal aspect stay. A point at 0 on a log axis, which is not drawn, no longer moves the end.
+- An axis goes on autoscaling after a helper has made room on it. A rule's or a shaded period's label, or names inside the panel, used to fix the limits, so a taller series drawn next, or in the next panel of a shared axis, was cut off. As in matplotlib alone, ticks that widen an axis past the data therefore go after everything plotted, shaded periods included.
+- The room made at the top for the name of a shaded period or a vertical rule over dense data is what the name takes. It was measured before the axis had scaled to the data, and could leave the axis many times as tall as they are. Room is also made over bars and markers, and enough of it on a log axis, where `save` refused the figure.
+- The gap between a line's end and its label holds when the x-range changes after `label_lines`, whose labels are now placed anew across the panel as well as up it: their column is set with `x`, not by moving them.
 - Labels in a subfigure are placed at every draw, as in a figure.
 - `dotplot` leaves rows with equal values in the order given.
 
@@ -48,585 +20,224 @@ of displayed figures, the commands `render-digest` and `fig-check`, and
 
 `save` refuses a figure for these where it wrote one before.
 
-- Tick labels, axis labels, titles and figure-level text printed over one
-  another or over a label, as `'text/text'`: the years of an axis at a
-  slide's size, the titles of neighbouring panels, the ticks of an inset or
-  a secondary axis. Two texts are reported when their letters overlap, or
-  when they stand on one line with less than half a space between them.
-- A fit whose axis was made logarithmic after it was drawn, as
-  `'fit/scale'`.
+- Tick labels, axis labels, titles and figure-level text printed over one another or over a label, as `'text/text'`: the years of an axis at a slide's size, the titles of neighbouring panels, the ticks of an inset or a secondary axis. Two texts are reported when their letters overlap, or when they stand on one line with less than half a space between them.
+- A fit whose axis was made logarithmic after it was drawn, as `'fit/scale'`.
 
-It no longer refuses one for text matplotlib does not draw, such as a note
-at a point outside the panel, nor for a secondary axis, whose tick labels
-were taken for one block of text.
+It no longer refuses one for text matplotlib does not draw, such as a note at a point outside the panel, nor for a secondary axis, whose tick labels were taken for one block of text.
 
 ### Errors where a figure was wrong
 
-- `label_scatter` with `fit` or `note`, and `binscatter`'s fit, raise on an
-  axis that is not linear, where the line drawn was the fit neither in
-  levels nor in logs.
-- `dotplot` raises when an earlier call on the same y-axis has its rows in
-  another order: the second call renamed the rows of the first.
+- `label_scatter` with `fit` or `note`, and `binscatter`'s fit, raise on an axis that is not linear, where the line drawn was the fit neither in levels nor in logs.
+- `dotplot` raises when an earlier call on the same y-axis has its rows in another order: the second call renamed the rows of the first.
 - `binscatter` raises when the controls determine x, or x is constant.
 
 ### Values corrected
 
-- `binscatter` with controls gave a wrong slope and wrong bin means when a
-  control was large in scale or a polynomial, such as a year and its square,
-  from some 30,000 observations. The controls are now centred and scaled
-  before they are partialled out.
-- In the companion: a rule inside a shaded period keeps its name, which went
-  to the period, whose own was lost; series sharing a colour that several
-  key entries have are left unnamed rather than all given the last entry's
-  name; a band is named after the line it was drawn around; dates drawn by
-  pandas' `.plot()` are the periods of its axis, not dates in 1970.
-- `save` failed on a rule or a shaded period named at a date or a category,
-  and on error bars with a missing value. The companion now gives the date
-  or the name, and NA for a bar that is missing or left out by `errorevery`.
-  `shade` names a period between two categories, which raised, and puts the
-  name in its middle on an axis pandas drew.
-- `save` kept a PDF as current when the code of a tick formatter, of a
-  scale's function or of a function called on a change of limits had
-  changed. A figure carrying code of your own is now
-  written every time. One with categories on an axis is left as it is when
-  current on Python 3.14 too.
+- `binscatter` with controls gave a wrong slope and wrong bin means when a control was large in scale or a polynomial, such as a year and its square, from some 30,000 observations. The controls are now centred and scaled before they are partialled out.
+- In the companion: a rule inside a shaded period keeps its name, which went to the period, whose own was lost; series sharing a colour that several key entries have are left unnamed rather than all given the last entry's name; a band is named after the line it was drawn around; dates drawn by pandas' `.plot()` are the periods of its axis, not dates in 1970.
+- `save` failed on a rule or a shaded period named at a date or a category, and on error bars with a missing value. The companion now gives the date or the name, and NA for a bar that is missing or left out by `errorevery`. `shade` names a period between two categories, which raised, and puts the name in its middle on an axis pandas drew.
+- `save` kept a PDF as current when the code of a tick formatter, of a scale's function or of a function called on a change of limits had changed. A figure carrying code of your own is now written every time. One with categories on an axis is left as it is when current on Python 3.14 too.
 
 ### Other changes
 
-- `setup` no longer files the values of the figures a notebook displays
-  under `~/.local/share/render-digests`, nor touches how a notebook
-  displays them. A figure's values are kept when it is saved.
-- The post-render step `python -m figtools.digest post-render`, which wrote
-  a rendered Quarto document's figures, tables and printed output as text,
-  is gone, and the environment variable `FIGTOOLS_DIGEST_DIR` with it.
-  `python -m figtools.digest` now exits with an error saying that it is not
-  a command.
-- `fig-check` is gone, and the extra `figtools[check]` with it. `save` runs
-  the same check at each size it writes, and `collisions(fig)` on any
-  figure.
+- `setup` no longer files the values of the figures a notebook displays under `~/.local/share/render-digests`, nor touches how a notebook displays them. A figure's values are kept when it is saved.
+- The post-render step `python -m figtools.digest post-render`, which wrote a rendered Quarto document's figures, tables and printed output as text, is gone, and the environment variable `FIGTOOLS_DIGEST_DIR` with it. `python -m figtools.digest` now exits with an error saying that it is not a command.
+- `fig-check` is gone, and the extra `figtools[check]` with it. `save` runs the same check at each size it writes, and `collisions(fig)` on any figure.
 - `render-digest` is gone. The companion is a text file, read as it is.
-- `save(..., retouch=True)` and `load`, which pickled a figure and reopened
-  it, are gone.
+- `save(..., retouch=True)` and `load`, which pickled a figure and reopened it, are gone.
 - `label_points` takes dates and category names.
-- In `figtools.digest`, `describe(fig)` takes no `cap` and returns every
-  point. `markdown`, `csv_rows` and the functions behind the commands are
-  gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
-- A cell run in a notebook kernel is placed in the `.py` or `.qmd` of the
-  working directory that holds it, during a Quarto render too, where the
-  document Quarto named used to be the only one searched. A cell that two
-  files of the folder share gets no `source:` line.
-- `collisions` and `save` take a figure that has been closed, as a notebook
-  closes each figure once it has shown it, and one made without pyplot. On
-  matplotlib 3.11 they raised `this backend exposes no renderer`.
-- A figure whose axes box is placed by hand (`layout='none'`) keeps it when
-  a script writes it with matplotlib's own `savefig` before `save`, as it
-  does when a notebook displays it.
+- In `figtools.digest`, `describe(fig)` takes no `cap` and returns every point. `markdown`, `csv_rows` and the functions behind the commands are gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
+- A cell run in a notebook kernel is placed in the `.py` or `.qmd` of the working directory that holds it, during a Quarto render too, where the document Quarto named used to be the only one searched. A cell that two files of the folder share gets no `source:` line.
+- `collisions` and `save` take a figure that has been closed, as a notebook closes each figure once it has shown it, and one made without pyplot. On matplotlib 3.11 they raised `this backend exposes no renderer`.
+- A figure whose axes box is placed by hand (`layout='none'`) keeps it when a script writes it with matplotlib's own `savefig` before `save`, as it does when a notebook displays it.
 
 ### Migrating from 0.14
 
-1. In a project that renders with Quarto, delete the line
-   `post-render: python -m figtools.digest post-render` from `_quarto.yml`.
-   With it, a render still writes its page and then ends in an error.
+1. In a project that renders with Quarto, delete the line `post-render: python -m figtools.digest post-render` from `_quarto.yml`. With it, a render still writes its page and then ends in an error.
 2. Save with `save` any figure whose values a program should read.
-3. Replace a `fig-check` step by running the code: `save` raises on a
-   figure whose labels collide. For a figure that is not saved, add
-   `assert not ft.collisions(fig)`.
+3. Replace a `fig-check` step by running the code: `save` raises on a figure whose labels collide. For a figure that is not saved, add `assert not ft.collisions(fig)`.
 4. Change `figtools[check]` to `figtools` in the project's dependencies.
 5. Delete `~/.local/share/render-digests` once nothing reads it.
-6. Where `save` now refuses a slide for text over text, show fewer ticks
-   (`ax.set_xticks`), turn or shorten the labels, or write the paper version
-   alone with `targets=('paper',)`.
+6. Where `save` now refuses a slide for text over text, show fewer ticks (`ax.set_xticks`), turn or shorten the labels, or write the paper version alone with `targets=('paper',)`.
 7. Drop `retouch=True` and `load`: rerun the code that draws the figure.
 
 ## 0.14.0 (2026-12-30)
 
-`label_lines` writes at the lines' starts too, in the left margin, and
-`label_lines_inside` keeps names from being squeezed between their line and
-the axis. Code written for 0.13 runs unchanged.
+`label_lines` writes at the lines' starts too, in the left margin, and `label_lines_inside` keeps names from being squeezed between their line and the axis. Code written for 0.13 runs unchanged.
 
 ### Changes that alter figures
 
-- Names `label_lines_inside` places may move. A name now prefers a place
-  with room on its far side: at least two thirds as much white to the
-  panel's top or bottom, where the axis and its tick labels run, or to a
-  text or a rule, as between the name and its line. In 0.13 a name could
-  stand pressed against the axis though its line left it room further
-  along. Its distance to its line and the rule on other lines are as they
-  were. Where the y-limits make room for a name, they make as much past it
-  as between it and its line, so such a panel's range is a little wider.
-- Figures without `label_lines_inside` are drawn as before. The first run
-  after upgrading writes every PDF once more, as after any upgrade, since
-  the fingerprint `save` compares includes figtools' version.
+- Names `label_lines_inside` places may move. A name now prefers a place with room on its far side: at least two thirds as much white to the panel's top or bottom, where the axis and its tick labels run, or to a text or a rule, as between the name and its line. In 0.13 a name could stand pressed against the axis though its line left it room further along. Its distance to its line and the rule on other lines are as they were. Where the y-limits make room for a name, they make as much past it as between it and its line, so such a panel's range is a little wider.
+- Figures without `label_lines_inside` are drawn as before. The first run after upgrading writes every PDF once more, as after any upgrade, since the fingerprint `save` compares includes figtools' version.
 
 ### Other changes
 
-- `label_lines(ax, texts=values, side='left')` labels the lines at their
-  starts, alone or beside a call for the right-hand side: the same type
-  size, colours, spreading apart, wrapping and leaders, right-aligned in the
-  left margin, with room made for them and the panel beginning at the data.
-  While the y-axis has tick labels or a label in that margin the call
-  raises and says how to hide them; with the axis kept and room made by a
-  left-hand limit set by hand, `collisions` reports a label that still meets
-  the axis.
-- `label_lines` may be called once per side of an axes. Without `texts` it
-  raises when the lines are already named, on the other side as well as
-  inside the panel.
-- The gallery's figure with the names inside prints the lines' first values
-  as well as their last, in place of a y-axis.
+- `label_lines(ax, texts=values, side='left')` labels the lines at their starts, alone or beside a call for the right-hand side: the same type size, colours, spreading apart, wrapping and leaders, right-aligned in the left margin, with room made for them and the panel beginning at the data. While the y-axis has tick labels or a label in that margin the call raises and says how to hide them; with the axis kept and room made by a left-hand limit set by hand, `collisions` reports a label that still meets the axis.
+- `label_lines` may be called once per side of an axes. Without `texts` it raises when the lines are already named, on the other side as well as inside the panel.
+- The gallery's figure with the names inside prints the lines' first values as well as their last, in place of a y-axis.
 
 ## 0.13.0 (2026-12-30)
 
-`label_lines_inside` names lines in the plot, each name beside its own line
-and all at the same distance from their lines, for figures whose right
-margin is wanted for the lines' end values or whose line ends crowd. Code
-written for 0.12 runs unchanged.
+`label_lines_inside` names lines in the plot, each name beside its own line and all at the same distance from their lines, for figures whose right margin is wanted for the lines' end values or whose line ends crowd. Code written for 0.12 runs unchanged.
 
 ### Changes that alter figures
 
-- None alters a figure drawn with 0.12. The first run after upgrading writes
-  every PDF once more, as after any upgrade, since the fingerprint `save`
-  compares includes figtools' version.
+- None alters a figure drawn with 0.12. The first run after upgrading writes every PDF once more, as after any upgrade, since the fingerprint `save` compares includes figtools' version.
 
 ### Other changes
 
-- `label_lines_inside(ax, at=None, texts=None, fontsize=None)` names each
-  line that carries a label inside the panel, horizontally, in the line's
-  colour. The distance between a name and its line is the white between the
-  letters and the line's edge, averaged over the half of the name nearest
-  the line, so that a name over a level line and one beside a sloping line
-  look equally near; it is 0.6 of the text size, or more for the whole
-  panel, up to the text size, where some line has no stretch level enough.
-  No letter comes nearer its line than 0.4 of the text size, so that no
-  corner of a name and no kink in a line seems to touch. A name is
-  accepted only where every other line is at least half as far again as its
-  own, clear of lines, markers, texts, shapes, rules and the edges of shaded
-  spans. The names are placed when the figure is drawn and again at each
-  size `save` writes, give way to every other label, and break into two or
-  three lines where they have no room whole. Where a name has no place
-  elsewhere, the limit above the top line or below the bottom one makes room
-  for it while the y-axis autoscales.
-- A name with no acceptable place is drawn where it comes closest and
-  reported: drawing the figure warns, `collisions` lists it under a new
-  kind, `'label/place'`, and `save` refuses the figure.
-- `at` places one name by hand and leaves the others automatic:
-  `at={'North': 2004}`, `'above'`, `'below'` or `(2004, 'below')`.
-- `label_lines(ax, texts=values)` writes the lines' end values in the margin
-  of a figure whose names are inside; without `texts` it raises there, since
-  each line would be named twice.
-- The gallery gains a figure with the names inside and the end values in the
-  margin.
+- `label_lines_inside(ax, at=None, texts=None, fontsize=None)` names each line that carries a label inside the panel, horizontally, in the line's colour. The distance between a name and its line is the white between the letters and the line's edge, averaged over the half of the name nearest the line, so that a name over a level line and one beside a sloping line look equally near; it is 0.6 of the text size, or more for the whole panel, up to the text size, where some line has no stretch level enough. No letter comes nearer its line than 0.4 of the text size, so that no corner of a name and no kink in a line seems to touch. A name is accepted only where every other line is at least half as far again as its own, clear of lines, markers, texts, shapes, rules and the edges of shaded spans. The names are placed when the figure is drawn and again at each size `save` writes, give way to every other label, and break into two or three lines where they have no room whole. Where a name has no place elsewhere, the limit above the top line or below the bottom one makes room for it while the y-axis autoscales.
+- A name with no acceptable place is drawn where it comes closest and reported: drawing the figure warns, `collisions` lists it under a new kind, `'label/place'`, and `save` refuses the figure.
+- `at` places one name by hand and leaves the others automatic: `at={'North': 2004}`, `'above'`, `'below'` or `(2004, 'below')`.
+- `label_lines(ax, texts=values)` writes the lines' end values in the margin of a figure whose names are inside; without `texts` it raises there, since each line would be named twice.
+- The gallery gains a figure with the names inside and the end values in the margin.
 
 ## 0.12.0 (2026-12-16)
 
-`label_area` names a filled area in place: a band, or a region of a map of
-categories drawn with `contourf`, with the name inside the area or, where
-the area is too thin, just outside with a leader. The check now sees
-contour lines, and a figure's fingerprint no longer changes when the
-figure is pickled again. Code written for 0.11 runs unchanged; a figure
-whose labels cross a drawn contour line is now refused by `save`.
+`label_area` names a filled area in place: a band, or a region of a map of categories drawn with `contourf`, with the name inside the area or, where the area is too thin, just outside with a leader. The check now sees contour lines, and a figure's fingerprint no longer changes when the figure is pickled again. Code written for 0.11 runs unchanged; a figure whose labels cross a drawn contour line is now refused by `save`.
 
 ### Changes that alter figures
 
-- `collisions`, and so `save`, sees contour lines (`contour`), which count
-  as plotted lines: a label across one is reported, and `save` refuses to
-  write the figure. Up to 0.11 the check did not see contour plots at
-  all, so a hand-placed name across a drawn region boundary passed. The
-  placement helpers (`label_lines`, `label_points`, `key`, `label_last`)
-  keep clear of contour lines too. The layers of a filled contour map
-  (`contourf`) stay a field of colour to these labels, as heatmap cells
-  are, so a key, a rule's label or the numbers on contour lines may sit
-  across them; they are shapes only to an area's name.
-- The first run after upgrading writes every PDF once more, as after any
-  upgrade, since the fingerprint `save` compares includes figtools'
-  version.
+- `collisions`, and so `save`, sees contour lines (`contour`), which count as plotted lines: a label across one is reported, and `save` refuses to write the figure. Up to 0.11 the check did not see contour plots at all, so a hand-placed name across a drawn region boundary passed. The placement helpers (`label_lines`, `label_points`, `key`, `label_last`) keep clear of contour lines too. The layers of a filled contour map (`contourf`) stay a field of colour to these labels, as heatmap cells are, so a key, a rule's label or the numbers on contour lines may sit across them; they are shapes only to an area's name.
+- The first run after upgrading writes every PDF once more, as after any upgrade, since the fingerprint `save` compares includes figtools' version.
 
 ### Other changes
 
-- `label_area(ax, area, text, value=None)` names a filled area inside it:
-  a band from `band` or `fill_between`, or, with `value`, the layer of a
-  filled contour map that holds that value, such as a category's code in a
-  map of occupational choices. The name is placed when the figure is drawn,
-  and again at each size `save` writes, near the middle of the area where
-  it has room, clear of the area's edge, the other labels, the lines, the
-  markers and the edges of other shapes, in the grey `shade` names a range
-  in. A name too wide for its area is broken into two or three lines. One
-  that still fits nowhere inside, as in a thin wedge between two curves,
-  goes outside the area, as near as it has room, with a hairline leader to
-  a point inside. One that fits nowhere at all is left where it comes
-  closest, for `collisions` to report and `save` to refuse: the check does
-  not let an area's name across the edge of its own area, nor across the
-  edges of the other layers of its contour map. A name whose area shows
-  nowhere in the panel is reported under a new kind, `'label/area'`. The
-  placement is worked out in points, so it is the same at any resolution,
-  and while `save` writes a file the names hold where its check placed
-  them, so the PDF and the PNG show the placement that passed. The digest
-  records the area's series under the name, marked "named in place",
-  instead of listing the name as a labelled point. The gallery gains a
-  region map drawn this way.
-- A figure's fingerprint no longer moves when the figure is pickled
-  again. matplotlib's callback registries take a new callback id each time
-  they are pickled, so up to 0.11 the fingerprint of the same figure
-  changed with every pickle, and a figure saved twice in one run, or
-  pickled before `save`, was written again although nothing in it had
-  changed.
-- The label placement resamples lines and outlines for all segments at
-  once, to the same points as before, which makes placing labels among
-  many-sided shapes, such as contour regions, several times faster.
-- The README and `save`'s docstring say that a saved PNG carries one
-  figtools entry, its fingerprint, as a saved PDF does; they said no
-  figure file carried anything figtools wrote.
+- `label_area(ax, area, text, value=None)` names a filled area inside it: a band from `band` or `fill_between`, or, with `value`, the layer of a filled contour map that holds that value, such as a category's code in a map of occupational choices. The name is placed when the figure is drawn, and again at each size `save` writes, near the middle of the area where it has room, clear of the area's edge, the other labels, the lines, the markers and the edges of other shapes, in the grey `shade` names a range in. A name too wide for its area is broken into two or three lines. One that still fits nowhere inside, as in a thin wedge between two curves, goes outside the area, as near as it has room, with a hairline leader to a point inside. One that fits nowhere at all is left where it comes closest, for `collisions` to report and `save` to refuse: the check does not let an area's name across the edge of its own area, nor across the edges of the other layers of its contour map. A name whose area shows nowhere in the panel is reported under a new kind, `'label/area'`. The placement is worked out in points, so it is the same at any resolution, and while `save` writes a file the names hold where its check placed them, so the PDF and the PNG show the placement that passed. The digest records the area's series under the name, marked "named in place", instead of listing the name as a labelled point. The gallery gains a region map drawn this way.
+- A figure's fingerprint no longer moves when the figure is pickled again. matplotlib's callback registries take a new callback id each time they are pickled, so up to 0.11 the fingerprint of the same figure changed with every pickle, and a figure saved twice in one run, or pickled before `save`, was written again although nothing in it had changed.
+- The label placement resamples lines and outlines for all segments at once, to the same points as before, which makes placing labels among many-sided shapes, such as contour regions, several times faster.
+- The README and `save`'s docstring say that a saved PNG carries one figtools entry, its fingerprint, as a saved PDF does; they said no figure file carried anything figtools wrote.
 
 ## 0.11.0 (2026-12-16)
 
-The companion of each saved figure now names the code that created the
-figure as well as the call that saved it, `save` writes a PNG beside each
-PDF on request, and the digest reads contour plots. No figure is drawn
-differently, and code written for 0.10 runs unchanged.
+The companion of each saved figure now names the code that created the figure as well as the call that saved it, `save` writes a PNG beside each PDF on request, and the digest reads contour plots. No figure is drawn differently, and code written for 0.10 runs unchanged.
 
 ### Changes that alter figures
 
-- None alters how a figure is drawn. The first run after upgrading writes
-  every PDF once more, as after any upgrade, since the fingerprint `save`
-  compares includes figtools' version; it also adds the `created:` line to
-  every companion, so tracked companions show that line as a change.
+- None alters how a figure is drawn. The first run after upgrading writes every PDF once more, as after any upgrade, since the fingerprint `save` compares includes figtools' version; it also adds the `created:` line to every companion, so tracked companions show that line as a change.
 
 ### Other changes
 
-- The companion `save` writes gains a line `created: <file>:<line>`, after
-  `source:`, giving where the figure was created: the innermost line of
-  your code that was running when pyplot created it (`plt.figure`,
-  `plt.subplots`, `panels`), past figtools, matplotlib and other
-  libraries, written as `source:` is and placed in a notebook's document
-  the same way. Figures drawn in functions of their own and saved in one
-  loop share their `source:` line, the loop's, while each `created:` line
-  names its function, so an editor can open the code that drew a figure.
-  `setup()` notes the place through matplotlib's figure hooks
-  (`rcParams['figure.hooks']`); a figure created before `setup()` or not
-  through pyplot, or whose place is not known for certain, has no such
-  line. As with `source:`, a change in the line number alone leaves the
-  companion as it is, and the place is kept off the figure, so it never
-  enters the fingerprint.
-- `save(fig, path, png=150)` also writes a PNG beside each PDF,
-  `path.png` and `path_<target>.png`, at the resolution given in dots per
-  inch, for a page that shows images rather than PDFs, such as a Markdown
-  note. Each PNG is drawn with its PDF, at the same size and after the same
-  check. It carries the PDF's kind of fingerprint, with the resolution, in
-  a text chunk, so a current PNG is left as it is, and one deleted or
-  wanted at another resolution is written again while its PDF is left
-  alone. The companion lists each PNG on a `file:` line ending in its
-  resolution, and `find_companion` and `render-digest figure` lead from a
-  PNG to its companion. A path ending in `.png` is still an error, so
-  that it is not read as the name `fig.png.pdf`.
-- The digest reads contour plots. Each layer a filled contour (`contourf`)
-  colours is a `region` series, with the two levels it lies between and
-  the rings of its outline, holes included; each contour line (`contour`)
-  is a `contour` series, with its level and its pieces. A missing value
-  separates one ring or piece from the next. Up to 0.10 the digest listed
-  a contour set as not digested, so the companion of a region map held
-  none of its regions.
-- The guide and the README say "axis label" for what they called an axis
-  title, and that a panel title set with `ax.set_title`, naming what tells
-  the panels apart, such as a group or a scenario, is within the style;
-  only a label or title that repeats the caption is not.
+- The companion `save` writes gains a line `created: <file>:<line>`, after `source:`, giving where the figure was created: the innermost line of your code that was running when pyplot created it (`plt.figure`, `plt.subplots`, `panels`), past figtools, matplotlib and other libraries, written as `source:` is and placed in a notebook's document the same way. Figures drawn in functions of their own and saved in one loop share their `source:` line, the loop's, while each `created:` line names its function, so an editor can open the code that drew a figure. `setup()` notes the place through matplotlib's figure hooks (`rcParams['figure.hooks']`); a figure created before `setup()` or not through pyplot, or whose place is not known for certain, has no such line. As with `source:`, a change in the line number alone leaves the companion as it is, and the place is kept off the figure, so it never enters the fingerprint.
+- `save(fig, path, png=150)` also writes a PNG beside each PDF, `path.png` and `path_<target>.png`, at the resolution given in dots per inch, for a page that shows images rather than PDFs, such as a Markdown note. Each PNG is drawn with its PDF, at the same size and after the same check. It carries the PDF's kind of fingerprint, with the resolution, in a text chunk, so a current PNG is left as it is, and one deleted or wanted at another resolution is written again while its PDF is left alone. The companion lists each PNG on a `file:` line ending in its resolution, and `find_companion` and `render-digest figure` lead from a PNG to its companion. A path ending in `.png` is still an error, so that it is not read as the name `fig.png.pdf`.
+- The digest reads contour plots. Each layer a filled contour (`contourf`) colours is a `region` series, with the two levels it lies between and the rings of its outline, holes included; each contour line (`contour`) is a `contour` series, with its level and its pieces. A missing value separates one ring or piece from the next. Up to 0.10 the digest listed a contour set as not digested, so the companion of a region map held none of its regions.
+- The guide and the README say "axis label" for what they called an axis title, and that a panel title set with `ax.set_title`, naming what tells the panels apart, such as a group or a scenario, is within the style; only a label or title that repeats the caption is not.
 
 ## 0.10.0 (2026-11-09)
 
-Versions up to 0.9 wrote each figure's plotted data inside its files: into
-every PDF `save` wrote, in its document information, which pdfLaTeX and
-LuaLaTeX copy into any document that includes the figure, so a paper
-carried the data of every figure in it; and into every PNG a notebook
-displayed, in a text chunk, so a self-contained HTML page carried the data
-of every figure on it. This release keeps that data out of every figure
-file, and so out of every paper and page. `save` writes it instead into a
-plain-text companion beside the PDFs, with the line of code that called
-`save`, and a displayed figure's digest goes into a store outside the
-project. No figure is drawn differently, and code written for 0.9 runs
-unchanged unless it calls the functions of `figtools.digest` that wrote or
-read digests inside image files (*Migrating from 0.9* below).
+Versions up to 0.9 wrote each figure's plotted data inside its files: into every PDF `save` wrote, in its document information, which pdfLaTeX and LuaLaTeX copy into any document that includes the figure, so a paper carried the data of every figure in it; and into every PNG a notebook displayed, in a text chunk, so a self-contained HTML page carried the data of every figure on it. This release keeps that data out of every figure file, and so out of every paper and page. `save` writes it instead into a plain-text companion beside the PDFs, with the line of code that called `save`, and a displayed figure's digest goes into a store outside the project. No figure is drawn differently, and code written for 0.9 runs unchanged unless it calls the functions of `figtools.digest` that wrote or read digests inside image files (*Migrating from 0.9* below).
 
 ### Changes that alter figures
 
-- The PDFs `save` writes carry no digest. Their one figtools entry is the
-  fingerprint, which moves from the document information to the document
-  catalog, which no LaTeX engine copies into a document. The first run
-  after upgrading writes every PDF once more.
-- Figures a notebook kernel displays, as PNG, JPEG, SVG or PDF, are the
-  images matplotlib draws, with nothing added.
+- The PDFs `save` writes carry no digest. Their one figtools entry is the fingerprint, which moves from the document information to the document catalog, which no LaTeX engine copies into a document. The first run after upgrading writes every PDF once more.
+- Figures a notebook kernel displays, as PNG, JPEG, SVG or PDF, are the images matplotlib draws, with nothing added.
 
 ### Other changes
 
-- `save(fig, path)` writes `path.digest.txt` beside the PDFs: the figure's
-  name; `source: <file>:<line>`, where `save` was called, the file relative
-  to the companion's folder with forward slashes (absolute where no
-  relative path exists) and, in a notebook kernel such as a Quarto render's,
-  the document holding the calling cell, left out when the caller cannot be
-  placed with certainty; a `file:` line per PDF with its size; and every
-  plotted value, one per line, with no thinning. The text is
-  deterministic, and `save` rewrites the file only when it changes other
-  than in the line number of the call, so companions can be tracked in
-  version control, where a change to a figure shows as a diff, while the
-  PDFs are ignored. It is written on every call, also when the PDFs are
-  current, and not under `fig-check`. With the digest off it holds the
-  source and file lines and says the digest is off.
-- A figure a notebook kernel displays has its digest filed in the store,
-  `~/.local/share/render-digests/_figures/<sha256>.json` (or under
-  `FIGTOOLS_DIGEST_DIR`), keyed by the hash of the image's bytes. The
-  post-render hook finds each figure of a rendered page there by the hash
-  of the image the page embeds or links, now for SVG and JPEG figures as
-  well as PNG and PDF.
-- A document rendered to PDF has its figures' digests recorded by the
-  kernel in drawing order, since Quarto deletes the figure files after
-  LaTeX has included them; the hook takes the newest render of the
-  document's present source. It no longer reads digests out of the
-  compiled PDF.
-- `render-digest figure <file>` prints the companion of a PDF `save` wrote
-  or of one of its variants, or the store's digest of an image a kernel
-  displayed, and says when there is none.
-- `render-digest prune [<project folder>]` lists the digests of documents
-  and projects that no longer exist, store entries neither written nor
-  read in 30 days and, given a project folder, companions none of whose
-  PDFs exists, and removes them after asking (`--yes` skips the question).
-- `fig-check --figs` writes plain PNGs and files their digests in the
-  store.
-- A digest whose recorded project root is a junction to the current
-  project, such as a folder's former name that Dropbox leaves behind when
-  it moves the folder, is recognised as the project's own, and the next
-  render replaces it; before, the render refused it as another project's.
+- `save(fig, path)` writes `path.digest.txt` beside the PDFs: the figure's name; `source: <file>:<line>`, where `save` was called, the file relative to the companion's folder with forward slashes (absolute where no relative path exists) and, in a notebook kernel such as a Quarto render's, the document holding the calling cell, left out when the caller cannot be placed with certainty; a `file:` line per PDF with its size; and every plotted value, one per line, with no thinning. The text is deterministic, and `save` rewrites the file only when it changes other than in the line number of the call, so companions can be tracked in version control, where a change to a figure shows as a diff, while the PDFs are ignored. It is written on every call, also when the PDFs are current, and not under `fig-check`. With the digest off it holds the source and file lines and says the digest is off.
+- A figure a notebook kernel displays has its digest filed in the store, `~/.local/share/render-digests/_figures/<sha256>.json` (or under `FIGTOOLS_DIGEST_DIR`), keyed by the hash of the image's bytes. The post-render hook finds each figure of a rendered page there by the hash of the image the page embeds or links, now for SVG and JPEG figures as well as PNG and PDF.
+- A document rendered to PDF has its figures' digests recorded by the kernel in drawing order, since Quarto deletes the figure files after LaTeX has included them; the hook takes the newest render of the document's present source. It no longer reads digests out of the compiled PDF.
+- `render-digest figure <file>` prints the companion of a PDF `save` wrote or of one of its variants, or the store's digest of an image a kernel displayed, and says when there is none.
+- `render-digest prune [<project folder>]` lists the digests of documents and projects that no longer exist, store entries neither written nor read in 30 days and, given a project folder, companions none of whose PDFs exists, and removes them after asking (`--yes` skips the question).
+- `fig-check --figs` writes plain PNGs and files their digests in the store.
+- A digest whose recorded project root is a junction to the current project, such as a folder's former name that Dropbox leaves behind when it moves the folder, is recognised as the project's own, and the next render replaces it; before, the render refused it as another project's.
 
 ### Migrating from 0.9
 
-- Figures and documents made with 0.9 or earlier still carry their data.
-  Rerunning the code that saves the figures rewrites the PDFs without it;
-  rebuild the papers that include them and render the pages again.
-- Track `*.digest.txt` beside the figures and ignore the PDFs, if the
-  repository tracked the PDFs to review figure changes.
-- `figtools.digest` no longer has `KEY`, `encode`, `decode`, `png_text`,
-  `from_png`, `pdf_metadata`, `pdf_digests`, `from_pdf` or `from_image`,
-  which wrote and read digests inside image files. Read a saved figure's
-  digest from its companion (`find_companion`, `read_companion`) and a
-  displayed figure's from the store (`recall`).
+- Figures and documents made with 0.9 or earlier still carry their data. Rerunning the code that saves the figures rewrites the PDFs without it; rebuild the papers that include them and render the pages again.
+- Track `*.digest.txt` beside the figures and ignore the PDFs, if the repository tracked the PDFs to review figure changes.
+- `figtools.digest` no longer has `KEY`, `encode`, `decode`, `png_text`, `from_png`, `pdf_metadata`, `pdf_digests`, `from_pdf` or `from_image`, which wrote and read digests inside image files. Read a saved figure's digest from its companion (`find_companion`, `read_companion`) and a displayed figure's from the store (`recall`).
 
 ## 0.9.0 (2026-10-19)
 
-`save` leaves a PDF that is already current as it is, so rerunning a
-document writes only the figures that changed. Code written for 0.8 runs
-unchanged; `save` still returns the paths of its PDFs, those it found
-current among them.
+`save` leaves a PDF that is already current as it is, so rerunning a document writes only the figures that changed. Code written for 0.8 runs unchanged; `save` still returns the paths of its PDFs, those it found current among them.
 
 ### Changes that alter figures
 
-- The PDFs `save` writes gain one entry in their document information, the
-  fingerprint of what they were drawn from, so the first run after
-  upgrading writes every PDF once more.
-- A figure whose files are all current is not redrawn at the end of `save`,
-  so its on-screen rendering can differ from one drawn after writing by
-  antialiasing noise at the edges of lines, sub-pixel and invisible;
-  positions, values and labels are the same.
+- The PDFs `save` writes gain one entry in their document information, the fingerprint of what they were drawn from, so the first run after upgrading writes every PDF once more.
+- A figure whose files are all current is not redrawn at the end of `save`, so its on-screen rendering can differ from one drawn after writing by antialiasing noise at the edges of lines, sub-pixel and invisible; positions, values and labels are the same.
 
 ### Other changes
 
-- `save` leaves a PDF as it is when the figure, the rcParams, the fonts,
-  the versions, the target, its width and the digest choice are those it
-  was written from, which the fingerprint records; rerunning a document
-  then writes only the figures that changed (17 unchanged figures: about
-  16 s of saving down to under 1 s). A figure that cannot be pickled is
-  written every time, as before.
-- The README's passage on coding agents says what looking at a figure costs
-  an agent (time, tokens, missed overlaps, approximate values, verdicts
-  that vary) rather than that an agent cannot look at all.
+- `save` leaves a PDF as it is when the figure, the rcParams, the fonts, the versions, the target, its width and the digest choice are those it was written from, which the fingerprint records; rerunning a document then writes only the figures that changed (17 unchanged figures: about 16 s of saving down to under 1 s). A figure that cannot be pickled is written every time, as before.
+- The README's passage on coding agents says what looking at a figure costs an agent (time, tokens, missed overlaps, approximate values, verdicts that vary) rather than that an agent cannot look at all.
 
 ## 0.8.2 (2026-10-15)
 
-Documentation only: the README says how figtools serves coding agents, and
-credits where its design came from. Nothing in the package changes.
+Documentation only: the README says how figtools serves coding agents, and credits where its design came from. Nothing in the package changes.
 
 ## 0.8.1 (2026-10-15)
 
 No change alters a figure, and code written for 0.8.0 runs unchanged.
 
-- `key` accepts entries that share a colour, as a key naming line styles
-  has ('WCDE, solid'; 'census rounds, dashed'). 0.8.0 refused them, which
-  broke keys whose words already tell their entries apart. The check meant
-  for the colour cycle's eighth series stays in `label_lines`, where the
-  cycle applies.
-- Under `fig-check`, `save` measures the figure at each size and raises as
-  before, but writes nothing, so checking a document leaves its figure
-  files as they were.
-- The README opens with what figtools does, the digest among it, and
-  leaves the style choices for last.
+- `key` accepts entries that share a colour, as a key naming line styles has ('WCDE, solid'; 'census rounds, dashed'). 0.8.0 refused them, which broke keys whose words already tell their entries apart. The check meant for the colour cycle's eighth series stays in `label_lines`, where the cycle applies.
+- Under `fig-check`, `save` measures the figure at each size and raises as before, but writes nothing, so checking a document leaves its figure files as they were.
+- The README opens with what figtools does, the digest among it, and leaves the style choices for last.
 
 ## 0.8.0 (2026-10-15)
 
-The first release on PyPI. It fixes the defects a review for public release
-found and makes the interface consistent, which breaks some code written
-for 0.7.0; *Migrating from 0.7.0* below lists what to change.
+The first release on PyPI. It fixes the defects a review for public release found and makes the interface consistent, which breaks some code written for 0.7.0; *Migrating from 0.7.0* below lists what to change.
 
 ### Changes that alter figures
 
-- `save` writes each PDF at the exact width of its target, 5.9 in for the
-  paper and 4.1 in for slides by default. 0.7.0 cropped each PDF to its
-  drawn content and padded it, so a figure meant to be 5.9 in wide could
-  come out 6.02 in, and two figures built alike came out at different
-  widths. PDFs included in LaTeX at natural size change size on the page.
-- The colour cycle runs through all seven colours of `PALETTE`. In 0.7.0 it
-  had four, so a fifth series took the first series' colour.
-- `binscatter` keeps observations with the same x in one bin, cutting the
-  bins at quantiles of x as Stata's `xtile` does. Where x has mass points
-  there are fewer bins than `bins`, and where x takes at most `bins` values
-  each value is one bin. 0.7.0 cut equal-count slices, which split tied
-  values across bins and made the bin means depend on the order of the
-  rows.
-- `binscatter` draws its fit line from the first bin mean to the last, as
-  Stata's `binscatter` does. In 0.7.0 it ran from the smallest observation
-  to the largest, so with skewed x it ran far past the dots and set the
-  width of the panel.
-- `label_lines` labels each line at the end that is rightmost on screen. In
-  0.7.0 a series stored newest first was labelled at its left end, and the
-  panel was cut off there.
-- `label_lines` on a log x-axis: the gap between a line's end and its
-  label, and the pad at the end of the panel, are shares of the panel's
-  width on screen. In 0.7.0 they were in data units, and a label touched
-  its line's end.
-- `label_points` moves its labels clear of plotted lines and strokes
-  (dumbbell connectors, dot-plot stems, intervals) as well as of other
-  labels and points.
-- The N and R² note of `label_scatter(note=True)` is printed at the running
-  text size, half a point below the base; in 0.7.0 it was one point
-  smaller.
-- A colour given as an RGB tuple to `dotplot`, `label_points` or
-  `label_scatter` is one colour for every row. 0.7.0 read the tuple as
-  three colours, one per row: sorting could permute them, so a red plot
-  came out blue, and a plot with another number of rows raised an error.
+- `save` writes each PDF at the exact width of its target, 5.9 in for the paper and 4.1 in for slides by default. 0.7.0 cropped each PDF to its drawn content and padded it, so a figure meant to be 5.9 in wide could come out 6.02 in, and two figures built alike came out at different widths. PDFs included in LaTeX at natural size change size on the page.
+- The colour cycle runs through all seven colours of `PALETTE`. In 0.7.0 it had four, so a fifth series took the first series' colour.
+- `binscatter` keeps observations with the same x in one bin, cutting the bins at quantiles of x as Stata's `xtile` does. Where x has mass points there are fewer bins than `bins`, and where x takes at most `bins` values each value is one bin. 0.7.0 cut equal-count slices, which split tied values across bins and made the bin means depend on the order of the rows.
+- `binscatter` draws its fit line from the first bin mean to the last, as Stata's `binscatter` does. In 0.7.0 it ran from the smallest observation to the largest, so with skewed x it ran far past the dots and set the width of the panel.
+- `label_lines` labels each line at the end that is rightmost on screen. In 0.7.0 a series stored newest first was labelled at its left end, and the panel was cut off there.
+- `label_lines` on a log x-axis: the gap between a line's end and its label, and the pad at the end of the panel, are shares of the panel's width on screen. In 0.7.0 they were in data units, and a label touched its line's end.
+- `label_points` moves its labels clear of plotted lines and strokes (dumbbell connectors, dot-plot stems, intervals) as well as of other labels and points.
+- The N and R² note of `label_scatter(note=True)` is printed at the running text size, half a point below the base; in 0.7.0 it was one point smaller.
+- A colour given as an RGB tuple to `dotplot`, `label_points` or `label_scatter` is one colour for every row. 0.7.0 read the tuple as three colours, one per row: sorting could permute them, so a red plot came out blue, and a plot with another number of rows raised an error.
 
 ### Migrating from 0.7.0
 
-- Install from PyPI: `pip install figtools`. A uv project that depends on
-  the git repository replaces the dependency with `uv remove figtools` and
-  then `uv add figtools`.
-- `guide` is renamed `refcurve`, so that it no longer shares a name with the
-  usage guide `python -m figtools` prints. A digest's markdown calls its
-  series a reference curve; the JSON keeps the role `guide`.
-- `PALETTE` holds the seven colours, and `PALETTE_LONG` is removed: use
-  `PALETTE`.
-- Every drawing helper returns what it drew in a list, which a notebook
-  displays as nothing, so a helper call ending a captioned cell no longer
-  splits the figure from its caption:
-  - `dotplot` returns the interval or stem collection followed by the
-    markers. It returned the axes in 0.7.0; use the `ax` you passed it.
-  - `pointrange` returns a list whose first element is the marker series
-    it returned in 0.7.0, followed by the interval collection.
+- Install from PyPI: `pip install figtools`. A uv project that depends on the git repository replaces the dependency with `uv remove figtools` and then `uv add figtools`.
+- `guide` is renamed `refcurve`, so that it no longer shares a name with the usage guide `python -m figtools` prints. A digest's markdown calls its series a reference curve; the JSON keeps the role `guide`.
+- `PALETTE` holds the seven colours, and `PALETTE_LONG` is removed: use `PALETTE`.
+- Every drawing helper returns what it drew in a list, which a notebook displays as nothing, so a helper call ending a captioned cell no longer splits the figure from its caption:
+  - `dotplot` returns the interval or stem collection followed by the markers. It returned the axes in 0.7.0; use the `ax` you passed it.
+  - `pointrange` returns a list whose first element is the marker series it returned in 0.7.0, followed by the interval collection.
   - `band` and `refcurve` return their artist in a one-element list.
-  - `label_lines`, `label_last`, `refline`, `shade` and `label_scatter`
-    return their labels and artists; in 0.7.0 they returned None.
-  - `key`, `label_points` and `save` return the same lists as in 0.7.0,
-    in the list type a notebook does not display.
-  - `binscatter` returns a named tuple `(x, y, slope)`, which unpacks as
-    the plain tuple did.
-- `save` writes exact widths (see above). Check figures included in a paper
-  or slides at natural size after upgrading.
-- `save` writes every target that `widths` names. With `targets` left out
-  it writes paper, slides and then each other target in `widths`, so
-  `save(fig, 'fig', widths={'poster': 9.0})` also writes `fig_poster.pdf`;
-  0.7.0 wrote the poster only when `targets` named it. With `targets`
-  given, a target that `widths` names and `targets` leaves out raises
-  `ValueError` before anything is written; 0.7.0 ignored its width.
-- PyYAML is no longer installed with figtools. `fig-check` needs the
-  `check` extra: `pip install "figtools[check]"`.
-- `fig-check` exits 2 when a document raises an error or the check cannot
-  start, and 1 only when a document has overlaps. It checks every document
-  even after one fails, and names crashed documents apart from those with
-  overlaps. In 0.7.0 a crash exited 1, like an overlap; a script that tests
-  for exit code 1 should test for any non-zero code.
-- `label_lines` raises when two series it would name cannot be told apart
-  by colour, line style and marker, as happens to the eighth series of an
-  unstyled plot. Give such lines their own colours, dashes or markers.
-  `key` raises when two entries share a colour.
-- `label_lines` raises when called a second time on the same axes. Call it
-  once, after plotting every series.
-- `binscatter` keeps ties together (see above), and raises when `bins` is
-  not a whole number.
-- Arguments are checked. An unknown `key(loc=...)`, `refline(axis=...)` or
-  `grid_axis` axis, a `dotplot` with fewer or more labels than values, and
-  a `save` path ending in the extension of any format other than PDF that
-  matplotlib saves to (`.png`, `.svg`, `.pgf` and the rest) each raise
-  `ValueError`. 0.7.0 read some of these loosely: `key(loc='top left')`
-  went to the lower left, and `save(fig, 'fig.png')` wrote `fig.png.pdf`.
-- `save(..., retouch=True)` pickles `fig.v2` as `fig.v2.pkl`; 0.7.0 wrote
-  `fig.pkl`. `load` reopens only a pickle that the same figtools version
-  wrote and refuses any other, those of 0.7.0 included, since the private
-  state a pickle holds changes between versions: rerun the code that drew
-  the figure and save it again with `retouch=True`.
-- `collisions` reports a label printed over a `label_scatter` name, which
-  0.7.0 ignored, so a figure that passed may now fail `save` or
-  `fig-check`.
-- The Quarto post-render hook reads `QUARTO_PROJECT_DIR`,
-  `QUARTO_PROJECT_OUTPUT_DIR` and `QUARTO_PROJECT_OUTPUT_FILES` from its
-  environment and fails without them. A script that runs
-  `render-digest post-render` outside Quarto has to set them.
-- In a digest, an unlabelled series is named only by a `key` entry, a line
-  of a key packed from offset boxes, or a legend entry in its colour. In
-  0.7.0 any coloured note in axes coordinates named it, so a black panel
-  letter could name a black series.
+  - `label_lines`, `label_last`, `refline`, `shade` and `label_scatter` return their labels and artists; in 0.7.0 they returned None.
+  - `key`, `label_points` and `save` return the same lists as in 0.7.0, in the list type a notebook does not display.
+  - `binscatter` returns a named tuple `(x, y, slope)`, which unpacks as the plain tuple did.
+- `save` writes exact widths (see above). Check figures included in a paper or slides at natural size after upgrading.
+- `save` writes every target that `widths` names. With `targets` left out it writes paper, slides and then each other target in `widths`, so `save(fig, 'fig', widths={'poster': 9.0})` also writes `fig_poster.pdf`; 0.7.0 wrote the poster only when `targets` named it. With `targets` given, a target that `widths` names and `targets` leaves out raises `ValueError` before anything is written; 0.7.0 ignored its width.
+- PyYAML is no longer installed with figtools. `fig-check` needs the `check` extra: `pip install "figtools[check]"`.
+- `fig-check` exits 2 when a document raises an error or the check cannot start, and 1 only when a document has overlaps. It checks every document even after one fails, and names crashed documents apart from those with overlaps. In 0.7.0 a crash exited 1, like an overlap; a script that tests for exit code 1 should test for any non-zero code.
+- `label_lines` raises when two series it would name cannot be told apart by colour, line style and marker, as happens to the eighth series of an unstyled plot. Give such lines their own colours, dashes or markers. `key` raises when two entries share a colour.
+- `label_lines` raises when called a second time on the same axes. Call it once, after plotting every series.
+- `binscatter` keeps ties together (see above), and raises when `bins` is not a whole number.
+- Arguments are checked. An unknown `key(loc=...)`, `refline(axis=...)` or `grid_axis` axis, a `dotplot` with fewer or more labels than values, and a `save` path ending in the extension of any format other than PDF that matplotlib saves to (`.png`, `.svg`, `.pgf` and the rest) each raise `ValueError`. 0.7.0 read some of these loosely: `key(loc='top left')` went to the lower left, and `save(fig, 'fig.png')` wrote `fig.png.pdf`.
+- `save(..., retouch=True)` pickles `fig.v2` as `fig.v2.pkl`; 0.7.0 wrote `fig.pkl`. `load` reopens only a pickle that the same figtools version wrote and refuses any other, those of 0.7.0 included, since the private state a pickle holds changes between versions: rerun the code that drew the figure and save it again with `retouch=True`.
+- `collisions` reports a label printed over a `label_scatter` name, which 0.7.0 ignored, so a figure that passed may now fail `save` or `fig-check`.
+- The Quarto post-render hook reads `QUARTO_PROJECT_DIR`, `QUARTO_PROJECT_OUTPUT_DIR` and `QUARTO_PROJECT_OUTPUT_FILES` from its environment and fails without them. A script that runs `render-digest post-render` outside Quarto has to set them.
+- In a digest, an unlabelled series is named only by a `key` entry, a line of a key packed from offset boxes, or a legend entry in its colour. In 0.7.0 any coloured note in axes coordinates named it, so a black panel letter could name a black series.
 
 ### New
 
-- `setup(digest=False)` turns the digest off for every figure, and
-  `save(..., digest=False)` for one figure's files. The digest stays on by
-  default. A `digest` other than True or False (or None for `save`) raises
-  `TypeError`.
-- `style()`, a context manager that applies the style inside a `with` block
-  and undoes it on leaving: the rcParams, the linear scale and the
-  notebook's figure formatters.
+- `setup(digest=False)` turns the digest off for every figure, and `save(..., digest=False)` for one figure's files. The digest stays on by default. A `digest` other than True or False (or None for `save`) raises `TypeError`.
+- `style()`, a context manager that applies the style inside a `with` block and undoes it on leaving: the rcParams, the linear scale and the notebook's figure formatters.
 - `__version__`.
 - `label_lines` works on an inverted x-axis; 0.7.0 raised an error.
-- `fig-check` accepts a document's file name as well as its stem, which
-  tells apart two documents that share a stem.
-- `figtools.digest`: `uninstall()` and `installed()`; `cache_root()` and
-  the environment variable `FIGTOOLS_DIGEST_DIR`, which moves the digest
-  cache; `source_for(output, output_dir, project)` and `SOURCES`.
-- The Quarto post-render hook reads each figure linked beside the page, in
-  the `<document>_files` folder Quarto writes by default, as well as those
-  embedded in it, so a document no longer needs `embed-resources: true`
-  for its digest.
-- The hook skips a page made from plain Markdown (`.md`, `.markdown`,
-  `.Rmd`), which runs no figtools code, and a PDF that no single document
-  made, such as a book's, and prints a line saying why.
-- A gallery of nine figures in `docs/gallery`, each with the script that
-  draws it; the tests run every script.
-- Python 3.14 is supported. The tests run on Linux, Windows and macOS, and
-  each week against the newest release of every dependency.
+- `fig-check` accepts a document's file name as well as its stem, which tells apart two documents that share a stem.
+- `figtools.digest`: `uninstall()` and `installed()`; `cache_root()` and the environment variable `FIGTOOLS_DIGEST_DIR`, which moves the digest cache; `source_for(output, output_dir, project)` and `SOURCES`.
+- The Quarto post-render hook reads each figure linked beside the page, in the `<document>_files` folder Quarto writes by default, as well as those embedded in it, so a document no longer needs `embed-resources: true` for its digest.
+- The hook skips a page made from plain Markdown (`.md`, `.markdown`, `.Rmd`), which runs no figtools code, and a PDF that no single document made, such as a book's, and prints a line saying why.
+- A gallery of nine figures in `docs/gallery`, each with the script that draws it; the tests run every script.
+- Python 3.14 is supported. The tests run on Linux, Windows and macOS, and each week against the newest release of every dependency.
 
 ### Fixed
 
-- The Quarto post-render hook works in projects with an output folder
-  (websites, books, `output-dir`): it finds each output's source through
-  the paths Quarto passes. In 0.7.0 it failed the render.
-- `setup()` in terminal IPython leaves the backend alone; it arms the
-  digest only in a notebook kernel. In 0.7.0 it switched the backend to
-  inline, and `plt.show()` opened no window.
-- Two projects with the same folder name no longer overwrite each other's
-  digests. The manifest records the project's path; while the other
-  project's folder still holds its `_quarto.yml`, the hook refuses to
-  overwrite its digest and `render-digest check` returns 2 for it. The
-  digest of a project that has moved or been deleted is stale, and the
-  next render replaces it.
-- `render-digest where`, `check` and `extract` exit 2 with a one-line
-  message for a document in no Quarto project. In 0.7.0 they printed a
-  traceback and exited 1, which a script gating on `check` read as a
-  changed source.
-- `fig-check` reads the front matter of a percent-format `.py` held in a
-  raw string, a markdown cell that opens with `r"""`. 0.7.0 missed that
-  front matter and the figure size it set.
-- `refline(..., color=...)`, `shade(..., color=...)`,
-  `refcurve(..., zorder=...)` and `label_last(..., va=...)` override the
-  defaults, and `label_last(..., xytext=..., textcoords=...)` replaces
-  its offset. In 0.7.0 a keyword that matched a default raised
-  `TypeError`.
-- Importing `figtools.check` leaves matplotlib's backend alone; in 0.7.0
-  the import switched it to Agg.
+- The Quarto post-render hook works in projects with an output folder (websites, books, `output-dir`): it finds each output's source through the paths Quarto passes. In 0.7.0 it failed the render.
+- `setup()` in terminal IPython leaves the backend alone; it arms the digest only in a notebook kernel. In 0.7.0 it switched the backend to inline, and `plt.show()` opened no window.
+- Two projects with the same folder name no longer overwrite each other's digests. The manifest records the project's path; while the other project's folder still holds its `_quarto.yml`, the hook refuses to overwrite its digest and `render-digest check` returns 2 for it. The digest of a project that has moved or been deleted is stale, and the next render replaces it.
+- `render-digest where`, `check` and `extract` exit 2 with a one-line message for a document in no Quarto project. In 0.7.0 they printed a traceback and exited 1, which a script gating on `check` read as a changed source.
+- `fig-check` reads the front matter of a percent-format `.py` held in a raw string, a markdown cell that opens with `r"""`. 0.7.0 missed that front matter and the figure size it set.
+- `refline(..., color=...)`, `shade(..., color=...)`, `refcurve(..., zorder=...)` and `label_last(..., va=...)` override the defaults, and `label_last(..., xytext=..., textcoords=...)` replaces its offset. In 0.7.0 a keyword that matched a default raised `TypeError`.
+- Importing `figtools.check` leaves matplotlib's backend alone; in 0.7.0 the import switched it to Agg.
 
 ## Earlier versions
 
-Versions up to 0.7.0 were installed from the git repository and have no
-changelog; their changes are in the
-[git history](https://github.com/fqueiro/figtools/commits/v0.7.0).
+Versions up to 0.7.0 were installed from the git repository and have no changelog; their changes are in the [git history](https://github.com/fqueiro/figtools/commits/v0.7.0).

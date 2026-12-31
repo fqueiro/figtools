@@ -4,8 +4,8 @@ Usage: python .github/release_notes.py VERSION OUTPUT
 
 The entry is the text under the heading `## VERSION (YYYY-MM-DD)`, up to
 the next `## ` heading. GitHub shows each line break in release notes as a
-break on the page, so the lines CHANGELOG.md wraps by hand are joined back
-into their paragraphs and list items; code blocks are copied as they are.
+break on the page, so a paragraph or a list item that was wrapped by hand is
+joined back into one line; code blocks are copied as they are.
 The script stops with an error when the entry is missing, undated or
 empty, so the publish workflow, which runs it before uploading to PyPI,
 fails before anything is published.
