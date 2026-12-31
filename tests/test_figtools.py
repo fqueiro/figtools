@@ -3742,13 +3742,15 @@ def test_limits_the_author_widens_after_labelling_are_kept():
     lambda ax: ft.shade(ax, 2008, 2010, 'crisis'),
     lambda ax: ax.scatter(2009, 2),
 ], ids=['nothing', 'a period', 'a point'])
-def test_ticks_the_author_chose_are_still_reached_after_another_series(later):
+def test_ticks_the_author_chose_before_the_labels_hold_the_other_end(later, request):
     """Matplotlib widens the limits to ticks when they are chosen, and
     forgets it when the next series is drawn. Those chosen before the labels
-    hold the other end of the panel, those chosen after both."""
+    go on holding the end of the panel without any; those chosen after hold
+    both until then, as in matplotlib alone."""
     ft.setup()
+    after = (1980, 2030) if 'nothing' in request.node.name else (1999, 2020.24)
     for before, ticks, ends in ((True, [1980, 2000, 2030], (1980, 2020.24)),
-                                (False, [1980, 2000, 2030], (1980, 2030)),
+                                (False, [1980, 2000, 2030], after),
                                 (False, [2005, 2015], (1999, 2020.24))):
         fig, ax = plt.subplots()
         ax.plot([2000, 2020], [0, 10], label='series')
@@ -3772,6 +3774,56 @@ def test_ticks_the_author_chose_are_still_reached_after_another_series(later):
     for _ in range(3):
         fig.canvas.draw()
         assert ax.get_xlim() == pytest.approx((1999.76, 2020.24), abs=0.01)
+    plt.close(fig)
+
+
+def test_a_long_list_of_ticks_does_not_widen_the_panel():
+    """`set_major_locator` leaves the limits alone, which is why one gives it
+    more ticks than the data need."""
+    ft.setup()
+    fig, axes = plt.subplots(1, 2, sharex=True)
+    for ax in axes:
+        ax.plot([1998, 2024], [0, 10], label='series')
+        ft.label_lines(ax)
+        ax.xaxis.set_major_locator(matplotlib.ticker.FixedLocator(range(1960, 2061, 10)))
+        ft.shade(ax, 2008, 2010)
+    for _ in range(3):
+        assert _limits(fig, axes[0])[:2] == pytest.approx((1996.7, 2024.3), abs=0.05)
+    plt.close(fig)
+
+
+def test_panels_sharing_x_with_ticks_of_their_own_agree_on_its_end():
+    """Each `set_xticks` widens the axis for all; were some to hold it there
+    and others not, they would undo each other at every draw."""
+    ft.setup()
+    fig, axes = plt.subplots(1, 3, sharex=True, figsize=(9, 3))
+    for ax in axes:
+        ax.plot([1998, 2024], [0, 10], label='series')
+        ax.set_xticks([2000, 2030, 2060])
+        ft.label_lines(ax)
+        ax.scatter([2000, 2010], [0, 0])
+    fig.canvas.draw()
+    draws = []
+    fig.canvas.mpl_connect('draw_event', draws.append)
+    fig.canvas.draw()
+    assert len(draws) == 1
+    assert _limits(fig, axes[0])[:2] == pytest.approx((1996.7, 2024.3), abs=0.05)
+    gaps = [ft._x_frac(ax, ax.texts[0].xyann[0]) - ft._x_frac(ax, 2024) for ax in axes]
+    assert gaps == pytest.approx([ft._LABEL_GAP] * 3, abs=1e-3)
+    plt.close(fig)
+
+
+def test_an_arrow_from_another_panel_does_not_raise_the_top():
+    ft.setup()
+    fig, (above, below) = plt.subplots(2, 1, figsize=(5.9, 5))
+    above.plot([2000, 2020], [0, 1])
+    below.bar(range(2000, 2021), 11, color='0.8')
+    below.add_artist(matplotlib.patches.ConnectionPatch(
+        (2010, 11), (2010, 0), 'data', 'data', axesA=below, axesB=above, arrowstyle='->', in_layout=False))
+    ft.shade(below, 2008, 2013, 'crisis')
+    for height in (5, 5, 3.5):
+        fig.set_size_inches(5.9, height)
+        assert _limits(fig, below)[3] < 14
     plt.close(fig)
 
 
@@ -4152,6 +4204,44 @@ def test_years_with_no_space_between_them_are_reported(width, years, reported):
     ax.set_xticks(range(years), range(2000, 2000 + years))
     ax.set_yticks([])
     assert bool(_texts_reported(fig)) == reported
+    plt.close(fig)
+
+
+@pytest.mark.parametrize(('one', 'other'), [('0', '1'), ('1', '4'), ('−1', '0'), ('0', '5')])
+def test_short_numbers_printed_over_each_other_are_reported(one, other):
+    """The strokes of two digits half over one another cross in a pixel or
+    two, so that by the strokes alone such a pair passed or not by chance."""
+    ft.setup()
+    fig = plt.figure(figsize=(4, 3))
+    fig.text(0.5, 0.5, one, ha='right')
+    upper = fig.text(0.5, 0.5, other, ha='right')
+    size = 10.5 / 72 / 3   # the type size as a share of the figure's height
+    for apart in np.arange(0, 0.51, 0.05):
+        upper.set_y(0.5 + apart * size)
+        assert _texts_reported(fig), apart
+    for apart in np.arange(0.95, 1.2, 0.05):
+        upper.set_y(0.5 + apart * size)
+        assert _texts_reported(fig) == [], apart
+    plt.close(fig)
+
+
+def test_words_that_bring_their_own_spaces_are_not_run_together():
+    """A title in several colours is written in pieces: texts that each end
+    in a space, or a row of them packed in one box."""
+    from matplotlib.offsetbox import AnchoredOffsetbox, HPacker, TextArea
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    ax.set_xticks([1, 2, 3], ['  one', '  two', '  three'])
+    at = 0.3
+    for words, color in (('Men ', 'C0'), ('and ', 'k'), ('women', 'C1')):
+        piece = fig.text(at, 0.94, words, color=color)
+        at += piece.get_window_extent(fig.canvas.get_renderer()).width / fig.bbox.width
+    fig.add_artist(AnchoredOffsetbox(
+        loc='center', frameon=False, bbox_to_anchor=(0.5, 0.5), bbox_transform=fig.transFigure,
+        child=HPacker(children=[TextArea(w) for w in ('Men', 'and', 'women')], pad=0, sep=0)))
+    assert _texts_reported(fig) == []
+    fig.text(at, 0.94, 'too')   # no space before it
+    assert _texts_reported(fig) == ["'women' over 'too'"]
     plt.close(fig)
 
 

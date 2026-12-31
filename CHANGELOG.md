@@ -25,14 +25,14 @@ of displayed figures, the commands `render-digest` and `fig-check`, and
 - `label_lines` ends the panel where the data end, not where the last
   labelled line does: a scatter, a band, a bar or an unlabelled line that
   runs further is no longer cut off. Panels sharing the x-axis end at the
-  data of the longest, whichever is labelled first. An x-axis widened by
-  the ticks you choose stays so, as do the limits of an equal aspect. A
-  point at 0 on a log axis, which is not drawn, no longer moves the end.
+  data of the longest, whichever is labelled first. The limits of an equal
+  aspect stay. A point at 0 on a log axis, which is not drawn, no longer
+  moves the end.
 - An axis goes on autoscaling after a helper has made room on it. A rule's
   or a shaded period's label, or names inside the panel, used to fix the
   limits, so a taller series drawn next, or in the next panel of a shared
-  axis, was cut off. As in matplotlib alone, y ticks that widen the axis
-  therefore go after everything plotted.
+  axis, was cut off. As in matplotlib alone, ticks that widen an axis past
+  the data therefore go after everything plotted, shaded periods included.
 - The room made at the top for the name of a shaded period or a vertical
   rule over dense data is what the name takes. It was measured before the
   axis had scaled to the data, and could leave the axis many times as tall

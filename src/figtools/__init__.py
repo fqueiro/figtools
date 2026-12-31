@@ -2,13 +2,13 @@
 
 One call to `setup()` at the top of a document, and every figure in it
 matches every other figure drawn with the package. Beyond the style, the
-package does four things: it names series with direct labels that place
-themselves clear of one another and of the data; it measures a drawn figure
-for any label that collides with something (`collisions`), and `save`
-refuses to write one that does; it exports each figure at the physical size
-of its destination, the paper column and the slide; and it keeps a digest
-of each figure's plotted data beside it, so a program can read the figure
-back. Helpers cover the plot types common in empirical work (time
+package does four things: it keeps beside each saved figure the values it
+plots and the place in the code that made it, so the figure leads back to
+both; it names series with direct labels that place themselves clear of one
+another and of the data; it measures a drawn figure for any label that
+collides with something (`collisions`), and `save` refuses to write one that
+does; and it exports each figure at the physical size of its destination,
+the paper column and the slide. Helpers cover the plot types common in empirical work (time
 series with bands, dot plots, pointranges, binned and labelled scatters).
 `style()` applies the same inside a `with` block and undoes it on leaving,
 for code that shares a process with other plotting.
@@ -810,10 +810,11 @@ def _is_span(artist, ax):
             or tr is ax.get_yaxis_transform(which='grid'))
 
 
-def _shapes(ax):
+def _shapes(ax, arrows=True):
     """Filled shapes on `ax`, each as (name, whether the axes clip it,
     outline in axes fraction): patches (bars, arrows, rectangles, polygons)
-    and polygon collections (`fill_between`, `band`).
+    and polygon collections (`fill_between`, `band`). Without `arrows`,
+    only what fills the panel with data: an arrow may come from another.
 
     The outline is the drawn path, so a diagonal arrow occupies its shaft
     and head and not the empty corners of its bounding box. Shaded spans
@@ -825,7 +826,8 @@ def _shapes(ax):
     inv = ax.transAxes.inverted()
     out = []
     for pa in ax.patches:
-        if pa.get_visible() and not _is_span(pa, ax):
+        if (pa.get_visible() and not _is_span(pa, ax)
+                and (arrows or not isinstance(pa, mpl.patches.FancyArrowPatch))):
             path = pa.get_transform().transform_path(pa.get_path())
             out.append((_name(pa) if _name(pa) != 'unlabelled'
                         else type(pa).__name__, pa.get_clip_on(),
@@ -1288,29 +1290,17 @@ def _autoscaled(ax):
 def _hold_ticks(ax, side):
     """Remember, as `label_lines` starts on one `side`, whether ticks the
     author chose hold the panel's other end past the data: matplotlib
-    forgets that when the next series is drawn."""
-    held = getattr(ax, '_figtools_held', None)
-    if held is None:
+    forgets that when the next series is drawn. The end labelled is held by
+    none, here or in the panels sharing the axis."""
+    if not hasattr(ax, '_figtools_held'):
         (left, right), (lo, hi) = ax.get_xlim(), _autoscaled(ax)
         if left > right:
             lo, hi = hi, lo
         along = partial(_x_frac, ax)
-        held = {'left': left if along(left) < along(lo) - 1e-6 else None,
-                'right': right if along(right) > along(hi) + 1e-6 else None}
-    ax._figtools_held = {**held, side: None, 'ticks': ax.xaxis.get_major_locator()}
-
-
-def _held_to(ax, side):
-    """The x value ticks chosen by the author hold one end of the panel to,
-    or None: those chosen before the labels, on the side without any, and
-    those chosen since, on both."""
-    held = ax._figtools_held
-    ticks = ax.xaxis.get_major_locator()
-    since = ticks is not held['ticks'] and isinstance(ticks, mpl.ticker.FixedLocator)
-    ends = _ends(ax, ticks.locs) if since else []
-    if not ends:
-        return held[side]
-    return (max if side == 'right' else min)(ends, key=partial(_x_frac, ax))
+        ax._figtools_held = {'left': left if along(left) < along(lo) - 1e-6 else None,
+                             'right': right if along(right) > along(hi) + 1e-6 else None}
+    for a in ax.get_shared_x_axes().get_siblings(ax):
+        getattr(a, '_figtools_held', {})[side] = None
 
 
 def _in_data(transform, ax):
@@ -1436,7 +1426,7 @@ def _end_panel(ax, side):
     left, right = ax.get_xlim()
     edges = {'left': left, 'right': right, side: _x_at(ax, along(end) + out * _END_PAD * span)}
     for which, farther in (('left', min), ('right', max)):
-        held = _held_to(ax, which)
+        held = ax._figtools_held[which]
         if held is not None:
             edges[which] = farther(edges[which], held, key=along)
     if abs(along(edges['left'])) < 1e-6 and abs(along(edges['right']) - 1) < 1e-6:
@@ -1957,7 +1947,7 @@ def _headroom(ax, box, curves, want):
         inside = (points[:, 0] >= box.x0 - 0.01) & (points[:, 0] <= box.x1 + 0.01)
         return float(points[inside, 1].max(initial=0.0))
 
-    shapes, markers = _shapes(ax), _marker_boxes(ax)
+    shapes, markers = _shapes(ax, arrows=False), _marker_boxes(ax)
     top = max([1 - want, *map(height, curves)])
     while True:
         # Where the label will be, in the panel as it is now.
@@ -3536,25 +3526,31 @@ def _drawn_texts(fig):
     Ticks outside the view exist as artists but are never drawn, so they
     are skipped. The text of a subfigure is the figure's, and that of an
     inset or a secondary axis its panel's."""
+    for n, holder, artists in _text_holders(fig):
+        for a in artists:
+            if isinstance(a, mpl.text.Text):
+                yield n, a
+        for _, texts in _text_blocks(artists):
+            for t in texts:
+                yield n, t
+        for t in _axis_texts(holder) if n >= 0 else ():
+            yield n, t
+
+
+def _text_holders(fig):
+    """The figure and its subfigures, each with -1, and the axes drawn on
+    them and inside other axes, each with its panel's index; with the
+    artists of each."""
     figures = [fig]
     for f in figures:
         figures += f.subfigs
-        for t in [*f.texts, *(t for _, ts in _text_blocks([*f.artists, *f.legends]) for t in ts)]:
-            yield -1, t
+        yield -1, f, [*f.texts, *f.artists, *f.legends]
     for n, panel in enumerate(fig.axes):
         axes = [panel]
         for ax in axes:
-            if not ax.get_visible():
-                continue
-            axes += ax.child_axes
-            for a in ax.get_children():
-                if isinstance(a, mpl.text.Text):
-                    yield n, a
-            for _, texts in _text_blocks(ax.get_children()):
-                for t in texts:
-                    yield n, t
-            for t in _axis_texts(ax):
-                yield n, t
+            if ax.get_visible():
+                axes += ax.child_axes
+                yield n, ax, ax.get_children()
 
 
 def _is_shown(text, renderer):
@@ -3573,8 +3569,10 @@ def _is_shown(text, renderer):
 
 def _inked(text, canvas):
     """The pixels a text's letters cover by more than half, drawn alone on
-    `canvas`: the first row and column of the smallest block holding them,
-    and the block. Two texts that touch within a pixel share none.
+    `canvas`, and those between the top and the foot of each column of them:
+    the first row and column of the smallest block holding them, and the
+    block. Two texts that touch within a pixel share none; of a 0 printed
+    half over a 1, whose strokes cross in a pixel or two, half is shared.
 
     The letters settle what boxes around them cannot. Every box keeps room
     for accents and tails whether there are any or not, that of 1,000 for
@@ -3589,6 +3587,7 @@ def _inked(text, canvas):
     canvas.clear()
     mpl.text.Text.draw(bare, canvas)
     ink = np.asarray(canvas.buffer_rgba())[..., 3] > 127
+    ink = np.maximum.accumulate(ink, axis=0) & np.maximum.accumulate(ink[::-1], axis=0)[::-1]
     rows, cols = np.flatnonzero(ink.any(axis=1)), np.flatnonzero(ink.any(axis=0))
     if not len(rows):
         return 0, 0, np.zeros((0, 0), bool)
@@ -3617,17 +3616,22 @@ _WORD_GAP = 0.15
 
 def _run_together(a, b, renderer):
     """Whether two texts stand on one line, level or slanted, with less than
-    `_WORD_GAP` between them."""
+    `_WORD_GAP` between them, the spaces either begins or ends with counted
+    as room: a title in several colours is written in such pieces."""
     words = []
     for t in (a, b):
         x, y = t.get_transform().transform((float(t.convert_xunits(t._x)),
                                             float(t.convert_yunits(t._y))))
+        turn = np.deg2rad(t.get_rotation())
         for line, _, *start in t._get_layout(renderer)[1]:
-            if line.strip():   # from matplotlib 3.11 `start` is a pair in itself
+            if line.strip():
                 part, math_ = t._preprocess_math(line)
-                width = renderer.get_text_width_height_descent(part, t.get_fontproperties(), math_)[0]
-                words.append((t, np.ravel(start) + (x, y), width, np.deg2rad(t.get_rotation()),
-                              renderer.points_to_pixels(t.get_fontsize())))
+                full, short, bare = (
+                    renderer.get_text_width_height_descent(s, t.get_fontproperties(), math_)[0]
+                    for s in (part, part.lstrip(), part.strip()))
+                # From matplotlib 3.11 `start` is a pair in itself.
+                first = np.ravel(start) + (x, y) + (full - short) * np.array([np.cos(turn), np.sin(turn)])
+                words.append((t, first, bare, turn, renderer.points_to_pixels(t.get_fontsize())))
     for (one, p, w, turn, s), (other, q, v, turned, z) in combinations(words, 2):
         if one is other or abs(np.sin(turn - turned)) > 0.01 or np.cos(turn - turned) < 0:
             continue
@@ -3646,7 +3650,8 @@ def _overprinted(fig, renderer):
     in the panels and across panels. Each as (panel, one text, the other).
 
     The same words in the same place read as one, and are left out: an axes
-    laid over another for a second scale prints the shared axis again."""
+    laid over another for a second scale prints the shared axis again. So
+    are the pieces of one key or legend, which it sets out itself."""
     seen, drawn = set(), []
     for n, t in _drawn_texts(fig):
         if id(t) not in seen and _is_shown(t, renderer):
@@ -3660,6 +3665,8 @@ def _overprinted(fig, renderer):
             inside[id(t)] = n
         if any(getattr(t, '_figtools_left', False) for t in ax.texts):
             margin |= {id(t): n for t in _left_axis_texts(ax)}
+    piece = {id(t): id(a) for _, _, artists in _text_holders(fig)
+             for a, ts in _text_blocks(artists) for t in ts}
     size = np.array([renderer.points_to_pixels(t.get_fontsize()) for _, t in drawn])
     boxes = np.array([mpl.text.Text.get_window_extent(t, renderer).extents
                       for _, t in drawn]).reshape(-1, 4)
@@ -3673,7 +3680,7 @@ def _overprinted(fig, renderer):
         (n, a), (_, b) = drawn[i], drawn[j]
         if a.get_text() == b.get_text() and np.abs(boxes[i] - boxes[j]).max() < 0.5:
             continue
-        if id(a) in inside and inside[id(a)] == inside.get(id(b)):
+        if any(id(a) in same and same[id(a)] == same.get(id(b)) for same in (inside, piece)):
             continue
         if any(getattr(s, '_figtools_left', False) and margin.get(id(t)) == inside[id(s)]
                for s, t in ((a, b), (b, a))):
