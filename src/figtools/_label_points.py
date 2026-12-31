@@ -11,17 +11,11 @@ from numpy.typing import ArrayLike
 
 from ._engine import _defer
 from ._measure import (
-    _box,
-    _collection_curves,
-    _curve,
-    _data_lines,
     _hits,
     _holds,
-    _marker_boxes,
+    _Panel,
     _plotted,
-    _rule_curves,
     _settled_texts,
-    _shapes,
     _to_axes,
 )
 from ._style import GREY, _Drawn, _merged, _text_size
@@ -37,13 +31,13 @@ _SPOTS = [('left', 'center', 1.0, 0.0), ('right', 'center', -1.0, 0.0),
 def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
     """Find each point label a spot clear of the other labels, the points
     and the plotted lines."""
-    inv = ax.transAxes.inverted()
+    panel = _Panel(ax, renderer)
     ap = ax.get_window_extent()
     # Offsets are given in points so they do not change with the data; the
     # geometry is done in axes fractions, so convert once.
     unit = ax.figure.dpi / 72
     ux, uy = unit / ap.width, unit / ap.height
-    sizes = [_box(a, renderer, inv).size for a in anns]
+    sizes = [panel.box(a).size for a in anns]
     at = _to_axes(ax, pts)
 
     # A label must not cover a point either, its own or an unlabelled one,
@@ -51,14 +45,13 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
     marks = [Bbox.from_bounds(p[0] - 2.5 * ux, p[1] - 2.5 * uy,
                               5 * ux, 5 * uy)
              for p in _to_axes(ax, list(pts) + list(cloud))]
-    marks += _marker_boxes(ax, 2.5)
-    blocked = [_box(t, renderer, inv) for t in fixed if t.get_visible()]
-    shapes = _shapes(ax)
+    marks += panel.marker_boxes(2.5)
+    blocked = panel.boxes(fixed)
     # Lines and strokes (dumbbell connectors, stems, intervals) are data ink
     # that `collisions` measures, so a label must not rest on one either.
     # The stretch next to the point is left out, as `collisions` leaves it
     # out, since a line through a point necessarily reaches it.
-    curves = [_curve(ax, ln) for ln in _data_lines(ax)] + _collection_curves(ax)
+    curves = panel.curves
 
     # Greedy placement gives whoever goes first the closest spot, so let the
     # points in a cluster choose before the isolated ones, which still have
@@ -71,7 +64,7 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
         w, h = sizes[i]
         best = None
         # a shape holding the point (the bar or band it belongs to) is its own
-        own = [s for s in shapes if not _holds(s, at[i])]
+        own = [s for s in panel.shapes if not _holds(s, at[i])]
         near = [c[np.hypot(c[:, 0] - at[i][0], c[:, 1] - at[i][1]) > 0.025]
                 for c in curves]
         for k in (1.0, 2.0, 3.4, 5.0, 7.0, 9.5, 12.0, 15.0):
@@ -165,8 +158,8 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
 _CORNERS = ['upper left', 'upper right', 'lower right', 'lower left']
 
 
-def _corner(loc, w, h, lineheight, n):
-    """Anchor and step for a key block of size (w, h) in the named corner."""
+def _corner(loc, lineheight, n):
+    """Anchor and step for a key of `n` entries in the named corner."""
     ha, x0 = ('left', 0.03) if loc.endswith('left') else ('right', 0.97)
     if loc.startswith('upper'):
         va, y0 = 'top', 0.95
@@ -175,10 +168,10 @@ def _corner(loc, w, h, lineheight, n):
     return ha, va, x0, y0, -lineheight
 
 
-def _place_key(renderer, ax, anns, entries, lineheight, order, fixed):
+def _place_key(renderer, ax, anns, lineheight, order, fixed):
     """Put a key block in the first corner the data leaves free."""
-    inv = ax.transAxes.inverted()
-    boxes = [_box(a, renderer, inv) for a in anns]
+    panel = _Panel(ax, renderer)
+    boxes = [panel.box(a) for a in anns]
     if lineheight is None:
         # The step that clears is the entries' own measured height. A fixed
         # fraction of the panel overlaps as soon as the panel is small or
@@ -190,22 +183,21 @@ def _place_key(renderer, ax, anns, entries, lineheight, order, fixed):
         lineheight = max(1.15 * tall, tall + 0.007)
     w = max(b.width for b in boxes)
     h = lineheight * (len(anns) - 1) + max(b.height for b in boxes)
-    curves = ([_curve(ax, ln) for ln in _data_lines(ax)]
-              + _collection_curves(ax) + _rule_curves(ax))
-    others = ([_box(t, renderer, inv) for t in fixed if t.get_visible()]
-              + _marker_boxes(ax))
-    shapes = _shapes(ax)
+    # A key parked across a rule reads as clutter, where a short label may
+    # cross one.
+    curves = panel.curves + panel.rules
+    others = panel.boxes(fixed) + panel.marker_boxes()
 
     for loc in order:
-        ha, va, x0, y0, step = _corner(loc, w, h, lineheight, len(anns))
+        ha, va, x0, y0, step = _corner(loc, lineheight, len(anns))
         left = x0 if ha == 'left' else x0 - w
         top = y0 if va == 'top' else y0 + max(b.height for b in boxes)
         if not _hits(Bbox.from_bounds(left, top - h, w, h), others, curves,
-                     shapes=shapes):
+                     shapes=panel.shapes):
             break
     else:
         loc = order[0]
-        ha, va, x0, y0, step = _corner(loc, w, h, lineheight, len(anns))
+        ha, va, x0, y0, step = _corner(loc, lineheight, len(anns))
 
     moved = False
     for i, ann in enumerate(anns):
@@ -251,7 +243,7 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     fixed = _settled_texts(ax)
     # Provisional step for the pre-draw positions; the deferred placement
     # re-derives it from the measured text on every draw.
-    ha, va, x0, y0, step = _corner(order[0], 0, 0, lineheight or 0.075,
+    ha, va, x0, y0, step = _corner(order[0], lineheight or 0.075,
                                    len(entries))
     anns = [ax.annotate(text, xy=(x0, y0 + i * step), xycoords='axes fraction',
                         xytext=(0, 0), textcoords='offset points',
@@ -260,7 +252,7 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     # The digest reads these as names for the series drawn in their colours.
     for ann in anns:
         ann._figtools_key = True
-    _defer(ax, partial(_place_key, ax=ax, anns=anns, entries=entries,
+    _defer(ax, partial(_place_key, ax=ax, anns=anns,
                        lineheight=lineheight, order=order, fixed=fixed))
     return _Drawn(anns)
 

@@ -12,15 +12,11 @@ from numpy.typing import ArrayLike
 from ._engine import _defer, _may_move, _set_lim, _whole_figure
 from ._measure import (
     _box,
-    _collection_curves,
-    _curve,
-    _data_lines,
     _densify,
     _hits,
-    _marker_boxes,
     _meets,
+    _Panel,
     _settled_texts,
-    _shapes,
     _to_axes,
     _to_data,
 )
@@ -44,7 +40,7 @@ def refcurve(ax, x: ArrayLike, y: ArrayLike, lw=1.0, **kw):
     return _Drawn([ln])
 
 
-def _headroom(ax, box, curves, want):
+def _headroom(panel, box, want):
     """Raise the top of the panel until `want` of it is free above the data.
 
     Only used where a label that must sit at a fixed x has no clear height
@@ -54,6 +50,7 @@ def _headroom(ax, box, curves, want):
     label stays on the data for `collisions` to report. Returns whether the
     limit moved.
     """
+    ax = panel.ax
     if not _may_move(ax, 'y'):
         return False
 
@@ -61,14 +58,16 @@ def _headroom(ax, box, curves, want):
         inside = (points[:, 0] >= box.x0 - 0.01) & (points[:, 0] <= box.x1 + 0.01)
         return float(points[inside, 1].max(initial=0.0))
 
-    shapes, markers = _shapes(ax, arrows=False), _marker_boxes(ax)
-    top = max([1 - want, *map(height, curves)])
+    markers = panel.marker_boxes()
+    # An arrow may come from another panel, and end above this one's data.
+    shapes = [s for s in panel.shapes if not s.arrow]
+    top = max([1 - want, *map(height, panel.curves)])
     while True:
         # Where the label will be, in the panel as it is now.
         place = Bbox.from_extents(box.x0, top, box.x1, top / (1 - want))
         on = [b.y1 for b in markers if b.overlaps(place)]
         on += [height(_densify(p)) for s in shapes if _meets(place, s)
-               for p in s[2].to_polygons(closed_only=False)]
+               for p in s.outline.to_polygons(closed_only=False)]
         if max(on, default=0.0) <= top + 1e-9:
             break
         top = max(on)
@@ -138,14 +137,11 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
     if ann.anncoords != 'offset points':
         raise ValueError('_slide: label must be placed at an offset from its '
                          f'anchor, not {ann.anncoords!r}')
-    inv = ax.transAxes.inverted()
     grows = axis == 'y' and _may_move(ax, 'y')
     flipped = rule and _rule_side(renderer, ax, ann, axis, raise_top=grows)
-    box = _box(ann, renderer, inv)
-    curves = [_curve(ax, ln) for ln in _data_lines(ax)] + _collection_curves(ax)
-    others = ([_box(t, renderer, inv) for t in fixed if t.get_visible()]
-              + _marker_boxes(ax))
-    shapes = _shapes(ax)
+    panel = _Panel(ax, renderer)
+    box = panel.box(ann)
+    others = panel.boxes(fixed) + panel.marker_boxes()
     j = 0 if axis == 'y' else 1
     here = ann.xy[j]
     for w in order:
@@ -156,7 +152,7 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
         lo, hi = (cand.x0, cand.x1) if axis == 'y' else (cand.y0, cand.y1)
         if rule and (lo < 0 or hi > 1):
             continue
-        if not _hits(cand, others, curves, shapes=shapes):
+        if not _hits(cand, others, panel.curves, shapes=panel.shapes):
             break
     else:
         # The data fills the panel wherever this label could go. Make room at
@@ -171,7 +167,7 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
                 times = 0   # a series drawn since rescaled the axis, and the room is gone
             # At least down to the foot of the label in its first place.
             want = max(box.height + 0.04, 1 - (box.y0 + order[0] - here) + 0.01)
-            if times < 2 and _headroom(ax, box, curves, want):
+            if times < 2 and _headroom(panel, box, want):
                 grown[size] = (times + 1, ax.get_ylim()[1])
                 return True
         w = order[0]

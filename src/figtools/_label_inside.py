@@ -5,17 +5,13 @@ from typing import NamedTuple
 
 import matplotlib as mpl
 import numpy as np
-from matplotlib.transforms import Bbox
 
 from ._engine import _defer, _may_move, _set_lim, _whole_figure
 from ._measure import (
     _axis_texts,
-    _box,
     _clear,
-    _collection_curves,
     _counts,
     _curve,
-    _data_lines,
     _densify,
     _filled,
     _is_span,
@@ -24,13 +20,10 @@ from ._measure import (
     _letters_box,
     _mark_boxes,
     _mark_points,
-    _marker_boxes,
+    _Panel,
     _plotted_lines,
     _refuse_alike,
-    _rule_curves,
     _settled_texts,
-    _shapes,
-    _text_blocks,
     _to_axes,
     _to_data,
     _wordings,
@@ -304,12 +297,12 @@ class _Spots(NamedTuple):
     astray: str | None   # why none is acceptable, when none is
 
 
-def _ground(renderer, ax, names, lines, size, spare):
+def _ground(renderer, ax, lines, size, spare):
     """The `_Ground` of a panel, its own names left out."""
     scale = 1 / renderer.points_to_pixels(1.0)
     extent = ax.get_window_extent(renderer)
     w, h = extent.width * scale, extent.height * scale
-    inv = ax.transAxes.inverted()
+    panel, inv = _Panel(ax, renderer), ax.transAxes.inverted()
     # Past the panel's edge by enough to see the tick labels.
     x0, y0 = -4, -max(spare, 16)
     shape = (int(np.ceil(h)) - 2 * y0 + 1, int(np.ceil(w)) - 2 * x0 + 1)
@@ -328,8 +321,7 @@ def _ground(renderer, ax, names, lines, size, spare):
     def filled(path):
         return _filled([ring * (w, h) - (x0, y0) for ring in path.to_polygons()], shape)
 
-    drawn_lines = _data_lines(ax)
-    every = {id(ln): ln for ln in [*drawn_lines, *lines]}
+    every = {id(ln): ln for ln in [*(ln for ln, _ in panel.lines), *lines]}
     ink = {k: _line_ink(ax, ln, w, h) for k, ln in every.items()}
     reach = int(np.ceil(3 * size))
 
@@ -370,8 +362,8 @@ def _ground(renderer, ax, names, lines, size, spare):
     # Shaded ground is a cost to stand on, a filled shape more so: a name
     # in its line's colour reads best on white.
     tint = np.zeros(shape, np.float32)
-    for _, _, path in _shapes(ax):
-        tint = np.maximum(tint, 8.0 * filled(path))
+    for solid in panel.shapes:
+        tint = np.maximum(tint, 8.0 * filled(solid.outline))
     for _, inside in band.values():
         tint = np.where(inside, 3.0, tint)
     spans = [inv.transform_path(pa.get_transform().transform_path(pa.get_path()))
@@ -379,23 +371,19 @@ def _ground(renderer, ax, names, lines, size, spare):
     for path in spans:
         tint = np.maximum(tint, 3.0 * filled(path))
 
-    texts = [_box(t, renderer, inv) for t in _settled_texts(ax)
-             if t.get_visible() and t.get_text().strip()]
-    texts += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]
-                         ).transformed(inv) for _, parts in _text_blocks(ax.get_children())]
-    shapes = grid([c for _, _, path in _shapes(ax) for c in outline(path)])
-    marks = shapes | grid(_collection_curves(ax), texts + _marker_boxes(ax))
+    texts = panel.boxes(t for t in _settled_texts(ax) if t.get_text().strip()) + panel.key_boxes()
+    shapes = grid([c for solid in panel.shapes for c in outline(solid.outline)])
+    marks = shapes | grid(panel.strokes, texts + panel.marker_boxes())
     # The lines themselves are kept clear of by the distance to the letters.
     # `collisions` reads a line as running straight across a missing value
     # and from step to step, so there its reading is kept clear of as well.
-    marks |= grid([_curve(ax, ln) for ln in drawn_lines
+    marks |= grid([path for ln, path in panel.lines
                    if ln.get_drawstyle() != 'default'
                    or not np.isfinite(np.asarray(ln.get_xydata(), float)).all()])
-    ruled = grid(_rule_curves(ax) + [c for path in spans for c in outline(path)]
+    ruled = grid(panel.rules + [c for path in spans for c in outline(path)]
                  + [_curve(ax, ln) for ln in ax.get_lines()
                     if getattr(ln, '_figtools_refcurve', False)],
-                 [_box(t, renderer, inv) for t in _axis_texts(ax)
-                  if t.get_visible() and t.get_text().strip()])
+                 panel.boxes(t for t in _axis_texts(ax) if t.get_text().strip()))
     # The check's own padding and a little over, for text that another
     # renderer draws a hair wider.
     pad = 0.004 * w + 0.5, 0.004 * h + 0.5
@@ -607,7 +595,7 @@ def _place_beside(renderer, ax, names, lines, places):
     if size_then != inches or lost:
         times = 0
     spare = int(np.ceil((2.5 + _NAME_GAP_MOST) * size)) if _may_move(ax, 'y') and times < 2 else 0
-    ground = _ground(renderer, ax, names, lines, size, spare)
+    ground = _ground(renderer, ax, lines, size, spare)
     w, h = ground.w, ground.h
 
     spots = {}   # by name; a line that shows nowhere has none

@@ -6,6 +6,7 @@ import matplotlib as mpl
 import numpy as np
 
 from . import _style
+from . import digest as _digest
 from ._check import collisions
 from ._engine import _draw_quietly, _hold_layout, _writing
 from ._fingerprint import (
@@ -43,6 +44,49 @@ def _image_suffixes():
     """
     types = mpl.backend_bases.FigureCanvasBase.get_supported_filetypes()
     return {f'.{t.lower()}' for t in types} - {'.pdf'}
+
+
+def _without_extension(path):
+    """The path to write `<path>.pdf` at, or an error for one that names
+    another format or no folder."""
+    if path.suffix.lower() == '.pdf':
+        path = path.with_suffix('')
+    elif path.suffix.lower() in _image_suffixes():
+        raise ValueError(f'save: writes PDFs, and PNGs beside them with png=, '
+                         f'so give the path without an extension: '
+                         f'{path.with_suffix("")} rather than {path}')
+    if not path.parent.is_dir():
+        raise FileNotFoundError(f'save: no such directory {path.parent}')
+    return path
+
+
+def _sizes(targets, widths):
+    """The width in inches of each target to write, in the order to write
+    them; `save` says what `targets` and `widths` may be."""
+    widths = dict(widths or {})
+    sizes = TARGET_WIDTHS | widths
+    if targets is None:
+        targets = ['paper', 'slides',
+                   *(t for t in widths if t not in ('paper', 'slides'))]
+    elif isinstance(targets, str):
+        raise ValueError(f'save: targets is a sequence of names, such as '
+                         f'({targets!r},), not the string {targets!r}')
+    else:
+        targets = list(targets)   # a generator would be spent after one check
+    if not targets:
+        raise ValueError('save: targets is empty, so nothing would be written')
+    unknown = [t for t in targets if t not in sizes]
+    if unknown:
+        raise ValueError(f'save: unknown targets {unknown}; '
+                         f'known: {sorted(sizes)}')
+    left_out = [t for t in widths if t not in targets]
+    if left_out:
+        raise ValueError(f'save: widths names {left_out}, which targets '
+                         f'{list(targets)} leaves out, so nothing would use '
+                         f'those widths; add them to targets, or leave '
+                         f'targets out to write paper, slides and every '
+                         f'target widths names')
+    return [(t, sizes[t]) for t in targets]
 
 
 def save(fig, path, targets=None, widths=None, digest=None, png=None):
@@ -141,8 +185,6 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     given, written now or found current; the companion's path is
     `path`.digest.txt.
     """
-    # Imported here, not at the top, since the module reads GREY from this one.
-    from . import digest as _digest
     if digest is not None and not isinstance(digest, bool):
         raise TypeError(f'save: digest must be None, True or False, '
                         f'not {digest!r}')
@@ -154,40 +196,8 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     if png is not None and not (np.isfinite(png) and png > 0):
         raise ValueError(f'save: png must be a positive resolution in dots per '
                          f'inch, such as png=150, not {png!r}')
-    path = Path(path)
-    if path.suffix.lower() == '.pdf':
-        path = path.with_suffix('')
-    elif path.suffix.lower() in _image_suffixes():
-        raise ValueError(f'save: writes PDFs, and PNGs beside them with png=, '
-                         f'so give the path without an extension: '
-                         f'{path.with_suffix("")} rather than {path}')
-    if not path.parent.is_dir():
-        raise FileNotFoundError(f'save: no such directory {path.parent}')
-    widths = dict(widths or {})
-    sizes = TARGET_WIDTHS | widths
-    if targets is None:
-        targets = ['paper', 'slides',
-                   *(t for t in widths if t not in ('paper', 'slides'))]
-    elif isinstance(targets, str):
-        raise ValueError(f'save: targets is a sequence of names, such as '
-                         f'({targets!r},), not the string {targets!r}')
-    else:
-        # A list, since the checks below and the writing each pass over it,
-        # and a generator would be spent after the first.
-        targets = list(targets)
-    if not targets:
-        raise ValueError('save: targets is empty, so nothing would be written')
-    unknown = [t for t in targets if t not in sizes]
-    if unknown:
-        raise ValueError(f'save: unknown targets {unknown}; '
-                         f'known: {sorted(sizes)}')
-    left_out = [t for t in widths if t not in targets]
-    if left_out:
-        raise ValueError(f'save: widths names {left_out}, which targets '
-                         f'{list(targets)} leaves out, so nothing would use '
-                         f'those widths; add them to targets, or leave '
-                         f'targets out to write paper, slides and every '
-                         f'target widths names')
+    path = _without_extension(Path(path))
+    sizes = _sizes(targets, widths)
     w0, h0 = fig.get_size_inches()
     _hold_layout(fig)   # before the fingerprint, which the engine is part of
     # Taken before any resizing, from the figure as the document left it. The
@@ -203,8 +213,7 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     written, files = [], []
     resized = False
     try:
-        for t in targets:
-            w = sizes[t]
+        for t, w in sizes:
             stem = path.name + ('' if t == 'paper' else f'_{t}')
             out = path.with_name(stem + '.pdf')
             image = path.with_name(stem + '.png') if png else None

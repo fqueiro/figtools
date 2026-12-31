@@ -9,21 +9,14 @@ from matplotlib.transforms import Bbox
 
 from ._engine import _defer
 from ._measure import (
-    _box,
     _clear,
-    _collection_curves,
-    _contour_layers,
     _counts,
-    _curve,
-    _data_lines,
     _densify,
     _inside,
     _mark_boxes,
     _mark_points,
-    _marker_boxes,
+    _Panel,
     _settled_texts,
-    _shapes,
-    _text_blocks,
     _wordings,
 )
 from ._style import GREY, _Drawn, _merged, _text_size
@@ -144,34 +137,32 @@ def _area_obstacles(ax, renderer, label, reach, scale):
     size, the check's on screen and the PDF's and PNG's at their own
     resolutions, so all of them place a name alike.
     """
-    panel = ax.get_window_extent(renderer)
-    x0, y0 = int(np.floor(panel.x0 * scale)) - reach, int(np.floor(panel.y0 * scale)) - reach
-    cols = int(np.ceil(panel.x1 * scale)) + reach - x0 + 1
-    rows = int(np.ceil(panel.y1 * scale)) + reach - y0 + 1
+    extent, panel = ax.get_window_extent(renderer), _Panel(ax, renderer)
+    x0, y0 = int(np.floor(extent.x0 * scale)) - reach, int(np.floor(extent.y0 * scale)) - reach
+    cols = int(np.ceil(extent.x1 * scale)) + reach - x0 + 1
+    rows = int(np.ceil(extent.y1 * scale)) + reach - y0 + 1
     grid = np.zeros((rows, cols), bool)
-    curves = [_curve(ax, ln) for ln in _data_lines(ax)] + _collection_curves(ax)
-    for _, _, outline in _shapes(ax) + _contour_layers(ax):
-        curves += [_densify(ring) for ring in outline.to_polygons(closed_only=False)]
-    for c in curves:
+    edges = [_densify(ring) for shape in panel.shapes + panel.layers
+             for ring in shape.outline.to_polygons(closed_only=False)]
+    for c in panel.curves + edges:
         if len(c):
             _mark_points(grid, ax.transAxes.transform(c) * scale, x0, y0)
     pixels = mpl.transforms.IdentityTransform()
-    boxes = [_box(t, renderer, pixels).extents for t in _settled_texts(ax)
+    boxes = [panel.box(t, pixels).extents for t in _settled_texts(ax)
              if t is not label and t.get_visible() and t.get_text().strip()]
-    boxes += [Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in parts]).extents
-              for _, parts in _text_blocks(ax.get_children())]
-    boxes += [b.transformed(ax.transAxes).extents for b in _marker_boxes(ax)]
+    boxes += [b.extents for b in panel.key_boxes(pixels)]
+    boxes += [b.transformed(ax.transAxes).extents for b in panel.marker_boxes()]
     _mark_boxes(grid, np.array(boxes, float).reshape(-1, 4) * scale, x0, y0)
     return _counts(grid), x0, y0
 
 
-def _room(cx, cy, w, h, outlines, field, panel, cap):
+def _room(cx, cy, w, h, outlines, field, extent, cap):
     """For each candidate centre (cx, cy), in points, the margin by which a
     w x h box there clears every obstacle of `field` and the panel's edges,
     in whole points up to `cap`, the most any caller asks for; minus
     infinity where the centre lies outside the area."""
-    edges = np.minimum.reduce([cx - w / 2 - panel.x0, panel.x1 - cx - w / 2,
-                               cy - h / 2 - panel.y0, panel.y1 - cy - h / 2])
+    edges = np.minimum.reduce([cx - w / 2 - extent.x0, extent.x1 - cx - w / 2,
+                               cy - h / 2 - extent.y0, extent.y1 - cy - h / 2])
     # A window clear at one margin is clear at every smaller one, so the
     # room, the largest margin at which it is clear, is found by halving:
     # each centre keeps a margin known clear (a) and one known not (b).
@@ -186,7 +177,7 @@ def _room(cx, cy, w, h, outlines, field, panel, cap):
     return np.where(_inside(outlines, np.column_stack([cx, cy])), room, -np.inf)
 
 
-def _roomiest(w, h, outlines, field, panel):
+def _roomiest(w, h, outlines, field, extent):
     """(room, x, y): the centre, in points, for a w x h box inside the area,
     by the room `_room` measures; None when no centre tried lies inside.
 
@@ -204,14 +195,14 @@ def _roomiest(w, h, outlines, field, panel):
     finer grid around each settles the spot.
     """
     ext = Bbox.union([o.get_extents() for o in outlines])
-    ext = Bbox.intersection(ext, panel)
+    ext = Bbox.intersection(ext, extent)
     if ext is None or ext.width <= 0 or ext.height <= 0:
         return None
     n = 24
     sx, sy = ext.width / n, ext.height / n
     gx, gy = np.meshgrid(ext.x0 + sx * (np.arange(n) + 0.5), ext.y0 + sy * (np.arange(n) + 0.5))
     cx, cy = gx.ravel(), gy.ravel()
-    room = _room(cx, cy, w, h, outlines, field, panel, h)
+    room = _room(cx, cy, w, h, outlines, field, extent, h)
     if not np.isfinite(room).any():
         # A thin area, such as a ring or a narrow band, can slip between the
         # coarse centres: look at every point of its extent instead, and keep
@@ -226,7 +217,7 @@ def _roomiest(w, h, outlines, field, panel):
         keep = np.unique(np.linspace(0, len(cx) - 1, min(len(cx), 2000)).astype(int))
         cx, cy = cx[keep], cy[keep]
         sx = sy = 1.0
-        room = _room(cx, cy, w, h, outlines, field, panel, h)
+        room = _room(cx, cy, w, h, outlines, field, extent, h)
     inside = np.isfinite(room)
     mx, my = cx[inside].mean(), cy[inside].mean()
 
@@ -240,13 +231,13 @@ def _roomiest(w, h, outlines, field, panel):
             continue
         fx, fy = np.meshgrid(cx[i] + sx * fine, cy[i] + sy * fine)
         fx, fy = fx.ravel(), fy.ravel()
-        tries.append((fx, fy, _room(fx, fy, w, h, outlines, field, panel, h)))
+        tries.append((fx, fy, _room(fx, fy, w, h, outlines, field, extent, h)))
     x, y, room = (np.concatenate(v) for v in zip(*tries))
     j = int(np.argmax(score(x, y, room)))
     return float(room[j]), float(x[j]), float(y[j])
 
 
-def _callout(w, h, anchor, outlines, field, panel, clear):
+def _callout(w, h, anchor, outlines, field, extent, clear):
     """(room, x, y): the centre, in points, for a w x h name outside its
     area, as near the point `anchor` inside it as the name has `clear`
     room, by `_room`; where no centre has that room, the roomiest; None when
@@ -256,19 +247,19 @@ def _callout(w, h, anchor, outlines, field, panel, clear):
     grid around it settles the spot. Nearness is the gap between the anchor
     and the name's box, which the leader spans.
     """
-    edge = mpl.path.Path([(panel.x0, panel.y0), (panel.x1, panel.y0), (panel.x1, panel.y1),
-                          (panel.x0, panel.y1), (panel.x0, panel.y0)], closed=True)
+    edge = mpl.path.Path([(extent.x0, extent.y0), (extent.x1, extent.y0), (extent.x1, extent.y1),
+                          (extent.x0, extent.y1), (extent.x0, extent.y0)], closed=True)
 
     def rate(cx, cy):
-        room = _room(cx, cy, w, h, [edge], field, panel, clear)
+        room = _room(cx, cy, w, h, [edge], field, extent, clear)
         room[_inside(outlines, np.column_stack([cx, cy]))] = -np.inf
         gap = np.hypot(np.maximum(np.abs(cx - anchor[0]) - w / 2, 0),
                        np.maximum(np.abs(cy - anchor[1]) - h / 2, 0))
         return room, gap
 
     n = 32
-    sx, sy = panel.width / n, panel.height / n
-    gx, gy = np.meshgrid(panel.x0 + sx * (np.arange(n) + 0.5), panel.y0 + sy * (np.arange(n) + 0.5))
+    sx, sy = extent.width / n, extent.height / n
+    gx, gy = np.meshgrid(extent.x0 + sx * (np.arange(n) + 0.5), extent.y0 + sy * (np.arange(n) + 0.5))
     cx, cy = gx.ravel(), gy.ravel()
     room, gap = rate(cx, cy)
     if not np.isfinite(room).any():
@@ -300,11 +291,11 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     # The outline as its separate rings, for the even-odd test (`_inside`).
     outlines = [mpl.path.Path(ring * scale) for p in paths if len(p.vertices)
                 for ring in tr.transform_path(p).to_polygons()]
-    panel = Bbox(ax.get_window_extent(renderer).get_points() * scale)
+    extent = Bbox(ax.get_window_extent(renderer).get_points() * scale)
     clear = 3.0   # the room a name wants, in points
     # The least room that passes the check, whose padding is 0.004 of the
     # panel, with a little over for the resampled edges.
-    least = 0.006 * max(panel.width, panel.height)
+    least = 0.006 * max(extent.width, extent.height)
     # Text measures a little differently in each renderer; whole points
     # keep that from moving the name.
     wordings = [(text, float(np.ceil(w * scale)), float(np.ceil(h * scale)))
@@ -315,7 +306,7 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     field = _area_obstacles(ax, renderer, label, reach, scale)
     best = None   # ((room, x, y), text, anchor or None)
     for text, w, h in wordings:
-        found = _roomiest(w, h, outlines, field, panel)
+        found = _roomiest(w, h, outlines, field, extent)
         if found is not None and (best is None or found[0] > best[0][0]):
             best = (found, text, None)
         if best is not None and best[0][0] >= clear:
@@ -323,11 +314,11 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     if best is None or best[0][0] < least:
         # Nowhere inside: outside, as near as there is room, the leader
         # running to the point inside with the most room around it.
-        spot = _roomiest(2 * clear, 2 * clear, outlines, field, panel)
+        spot = _roomiest(2 * clear, 2 * clear, outlines, field, extent)
         if spot is not None:
             anchor = spot[1:]
             for text, w, h in wordings:
-                found = _callout(w, h, anchor, outlines, field, panel, clear)
+                found = _callout(w, h, anchor, outlines, field, extent, clear)
                 if found is not None and (best is None or found[0] > best[0][0]):
                     best = (found, text, anchor)
                 if best is not None and best[2] is not None and best[0][0] >= clear:
@@ -338,7 +329,7 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     # never placed must not pass for one that was.
     label._figtools_unplaced = best is None
     if best is None:
-        best = ((-np.inf, (panel.x0 + panel.x1) / 2, (panel.y0 + panel.y1) / 2), words, None)
+        best = ((-np.inf, (extent.x0 + extent.x1) / 2, (extent.y0 + extent.y1) / 2), words, None)
     (_, px, py), text, anchor = best
     px, py = px / scale, py / scale   # back to the render's pixels
     tip = (px, py) if anchor is None else (anchor[0] / scale, anchor[1] / scale)

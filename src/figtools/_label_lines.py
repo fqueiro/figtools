@@ -9,19 +9,14 @@ from matplotlib.transforms import AffineDeltaTransform, Bbox
 from . import _engine
 from ._engine import _defer, _may_move, _set_lim, _stretched
 from ._measure import (
-    _box,
-    _collection_curves,
-    _curve,
-    _data_lines,
     _hits,
     _holds,
     _left_axis_texts,
-    _marker_boxes,
     _name,
+    _Panel,
     _plotted_lines,
     _refuse_alike,
     _settled_texts,
-    _shapes,
     _spread,
     _to_axes,
     _to_data,
@@ -64,8 +59,8 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
             if text != ann.get_text():
                 ann.set_text(text)
                 rewrapped = True
-    inv = ax.transAxes.inverted()
-    boxes = [_box(a, renderer, inv) for a in anns]
+    panel = _Panel(ax, renderer)
+    boxes = [panel.box(a) for a in anns]
     heights = [b.height for b in boxes]
 
     anchors = _to_axes(ax, ends)
@@ -106,26 +101,34 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     for i, f in zip(at_edge, spread):
         want[i] = f
 
-    curves = [_curve(ax, ln) for ln in _data_lines(ax)] + _collection_curves(ax)
-    blocked = ([_box(t, renderer, inv) for t in fixed if t.get_visible()]
-               + _marker_boxes(ax))
+    blocked = panel.boxes(fixed) + panel.marker_boxes()
 
     def rect(i, y):
         return Bbox.from_bounds(pos[i][0] + off[i][0], y + off[i][1],
                                 boxes[i].width, heights[i])
-
-    shapes = _shapes(ax)
 
     def obstacles(i):
         # The label's own line runs right up to the anchor it is placed
         # against, so that stretch is not something to dodge.
         a = anchors[i]
         return [c[np.hypot(c[:, 0] - a[0], c[:, 1] - a[1]) > 0.025]
-                for c in curves]
+                for c in panel.curves]
 
     def walls(i):
         # Nor is a shape holding the line's end, such as the line's band.
-        return [s for s in shapes if not _holds(s, anchors[i])]
+        return [s for s in panel.shapes if not _holds(s, anchors[i])]
+
+    def dodge(i, floor):
+        """The height nearest the wanted one, on either side of it, where the
+        label is clear of everything and above `floor`; None if none is."""
+        step = max(heights[i] * 1.05, 0.028)
+        near, own = obstacles(i), walls(i)
+        for dy in [0.0] + [s * k * step for k in range(1, 13) for s in (1, -1)]:
+            y = want[i] + dy
+            if (y - heights[i] / 2 >= floor and y + heights[i] / 2 <= 0.995
+                    and not _hits(rect(i, y), blocked, near, shapes=own)):
+                return y
+        return None
 
     final = list(want)
     # Margin labels first: they are already spread, so they settle at their
@@ -139,33 +142,16 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     # report, which fails loudly where a swapped ladder would not.
     floor = -np.inf
     for i in sorted(at_edge, key=lambda i: want[i]):
-        step = max(heights[i] * 1.05, 0.028)
-        offsets = [0.0] + [s * k * step for k in range(1, 13) for s in (1, -1)]
-        near, own = obstacles(i), walls(i)
         lo = max(floor, 0.005)
-        final[i] = max(want[i], lo + heights[i] / 2)
-        for dy in offsets:
-            y = want[i] + dy
-            if y - heights[i] / 2 < lo or y + heights[i] / 2 > 0.995:
-                continue
-            if not _hits(rect(i, y), blocked, near, shapes=own):
-                final[i] = y
-                break
+        clear = dodge(i, lo)
+        final[i] = max(want[i], lo + heights[i] / 2) if clear is None else clear
         blocked.append(rect(i, final[i]))
         floor = final[i] + heights[i] / 2 + 0.006
     for i in range(len(anns)):
         if i in at_edge:
             continue
-        step = max(heights[i] * 1.05, 0.028)
-        offsets = [0.0] + [s * k * step for k in range(1, 13) for s in (1, -1)]
-        near, own = obstacles(i), walls(i)
-        for dy in offsets:
-            y = want[i] + dy
-            if y - heights[i] / 2 < 0.005 or y + heights[i] / 2 > 0.995:
-                continue
-            if not _hits(rect(i, y), blocked, near, shapes=own):
-                final[i] = y
-                break
+        clear = dodge(i, 0.005)
+        final[i] = want[i] if clear is None else clear
         blocked.append(rect(i, final[i]))
 
     for i, ann in enumerate(anns):

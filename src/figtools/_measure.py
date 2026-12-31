@@ -3,10 +3,13 @@ shapes and texts, for the helpers to place labels clear of and for the check
 to test them against.
 """
 
+from functools import cached_property
 from itertools import combinations, pairwise
+from typing import NamedTuple
 
 import matplotlib as mpl
 import numpy as np
+from matplotlib.path import Path
 from matplotlib.transforms import Bbox
 
 
@@ -157,59 +160,6 @@ def _densify(pts, step=0.004):
     return np.vstack([pts[:1], pts[:-1][seg] + t[:, None] * d[seg]])
 
 
-def _collection_curves(ax):
-    """Strokes drawn as collections, in axes fraction: dot-plot stems and
-    dumbbell connectors (`hlines`), pointrange intervals (`vlines`), contour
-    lines (`contour`). They are data ink like any plotted line, but they
-    live in `ax.collections`, which the Line2D-based obstacle tests do not
-    see."""
-    out = []
-    inv = ax.transAxes.inverted()
-    for coll in ax.collections:
-        if isinstance(coll, mpl.contour.ContourSet):
-            # One path per level, each holding the level's separate pieces.
-            if coll.filled or not coll.get_visible():
-                continue
-            tr = coll.get_transform()
-            for path in coll.get_paths():
-                for piece in tr.transform_path(path).to_polygons(closed_only=False):
-                    pts = inv.transform(piece)
-                    pts = pts[np.isfinite(pts).all(axis=1)]
-                    if len(pts) >= 2:
-                        out.append(_densify(pts))
-            continue
-        if not isinstance(coll, mpl.collections.LineCollection):
-            continue
-        for seg in coll.get_segments():
-            pts = _to_axes(ax, np.asarray(seg, float))
-            pts = pts[np.isfinite(pts).all(axis=1)]
-            if len(pts) >= 2:
-                out.append(_densify(pts))
-    return out
-
-
-def _rule_curves(ax):
-    """Reference rules (`axhline`/`axvline`) as paths in axes fraction.
-
-    Rules are furniture a short direct label may sit across, so the label
-    placements ignore them; a key block parked across one reads as clutter,
-    so the key's corner search does not."""
-    inv = ax.transAxes.inverted()
-    out = []
-    for ln in ax.get_lines():
-        if ln.get_transform() is ax.transData:
-            continue
-        xy = np.column_stack([np.asarray(ln.get_xdata(orig=False), float),
-                              np.asarray(ln.get_ydata(orig=False), float)])
-        if len(xy) < 2:
-            continue
-        pts = inv.transform(ln.get_transform().transform(xy))
-        pts = pts[np.isfinite(pts).all(axis=1)]
-        if len(pts) >= 2:
-            out.append(_densify(pts))
-    return out
-
-
 def _pad_box(box, pad):
     return Bbox.from_extents(box.x0 - pad, box.y0 - pad,
                              box.x1 + pad, box.y1 + pad)
@@ -222,59 +172,6 @@ def _name(artist):
     return 'unlabelled' if not lab or lab.startswith('_') else lab
 
 
-def _markers(ax):
-    """Scatter markers at their drawn size, one entry per scatter: (name,
-    whether the axes clip it, centres (N, 2), boxes (N, 4) as x0, y0, x1,
-    y1), all in axes fraction.
-
-    Scatters and dot plots draw their data as a collection rather than a
-    line, so testing lines alone would let a label land on a point. A
-    marker's size is its area in points squared, and its path is drawn at
-    the square root of that in points, so a large dot is measured large.
-    """
-    ap = ax.get_window_extent()
-    unit = ax.figure.dpi / 72
-    out = []
-    for coll in ax.collections:
-        if not isinstance(coll, mpl.collections.PathCollection) \
-                or not coll.get_visible():
-            continue
-        off = np.asarray(coll.get_offsets(), float)
-        if off.size == 0:
-            continue
-        k = np.arange(len(off))
-        px = coll.get_offset_transform().transform(off)
-        ext = np.array([p.get_extents().extents for p in coll.get_paths()])
-        ext = ext[k % len(ext)]
-        sizes = np.asarray(coll.get_sizes(), float)
-        # With no sizes the paths are drawn as they are, in pixels.
-        scale = (np.sqrt(sizes[k % len(sizes)]) * unit if len(sizes)
-                 else np.ones(len(off)))[:, None]
-        box = np.column_stack([px, px]) + ext * scale
-        ok = np.isfinite(box).all(axis=1)
-        origin = np.array([ap.x0, ap.y0, ap.x0, ap.y0])
-        span = np.array([ap.width, ap.height, ap.width, ap.height])
-        out.append((_name(coll), coll.get_clip_on(),
-                    (px[ok] - origin[:2]) / span[:2],
-                    (box[ok] - origin) / span))
-    return out
-
-
-def _marker_boxes(ax, size=3.0):
-    """Boxes around plotted markers, in axes fraction, at their drawn size
-    and reaching at least `size` points from each centre, for placement to
-    dodge. The floor keeps small markers from being passed too closely;
-    the drawn size keeps a large dot from being passed at all, which
-    `collisions` would refuse."""
-    ap = ax.get_window_extent()
-    ux = size * ax.figure.dpi / 72 / ap.width
-    uy = size * ax.figure.dpi / 72 / ap.height
-    return [Bbox.from_extents(min(x0, cx - ux), min(y0, cy - uy),
-                              max(x1, cx + ux), max(y1, cy + uy))
-            for _, _, centres, boxes in _markers(ax)
-            for (cx, cy), (x0, y0, x1, y1) in zip(centres, boxes)]
-
-
 def _is_span(artist, ax):
     """Is the artist a shaded span (`shade`, `axvspan`, `axhspan`)? Spans
     are drawn in the axis-blended transforms, data along one axis and the
@@ -284,63 +181,214 @@ def _is_span(artist, ax):
             or tr is ax.get_yaxis_transform(which='grid'))
 
 
-def _shapes(ax, arrows=True):
-    """Filled shapes on `ax`, each as (name, whether the axes clip it,
-    outline in axes fraction): patches (bars, arrows, rectangles, polygons)
-    and polygon collections (`fill_between`, `band`). Without `arrows`,
-    only what fills the panel with data: an arrow may come from another.
+class _Shape(NamedTuple):
+    """A filled shape of a panel."""
 
-    The outline is the drawn path, so a diagonal arrow occupies its shaft
-    and head and not the empty corners of its bounding box. Shaded spans
-    are furniture a label may sit across, as rules are, and are left out;
-    so is a collection repeating one shape at many offsets (`hexbin`), a
-    grid of cells rather than a shape, and so are the layers of filled
-    contours (`_contour_layers`).
+    name: str
+    clipped: bool    # do the axes cut it off at the panel's edge?
+    outline: Path    # as drawn, so an arrow is its shaft and head, not a box
+    arrow: bool = False
+
+
+class _Dots(NamedTuple):
+    """The markers of one scatter, at their drawn size."""
+
+    name: str
+    clipped: bool
+    centres: np.ndarray   # (N, 2)
+    boxes: np.ndarray     # (N, 4), as x0, y0, x1, y1
+
+
+class _Panel:
+    """What a drawn panel holds that a label may have to keep clear of, in
+    fractions of the panel.
+
+    Every kind of thing is read here and nowhere else, so that the placers
+    steer clear of a figure as the check then reads it. Which kinds a label
+    heeds is each one's to say: all heed `curves`, `shapes`, the markers and
+    the texts given to `boxes`; a key keeps off the `rules` that a short
+    label may cross, and only an area's name sees the `layers` of a contour
+    map. Each kind is read when first asked for and then kept, so a `_Panel`
+    serves one placing or one check, not the next draw.
     """
-    inv = ax.transAxes.inverted()
-    out = []
-    for pa in ax.patches:
-        if (pa.get_visible() and not _is_span(pa, ax)
-                and (arrows or not isinstance(pa, mpl.patches.FancyArrowPatch))):
-            path = pa.get_transform().transform_path(pa.get_path())
-            out.append((_name(pa) if _name(pa) != 'unlabelled'
-                        else type(pa).__name__, pa.get_clip_on(),
-                        inv.transform_path(path)))
-    for coll in ax.collections:
-        if isinstance(coll, mpl.contour.ContourSet):
-            continue
-        if (not coll.get_visible() or len(coll.get_offsets()) > 1
-                or not isinstance(coll, (mpl.collections.PolyCollection,
-                                         mpl.collections.PatchCollection))):
-            continue
-        name = (_name(coll) if _name(coll) != 'unlabelled'
-                else type(coll).__name__)
-        tr = coll.get_transform()
-        out += [(name, coll.get_clip_on(),
-                 inv.transform_path(tr.transform_path(p)))
-                for p in coll.get_paths()]
-    return out
 
+    def __init__(self, ax, renderer):
+        self.ax, self.renderer = ax, renderer
+        self.inv = ax.transAxes.inverted()
 
-def _contour_layers(ax):
-    """The layers of the filled contours on `ax` (`contourf`), each as a
-    shape in `_shapes`' form.
+    def box(self, text, to=None):
+        """The extent of a text (`_box`), in fractions of the panel or, with
+        `to`, wherever that transform takes display pixels."""
+        return _box(text, self.renderer, self.inv if to is None else to)
 
-    They are shapes only to an area's name (`label_area`), which belongs
-    inside its own layer. To every other label a filled contour map is a
-    field of colour, as heatmap cells are: on a continuous surface its
-    layer edges run everywhere, so a key, a rule's label or a contour
-    line's number could not sit anywhere at all.
-    """
-    inv = ax.transAxes.inverted()
-    out = []
-    for coll in ax.collections:
-        if isinstance(coll, mpl.contour.ContourSet) and coll.filled and coll.get_visible():
+    def boxes(self, texts):
+        """The extents of those of the texts that are visible."""
+        return [self.box(t) for t in texts if t.get_visible()]
+
+    @cached_property
+    def keys(self):
+        """The texts of each key, legend or other box of text on the panel."""
+        return [texts for _, texts in _text_blocks(self.ax.get_children())]
+
+    def key_boxes(self, to=None):
+        """The extent of each of the `keys`, one box for all its texts."""
+        return [Bbox.union([mpl.text.Text.get_window_extent(t, self.renderer) for t in texts]
+                           ).transformed(self.inv if to is None else to) for texts in self.keys]
+
+    @cached_property
+    def lines(self):
+        """Every line drawn in data space (`_data_lines`), with its path."""
+        return [(ln, _curve(self.ax, ln)) for ln in _data_lines(self.ax)]
+
+    @cached_property
+    def curves(self):
+        """The paths of the data ink a label must not rest on: `lines` and
+        `strokes`."""
+        return [path for _, path in self.lines] + self.strokes
+
+    @cached_property
+    def strokes(self):
+        """The paths of strokes drawn as collections: dot-plot stems and
+        dumbbell connectors (`hlines`), pointrange intervals (`vlines`),
+        contour lines (`contour`). They are data ink like any plotted line,
+        but live in `ax.collections`, where a reader of lines does not see
+        them."""
+        out = []
+        for coll in self.ax.collections:
+            if isinstance(coll, mpl.contour.ContourSet):
+                # One path per level, each holding the level's separate pieces.
+                if coll.filled or not coll.get_visible():
+                    continue
+                tr = coll.get_transform()
+                for path in coll.get_paths():
+                    for piece in tr.transform_path(path).to_polygons(closed_only=False):
+                        pts = self.inv.transform(piece)
+                        pts = pts[np.isfinite(pts).all(axis=1)]
+                        if len(pts) >= 2:
+                            out.append(_densify(pts))
+                continue
+            if not isinstance(coll, mpl.collections.LineCollection):
+                continue
+            for seg in coll.get_segments():
+                pts = _to_axes(self.ax, np.asarray(seg, float))
+                pts = pts[np.isfinite(pts).all(axis=1)]
+                if len(pts) >= 2:
+                    out.append(_densify(pts))
+        return out
+
+    @cached_property
+    def rules(self):
+        """The paths of reference rules (`axhline`, `axvline`)."""
+        out = []
+        for ln in self.ax.get_lines():
+            if ln.get_transform() is self.ax.transData:
+                continue
+            xy = np.column_stack([np.asarray(ln.get_xdata(orig=False), float),
+                                  np.asarray(ln.get_ydata(orig=False), float)])
+            if len(xy) < 2:
+                continue
+            pts = self.inv.transform(ln.get_transform().transform(xy))
+            pts = pts[np.isfinite(pts).all(axis=1)]
+            if len(pts) >= 2:
+                out.append(_densify(pts))
+        return out
+
+    @cached_property
+    def shapes(self):
+        """The filled shapes: patches (bars, arrows, rectangles, polygons)
+        and polygon collections (`fill_between`, `band`).
+
+        Shaded spans are furniture a label may sit across, as rules are, and
+        are left out; so is a collection repeating one shape at many offsets
+        (`hexbin`), a grid of cells rather than a shape, and so are the
+        `layers` of filled contours.
+        """
+        out = []
+        for pa in self.ax.patches:
+            if pa.get_visible() and not _is_span(pa, self.ax):
+                path = pa.get_transform().transform_path(pa.get_path())
+                out.append(_Shape(_name(pa) if _name(pa) != 'unlabelled' else type(pa).__name__,
+                                  pa.get_clip_on(), self.inv.transform_path(path),
+                                  isinstance(pa, mpl.patches.FancyArrowPatch)))
+        for coll in self.ax.collections:
+            if isinstance(coll, mpl.contour.ContourSet):
+                continue
+            if (not coll.get_visible() or len(coll.get_offsets()) > 1
+                    or not isinstance(coll, (mpl.collections.PolyCollection,
+                                             mpl.collections.PatchCollection))):
+                continue
+            name = _name(coll) if _name(coll) != 'unlabelled' else type(coll).__name__
             tr = coll.get_transform()
-            out += [(f'contour layer {i + 1}', coll.get_clip_on(),
-                     inv.transform_path(tr.transform_path(p)))
-                    for i, p in enumerate(coll.get_paths()) if len(p.vertices)]
-    return out
+            out += [_Shape(name, coll.get_clip_on(), self.inv.transform_path(tr.transform_path(p)))
+                    for p in coll.get_paths()]
+        return out
+
+    @cached_property
+    def layers(self):
+        """The layers of the filled contours (`contourf`), as shapes.
+
+        They are shapes only to an area's name (`label_area`), which belongs
+        inside its own layer. To every other label a filled contour map is a
+        field of colour, as heatmap cells are: on a continuous surface its
+        layer edges run everywhere, so a key, a rule's label or a contour
+        line's number could not sit anywhere at all.
+        """
+        out = []
+        for coll in self.ax.collections:
+            if isinstance(coll, mpl.contour.ContourSet) and coll.filled and coll.get_visible():
+                tr = coll.get_transform()
+                out += [_Shape(f'contour layer {i + 1}', coll.get_clip_on(),
+                               self.inv.transform_path(tr.transform_path(p)))
+                        for i, p in enumerate(coll.get_paths()) if len(p.vertices)]
+        return out
+
+    @cached_property
+    def markers(self):
+        """The markers of each scatter.
+
+        Scatters and dot plots draw their data as a collection rather than a
+        line, so testing lines alone would let a label land on a point. A
+        marker's size is its area in points squared, and its path is drawn at
+        the square root of that in points, so a large dot is measured large.
+        """
+        ap = self.ax.get_window_extent()
+        unit = self.ax.figure.dpi / 72
+        out = []
+        for coll in self.ax.collections:
+            if not isinstance(coll, mpl.collections.PathCollection) or not coll.get_visible():
+                continue
+            off = np.asarray(coll.get_offsets(), float)
+            if off.size == 0:
+                continue
+            k = np.arange(len(off))
+            px = coll.get_offset_transform().transform(off)
+            ext = np.array([p.get_extents().extents for p in coll.get_paths()])
+            ext = ext[k % len(ext)]
+            sizes = np.asarray(coll.get_sizes(), float)
+            # With no sizes the paths are drawn as they are, in pixels.
+            scale = (np.sqrt(sizes[k % len(sizes)]) * unit if len(sizes)
+                     else np.ones(len(off)))[:, None]
+            box = np.column_stack([px, px]) + ext * scale
+            ok = np.isfinite(box).all(axis=1)
+            origin = np.array([ap.x0, ap.y0, ap.x0, ap.y0])
+            span = np.array([ap.width, ap.height, ap.width, ap.height])
+            out.append(_Dots(_name(coll), coll.get_clip_on(),
+                             (px[ok] - origin[:2]) / span[:2], (box[ok] - origin) / span))
+        return out
+
+    def marker_boxes(self, size=3.0):
+        """Boxes around the markers, at their drawn size and reaching at least
+        `size` points from each centre, for placement to dodge. The floor
+        keeps small markers from being passed too closely; the drawn size
+        keeps a large dot from being passed at all, which `collisions` would
+        refuse."""
+        ap = self.ax.get_window_extent()
+        ux = size * self.ax.figure.dpi / 72 / ap.width
+        uy = size * self.ax.figure.dpi / 72 / ap.height
+        return [Bbox.from_extents(min(x0, cx - ux), min(y0, cy - uy),
+                                  max(x1, cx + ux), max(y1, cy + uy))
+                for dots in self.markers
+                for (cx, cy), (x0, y0, x1, y1) in zip(dots.centres, dots.boxes)]
 
 
 def _meets(box, shape):
@@ -348,19 +396,18 @@ def _meets(box, shape):
     shape? A box wholly inside a shape is text written on it, which is
     allowed. Where the axes clip a shape, only the part of the box inside
     the panel can meet it."""
-    _, clipped, outline = shape
-    if clipped:
+    if shape.clipped:
         box = Bbox.intersection(box, Bbox.unit())
         if box is None:
             return False
-    return outline.intersects_bbox(box, filled=False)
+    return shape.outline.intersects_bbox(box, filled=False)
 
 
 def _holds(shape, point, tol=0.004):
     """Does a shape hold `point` (axes fraction), inside it or on its edge?
     A label anchored there belongs to the shape: a value written on its
     bar, a direct label at its line's end inside that line's band."""
-    return shape[2].intersects_bbox(
+    return shape.outline.intersects_bbox(
         Bbox.from_bounds(point[0] - tol, point[1] - tol, 2 * tol, 2 * tol),
         filled=True)
 
