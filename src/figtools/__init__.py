@@ -94,7 +94,6 @@ scatter included: `setup(digest=False)` turns it off, and
 """
 
 import contextlib
-import copy
 import hashlib
 import importlib.metadata
 import io
@@ -120,7 +119,7 @@ import numpy as np
 from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.layout_engine import PlaceHolderLayoutEngine
-from matplotlib.transforms import Bbox, TransformNode
+from matplotlib.transforms import AffineDeltaTransform, Bbox, TransformNode
 from numpy.typing import ArrayLike
 
 __all__ = [
@@ -1137,6 +1136,8 @@ def _on_draw(event):
     jobs = getattr(fig, '_figtools_jobs', None)
     if not jobs or depth >= 3 or fig in _writing:
         return
+    global _reached
+    outer, _reached = _reached, {}
     fig._figtools_depth = depth + 1
     try:
         # The list is deliberate: `any` over a generator would stop at the
@@ -1145,14 +1146,25 @@ def _on_draw(event):
         if any(moved):
             fig.canvas.draw()
     finally:
-        fig._figtools_depth = depth
+        fig._figtools_depth, _reached = depth, outer
     if depth == 0 and fig not in _quiet:
         _warn_astray(fig)
 
 
+def _whole_figure(ax):
+    """The figure an axes is in, not the subfigure."""
+    return ax.figure.figure
+
+
 def _defer(ax, job):
-    """Run `job(renderer)` on every draw, and once now if we can."""
-    fig = ax.figure
+    """Run `job(renderer)` on every draw, and once now if we can.
+
+    The job is kept on the whole figure, which is what is drawn: the axes may
+    be in one of its subfigures. Asking for the limits has matplotlib apply an
+    autoscale it has pending, without which the job would measure the panel
+    as it was before the last series was plotted."""
+    fig = _whole_figure(ax)
+    ax.get_xlim(), ax.get_ylim()
     if not hasattr(fig, '_figtools_jobs'):
         fig._figtools_jobs = []
         fig.canvas.mpl_connect('draw_event', _on_draw)
@@ -1204,13 +1216,14 @@ def _may_move(ax, axis):
     """May a helper move the limits of `axis` ('x' or 'y')?
 
     Only while matplotlib still autoscales it, or while the limits there are
-    the ones a helper last set, which a later draw re-solves. A limit the
-    code set by hand is the figure's decision, a common scale across
+    ones a helper fixed (`dotplot`), which a later draw re-solves. A limit
+    the code set by hand is the figure's decision, a common scale across
     figures for one, and no helper moves it.
     """
     auto = ax.get_autoscalex_on() if axis == 'x' else ax.get_autoscaley_on()
     now = ax.get_xlim() if axis == 'x' else ax.get_ylim()
-    return auto or tuple(now) == getattr(ax, f'_figtools_{axis}lim', None)
+    limits, fixed = getattr(ax, f'_figtools_{axis}lim', (None, False))
+    return auto or (fixed and tuple(now) == limits)
 
 
 def _set_lim(ax, axis, lo, hi, auto=None):
@@ -1229,32 +1242,92 @@ def _set_lim(ax, axis, lo, hi, auto=None):
     shared = (ax.get_shared_x_axes() if axis == 'x'
               else ax.get_shared_y_axes()).get_siblings(ax)
     for a in shared:
+        fixed = not (a.get_autoscalex_on() if axis == 'x' else a.get_autoscaley_on())
         setattr(a, f'_figtools_{axis}lim',
-                tuple(a.get_xlim() if axis == 'x' else a.get_ylim()))
+                (tuple(a.get_xlim() if axis == 'x' else a.get_ylim()), fixed))
+
+
+def _widened_by_hand(ax):
+    """Whether the x-limits are neither the ones a helper set nor what
+    autoscaling gives, though the axis autoscales: `set_xticks` and
+    `set_xbound` widen the limits and leave autoscaling on. Asked only after a
+    helper has set the limits, since ticks chosen before do not hold the
+    panel past its data. Turning the axis round widens nothing."""
+    now = tuple(ax.get_xlim())
+    limits, _ = getattr(ax, '_figtools_xlim', (now, False))
+    if sorted(now) == sorted(limits):
+        return False
+    ax.autoscale_view(scalex=True, scaley=False)
+    if sorted(ax.get_xlim()) == sorted(now):
+        return False
+    ax.set_xlim(now, auto=None)
+    return True
+
+
+def _in_data(transform, ax):
+    """Whether an artist is drawn in the units of the data along both axes.
+    A rule, a span or a stroke across the panel is so along one, or none."""
+    return all(transform.contains_branch_seperately(ax.transData))
+
+
+def _line_x(ax, line):
+    """The x values a line is plotted at, in the units of the data: none for
+    a rule, nor for an unlabelled line that is not in those units. A labelled
+    one shifted by some pixels, as lines are moved apart, is where its data
+    are."""
+    transform = line.get_transform()
+    xy = np.asarray(line.get_xydata(), float)
+    if _in_data(transform, ax):
+        if transform is not ax.transData:   # shifted in the data's units
+            xy = (transform - ax.transData).transform(xy)
+    elif any(transform.contains_branch_seperately(ax.transData)) or _name(line) == 'unlabelled':
+        return np.empty(0)
+    return xy[np.isfinite(xy).all(axis=1), 0]
+
+
+# What `_x_reach` found on each axes, kept while the jobs of one draw run: in a
+# grid of panels sharing an axis, every labelled one asks about them all.
+_reached = None
 
 
 def _x_reach(ax):
     """The x values the data on `ax` reach, as plotted: the two ends of each
     line, scatter, band, bar, stroke and image, labelled or not, background
-    curves included. Rules and shaded spans mark places on the panel rather
-    than fill it with data, and are left out."""
+    curves included. Rules, shaded spans and strokes across the panel mark
+    places on it rather than fill it with data, and are left out."""
+    if _reached is not None and ax in _reached:
+        return _reached[ax]
     out = []
     for ln in ax.get_lines():
-        if ln.get_visible() and ln.get_transform() is ax.transData:
-            xy = np.asarray(ln.get_xydata(), float)
-            x = xy[np.isfinite(xy).all(axis=1), 0]
-            out += [x.min(), x.max()] if len(x) else []
+        x = _line_x(ax, ln) if ln.get_visible() else ()
+        out += [x.min(), x.max()] if len(x) else []
     for coll in ax.collections:
-        if coll.get_visible():
+        if not coll.get_visible():
+            continue
+        if _in_data(coll.get_offset_transform(), ax):   # markers, arrows
+            at = np.ma.filled(np.ma.asarray(coll.get_offsets(), float), np.nan)
+            at = at[np.isfinite(at).all(axis=1), 0]
+            out += [at.min(), at.max()] if len(at) else []
+        elif isinstance(coll.get_offset_transform(), AffineDeltaTransform):
+            out += list(ax.dataLim.intervalx)   # `hexbin`, whose cells only the axes know
+        elif _in_data(coll.get_transform(), ax):
             out += list(coll.get_datalim(ax.transData).intervalx)
     for pa in ax.patches:
-        if (pa.get_visible() and not _is_span(pa, ax)
-                and pa.get_transform().contains_branch(ax.transData)):
+        if not pa.get_visible():
+            continue
+        if (isinstance(pa, mpl.patches.Rectangle) and not pa.get_angle()
+                and mpl.artist.Artist.get_transform(pa) is ax.transData
+                and isinstance(pa.get_x(), (int, float))):   # a bar, of which there may be many
+            out += [pa.get_x(), pa.get_x() + pa.get_width()]
+        elif _in_data(pa.get_transform(), ax):
             out += list(pa.get_path().get_extents(pa.get_transform() - ax.transData).intervalx)
     for im in ax.images:
-        if im.get_visible() and im.get_transform().contains_branch(ax.transData):
+        if im.get_visible() and _in_data(im.get_transform(), ax):
             out += list(im.get_extent()[:2])
-    return [float(x) for x in out if np.isfinite(x)]
+    out = [float(x) for x in out if np.isfinite(x)]
+    if _reached is not None:
+        _reached[ax] = out
+    return out
 
 
 def _end_panel(ax, side):
@@ -1271,20 +1344,22 @@ def _end_panel(ax, side):
     everything plotted (`_x_reach`), so a scatter or an unlabelled line that
     runs past the labelled ones is not cut off with them. A limit set by
     hand is the figure's own decision (a horizon drawn past the data) and
-    stays. Shared x-axes are treated as one: every panel ends where the data
-    of the longest do. The left side is the mirror image.
+    stays, and so are limits that an equal aspect stretches past the data.
+    Shared x-axes are treated as one: every panel ends where the data of the
+    longest do. The left side is the mirror image.
 
     Run at every draw, since the axis goes on autoscaling: what is plotted
     after the labels moves the end, and brings the padding back with it.
     """
-    if not _may_move(ax, 'x'):
+    if (not _may_move(ax, 'x') or _widened_by_hand(ax)
+            or (ax.get_aspect() != 'auto' and ax.get_adjustable() == 'datalim')):
         return False
     along = partial(_x_frac, ax)
     shared = ax.get_shared_x_axes().get_siblings(ax)
     reach = [x for a in shared for x in _x_reach(a)]
-    lines = [np.asarray(ln.get_xydata(), float) for a in shared for ln in _plotted_lines(a)]
-    named = [x for xy in lines for x in xy[np.isfinite(xy).all(axis=1), 0]]
-    if not named:   # the lines were taken off the figure after being labelled
+    named = [x for a in shared for ln in _plotted_lines(a) if ln.get_visible()
+             for x in _line_x(a, ln)]
+    if not named:   # the lines were hidden or taken off after being labelled
         return False
     if side == 'right':
         end, out = max(reach, key=along), 1
@@ -1358,11 +1433,11 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     axis), hanging in the figure margin beyond the panel: the panel stays
     the data region, the grid stops with the data, and the layout engine
     reserves the space the labels need (see `setup`). While the x-axis is
-    still autoscaling the panel is ended a hair past the rightmost line
-    end, since autoscale's own padding would leave the labels straddling
-    the panel edge; a right-hand limit set by hand is kept, and if it runs
-    past the data the labels sit inside the panel at their line ends.
-    Shared x-axes end at the rightmost line end among the panels labelled.
+    still autoscaling the panel is ended a hair past the data, whatever they
+    are drawn as (lines, points, bars, bands), since autoscale's own padding
+    would leave the labels straddling the panel edge; limits set by hand are
+    kept, and if they run past the data the labels sit inside the panel at
+    their line ends. Panels sharing the x-axis end at the data of the longest.
     The gap between a line end and its label is a fixed share of the panel
     width on screen, on a log axis as on a linear one.
 
@@ -1385,7 +1460,9 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     `gap` sets a minimum separation (axes fraction) over the measured one, for
     the occasional figure that wants the labels further apart than they
     strictly need to be. `texts` overrides the labels; `x` forces a common
-    label position. To write the lines' end values here and their names
+    label position. The labels are placed anew at every draw, across as well
+    as up, so moving one afterwards has no effect: `x` is what sets their
+    column. To write the lines' end values here and their names
     beside the lines, call `label_lines_inside` as well and pass the values
     as `texts`.
 
@@ -1898,11 +1975,13 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
         # had not run at the first, took back of it.
         if grow:
             grown = ann.__dict__.setdefault('_figtools_grew', {})
-            size = tuple(ax.figure.get_size_inches())
+            size = tuple(_whole_figure(ax).get_size_inches())
             times, top = grown.get(size, (0, None))
             if top is not None and _to_axes(ax, [(ax.get_xlim()[0], top)])[0][1] > 1 + 1e-6:
                 times = 0   # a series drawn since rescaled the axis, and the room is gone
-            if times < 2 and _headroom(ax, box, curves, box.height + 0.04):
+            # At least down to the foot of the label in its first place.
+            want = max(box.height + 0.04, 1 - (box.y0 + order[0] - here) + 0.01)
+            if times < 2 and _headroom(ax, box, curves, want):
                 grown[size] = (times + 1, ax.get_ylim()[1])
                 return True
         w = order[0]
@@ -2005,7 +2084,10 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
         return _Drawn([span])
     auto = where == 'auto'
     fixed = _settled_texts(ax)
-    ann = ax.annotate(label, xy=(x0 + 0.5 * (x1 - x0), 0.97 if auto else where),
+    # The middle of the band as plotted: two category names have none, and
+    # that of two dates may be no period of an axis pandas drew.
+    left, right = (float(np.ravel(ax.convert_xunits(x))[0]) for x in (x0, x1))
+    ann = ax.annotate(label, xy=(left + 0.5 * (right - left), 0.97 if auto else where),
                       xycoords=('data', 'axes fraction'),
                       xytext=(0, 0), textcoords='offset points',
                       color=GREY['text'], fontsize=fontsize,
@@ -3053,7 +3135,7 @@ def _place_beside(renderer, ax, names, lines, places):
     # autoscale, twice at each figure size: the second time for what the
     # rescaling took back of the first. What is plotted afterwards rescales
     # the axis and takes the room away, which is then asked for again.
-    inches = tuple(ax.figure.get_size_inches())
+    inches = tuple(_whole_figure(ax).get_size_inches())
     size_then, times, limits = getattr(ax, '_figtools_asked', (inches, 0, ()))
     lost = limits and not all(-1e-6 <= v <= 1 + 1e-6 for v in _to_axes(
         ax, [(ax.get_xlim()[0], y) for y in limits])[:, 1])
@@ -3305,14 +3387,14 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
     # panel sharing it, writes anew: in another order, the dots already drawn
     # would stand against the wrong names.
     for a in ax.get_shared_y_axes().get_siblings(ax):
-        if getattr(a, '_figtools_rows', labels) != labels:
+        rows, dots = getattr(a, '_figtools_rows', (labels, None))
+        if rows != labels and dots in a.collections:   # not cleared or taken off since
             raise ValueError(
                 'dotplot: an earlier dotplot on this axes, or on one sharing its '
                 'y-axis, has other rows or the same rows in another order, and '
                 'they share one set of names; put the rows of every call in one '
                 'order first and pass sort=False to each, or give the panels '
                 'y-axes of their own')
-    ax._figtools_rows = labels
     y = np.arange(len(values))
     drawn = _Drawn()
     if ci is not None:
@@ -3323,6 +3405,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
                                lw=1.2, zorder=1))
     drawn.append(ax.scatter(values, y, color=colors, s=markersize ** 2,
                             zorder=2))
+    ax._figtools_rows = (labels, drawn[-1])
     ax.set_yticks(y, labels)
     if _may_move(ax, 'y'):   # rows fill the panel, unless the caller set it
         _set_lim(ax, 'y', -0.7, len(values) - 0.3, auto=False)
@@ -3384,11 +3467,12 @@ def _drawn_texts(fig):
 
 
 def _is_shown(text, renderer):
-    """Is a text drawn at all? Not when it is hidden or blank, when its
-    annotation's anchor lies outside the panel (matplotlib leaves out one
-    anchored in the data there, unless told otherwise), or when it is clipped
-    to a panel it lies wholly outside."""
-    if not text.get_visible() or not text.get_text().strip():
+    """Is a text drawn at all? Not when it is hidden, blank or in no colour
+    (`labelcolor='none'`), when its annotation's anchor lies outside the
+    panel (matplotlib leaves out one anchored in the data there, unless told
+    otherwise), or when it is clipped to a panel it lies wholly outside."""
+    if (not text.get_visible() or not text.get_text().strip()
+            or mpl.colors.to_rgba(text.get_color(), text.get_alpha())[3] == 0):
         return False
     if isinstance(text, mpl.text.Annotation) and not text._check_xy(renderer):
         return False
@@ -3396,28 +3480,33 @@ def _is_shown(text, renderer):
     return clip is None or clip.overlaps(mpl.text.Text.get_window_extent(text, renderer))
 
 
-def _text_corners(text, renderer):
-    """The four corners, in pixels, of the box a text's letters fill, turned
-    as the text is.
+def _text_lines(text, renderer):
+    """The box around the letters of each line of a text, as its four
+    corners in pixels, turned as the text is.
 
-    Matplotlib measures a slanted text by the upright box around it, in which
-    neighbouring slanted tick labels overlap although their words do not, and
-    leaves room above and below the letters, where two lines of text may
-    overlap and stay readable. The box here is turned with the text and gives
-    up a fifth of the type size at its top and bottom."""
-    box = mpl.text.Text.get_window_extent(text, renderer)
-    middle, turn = box.get_points().mean(axis=0), np.deg2rad(text.get_rotation())
-    if turn % (np.pi / 2):
-        level = copy.copy(text)
-        level.stale_callback = None   # the copy is measured, not drawn
-        level.set_rotation(0)
-        w, h = mpl.text.Text.get_window_extent(level, renderer).size
-    else:
-        w, h = box.size if turn % np.pi == 0 else box.size[::-1]
-    h -= 0.4 * renderer.points_to_pixels(text.get_fontsize())
-    along = np.array([np.cos(turn), np.sin(turn)]) * w / 2
-    across = np.array([-np.sin(turn), np.cos(turn)]) * max(h, 1.0) / 2
-    return middle + np.array([-along - across, along - across, along + across, across - along])
+    Matplotlib measures a text by one upright box around all of it. In such
+    boxes neighbouring slanted labels overlap although their words do not,
+    and so do the quarters of an axis with the years below some of them,
+    whose first lines are clear of one another; and each box keeps room for
+    accents and descenders whether there are any or not. Of the descenders,
+    the tail of a y or a g, the box here holds two fifths: rows may be that
+    close and still read. It gives up a fiftieth of the type size above and
+    below, since letters are measured in whole pixels and a tick label may
+    all but touch the corner of the next axis's."""
+    x, y = text.get_transform().transform((float(text.convert_xunits(text._x)),
+                                           float(text.convert_yunits(text._y))))
+    turn, font = np.deg2rad(text.get_rotation()), text.get_fontproperties()
+    along, up = np.array([np.cos(turn), np.sin(turn)]), np.array([-np.sin(turn), np.cos(turn)])
+    spare = 0.02 * renderer.points_to_pixels(text.get_fontsize())
+    out = []
+    for line, _, *start in text._get_layout(renderer)[1]:
+        if line.strip():
+            foot = np.ravel(start) + (x, y)   # from matplotlib 3.11 `start` is a pair in itself
+            words, math_ = text._preprocess_math(line)
+            w, h, d = renderer.get_text_width_height_descent(words, font, math_)
+            low, high = foot + (spare - 0.4 * d) * up, foot + (h - d - spare) * up
+            out.append([low, low + w * along, high + w * along, high])
+    return out
 
 
 def _overprinted(fig, renderer):
@@ -3438,11 +3527,16 @@ def _overprinted(fig, renderer):
             inside[id(t)] = n
         if any(getattr(t, '_figtools_left', False) for t in ax.texts):
             margin |= {id(t): n for t in _left_axis_texts(ax)}
-    corners = np.array([_text_corners(t, renderer) for _, t in drawn]).reshape(-1, 4, 2)
+    lines = [_text_lines(t, renderer) for _, t in drawn]
+    whose = [i for i, ls in enumerate(lines) for _ in ls]
+    corners = np.array([c for ls in lines for c in ls]).reshape(-1, 4, 2)
     low, high = corners.min(axis=1), corners.max(axis=1)
     close = np.triu(((low[:, None] < high) & (high[:, None] > low)).all(axis=2), 1)
-    out = []
-    for i, j in np.argwhere(close):
+    out, told = [], set()
+    for k, m in np.argwhere(close):
+        i, j = whose[k], whose[m]
+        if i == j or (i, j) in told:
+            continue
         (n, a), (_, b) = drawn[i], drawn[j]
         if id(a) in inside and inside[id(a)] == inside.get(id(b)):
             continue
@@ -3450,11 +3544,12 @@ def _overprinted(fig, renderer):
                for s, t in ((a, b), (b, a))):
             continue
         # Two boxes are apart when they are along a side of either.
-        pair = corners[[i, j]]
+        pair = corners[[k, m]]
         sides = np.concatenate([p[1:3] - p[0:2] for p in pair])
         shadow = pair @ (sides / np.hypot(*sides.T)[:, None]).T   # (box, corner, side)
         overlap = (np.minimum(*shadow.max(axis=1)) - np.maximum(*shadow.min(axis=1))).min()
         if overlap > 0.5:
+            told.add((i, j))
             out.append((n, *(' '.join(t.get_text().split()) for t in (a, b))))
     return out
 
@@ -3462,8 +3557,10 @@ def _overprinted(fig, renderer):
 def _axis_texts(ax):
     """The axis labels, offset texts and tick labels of `ax` inside the
     view, those of an axis that is drawn."""
-    for axis in (ax.xaxis, ax.yaxis):
-        if not ax.axison or not axis.get_visible():
+    if not getattr(ax, '_axis3don', ax.axison):   # 3D axes switch the plain axis off
+        return
+    for axis in (ax.xaxis, ax.yaxis, getattr(ax, 'zaxis', None)):
+        if axis is None or not axis.get_visible():
             continue
         yield axis.label
         yield axis.offsetText
@@ -3511,8 +3608,8 @@ def collisions(fig, pad=0.004):
     Tick labels, axis labels, titles and figure-level text are measured
     against one another and against the labels, in the panel or across
     panels: at a slide's size the years of an axis run together, and so do
-    the titles of neighbouring panels. A slanted text is measured by its own
-    slanted box.
+    the titles of neighbouring panels. Texts are measured line by line, by
+    the size of their letters, a slanted one along its slant.
 
     A reference rule's label (`refline`) names the rule in place, so one
     that sits outside its panel is reported too: no helper moves a limit
@@ -3747,11 +3844,13 @@ def _ols_line(x, y, helper):
         raise ValueError(f'{helper}: a fit needs at least two observations')
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise ValueError(f'{helper}: non-finite values; drop missings first')
-    dx, dy = x - x.mean(), y - y.mean()
-    sxx, syy, sxy = float(dx @ dx), float(dy @ dy), float(dx @ dy)
-    if not sxx > 0:
+    # The values are asked, not their deviations: the mean of a repeated 0.1
+    # is a digit off 0.1.
+    if x.min() == x.max():
         raise ValueError(f'{helper}: x takes a single value, so no line can be '
                          'fitted; leave out the fit')
+    dx, dy = x - x.mean(), y - y.mean()
+    sxx, syy, sxy = float(dx @ dx), float(dy @ dy), float(dx @ dy)
     b = sxy / sxx
     resid = dy - b * dx
     r2 = 1 - float(resid @ resid) / syy if syy > 0 else float('nan')
@@ -3921,7 +4020,10 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
         left = _partialled(x, C)
         # What the controls leave of an x they determine is rounding, and a
         # slope on it is noise.
-        if x.std() > 0 and left.std() < 1e-6 * x.std():
+        if fit and x.min() == x.max():
+            raise ValueError('binscatter: x takes a single value, so no line can '
+                             'be fitted; pass fit=False')
+        if x.min() < x.max() and left.std() < 1e-6 * x.std():
             raise ValueError('binscatter: the controls determine x, so nothing of '
                              'it is left to vary; drop one of them')
         x, y = left, _partialled(y, C)
@@ -4022,6 +4124,11 @@ _XREF_ENTRY = re.compile(rb'(\d{10}) (\d{5}) ([nf])')
 _PICKLE_PROTOCOL = 5
 
 
+# What goes into a pickle by name alone: classes, functions and functions
+# behind functools' caches.
+_BY_NAME = (type, types.FunctionType, type(cache(len)))
+
+
 @cache
 def _is_installed(obj):
     """Whether a function or class comes with Python or an installed package,
@@ -4055,7 +4162,7 @@ class _CanonicalPickler(pickle.Pickler):
     """
 
     def reducer_override(self, obj):
-        if isinstance(obj, (type, types.FunctionType)) and not _is_installed(obj):
+        if isinstance(obj, _BY_NAME) and not _is_installed(obj):
             raise pickle.PicklingError(f'{obj.__qualname__} is not library code')
         if isinstance(obj, itertools.count):
             return itertools.count, (0,)

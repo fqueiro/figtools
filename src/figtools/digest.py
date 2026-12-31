@@ -47,6 +47,7 @@ import os
 import re
 import sys
 import time
+import warnings
 from itertools import pairwise
 from pathlib import Path
 
@@ -71,7 +72,7 @@ def _num(f):
     return float(f'{f:.6g}')
 
 
-def _period_name(axis):
+def _period_name(axis, converter):
     """For an axis pandas' own `.plot()` drew against dates, a function from
     a position to the period there, such as 2000-01 or 2000Q1; None for any
     other axis.
@@ -79,21 +80,24 @@ def _period_name(axis):
     Pandas plots a regular dated index by the number of periods since 1970,
     months or quarters or years, which read as matplotlib's days since 1970
     would be dates in 1970 whatever the data. The axis carries the frequency
-    that says what a position counts.
+    that says what a position counts, and keeps it when it is cleared, so
+    the converter says whether positions are periods at all.
     """
-    freq, pandas = getattr(axis, 'freq', None), sys.modules.get('pandas')
-    if freq is None or pandas is None:
+    if type(converter).__name__ != 'PeriodConverter' or getattr(axis, 'freq', None) is None:
         return None
+    pandas = sys.modules['pandas']
 
     def name(v):
         whole = math.floor(v + 1e-6)
-        period = pandas.Period(ordinal=whole, freq=freq)
         part = v - whole
-        if part < 1e-6:
-            return str(period)
-        # Between two periods, where a rule or a span may stand: the moment.
-        return (period.start_time + part * ((period + 1).start_time - period.start_time)
-                ).isoformat(timespec='minutes')
+        with warnings.catch_warnings():   # pandas is dropping periods of business days
+            warnings.simplefilter('ignore', FutureWarning)
+            period = pandas.Period(ordinal=whole, freq=axis.freq)
+            if part < 1e-6:
+                return str(period)
+            # Between two periods, where a rule or a span may stand: the moment.
+            start, after = period.start_time, (period + 1).start_time
+        return (start + part * (after - start)).isoformat(timespec='minutes')
     return name
 
 
@@ -103,7 +107,7 @@ def _axis_kind(axis):
     fmt = axis.get_major_formatter()
     conv = (axis.get_converter() if hasattr(axis, 'get_converter')
             else getattr(axis, 'converter', None))
-    period = _period_name(axis)
+    period = _period_name(axis, conv)
     if period is not None:
         return 'date', period
     if 'Date' in type(conv).__name__ or 'Date' in type(fmt).__name__:
@@ -236,24 +240,35 @@ def _error_bars(s, coll, X, Y, xd, yd, missing):
     None when the bars were drawn without them (`fmt='none'`, and every error
     bar `bar` draws). A point with no bar, its estimate or its error missing
     or left out by `errorevery`, gets None."""
-    segs = [np.asarray(sg, float) for sg in coll.get_segments()]
-    drawn = [sg for sg in segs if len(sg)]
+    # A segment with one end missing is not drawn either.
+    segs = [sg if len(sg) > 1 else None for sg in (np.asarray(sg, float) for sg in coll.get_segments())]
+    drawn = [sg for sg in segs if sg is not None]
     if not drawn:
         return
     # A vertical bar stands at its point's x, a horizontal one at its y.
     j = 0 if all(abs(sg[0][0] - sg[-1][0]) < 1e-12 for sg in drawn) else 1
     at, along = ((X, Y), (Y, X))[j]
     if xd is None:
-        s['xy'[j]] = [at(sg[0][j]) if len(sg) else None for sg in segs]
-    elif len(segs) != len(xd):   # `errorevery`: matched to the points by place
-        points, left = (xd, yd)[j], list(drawn)
-        segs = []
-        for p in points:
-            k = next((k for k, sg in enumerate(left) if abs(sg[0][j] - p) < 1e-9 * max(1, abs(p))), None)
-            segs.append(np.empty((0, 2)) if k is None else left.pop(k))
-        if left:
-            missing.append(f'{len(left)} error bars that stand at no point not digested; see the image')
-    ends = [sorted((sg[0][1 - j], sg[-1][1 - j])) if len(sg) else (np.nan, np.nan) for sg in segs]
+        s['xy'[j]] = [None if sg is None else at(sg[0][j]) for sg in segs]
+    elif len(segs) != len(xd):
+        # `errorevery` drew only some, and does not say whose. A bar is that
+        # of the one point which stands where it does and lies within it.
+        points, others = (xd, yd) if j == 0 else (yd, xd)
+        there = {}
+        for i, p in enumerate(points):
+            there.setdefault(p, []).append(i)
+        segs, unknown = [None] * len(points), 0
+        for sg in drawn:
+            lo, hi = sorted((sg[0][1 - j], sg[-1][1 - j]))
+            slack = 1e-9 * max(abs(lo), abs(hi))
+            whose = [i for i in there.get(sg[0][j], ()) if lo - slack <= others[i] <= hi + slack]
+            if len(whose) == 1 and segs[whose[0]] is None:
+                segs[whose[0]] = sg
+            else:
+                unknown += 1
+        if unknown:
+            missing.append(f'{unknown} error bars that may be of several points not digested; see the image')
+    ends = [(np.nan, np.nan) if sg is None else sorted((sg[0][1 - j], sg[-1][1 - j])) for sg in segs]
     lo, hi = (('lo', 'hi'), ('xlo', 'xhi'))[j]
     s[lo], s[hi] = [along(a) for a, _ in ends], [along(b) for _, b in ends]
 

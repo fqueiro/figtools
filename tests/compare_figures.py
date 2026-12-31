@@ -16,7 +16,8 @@ on that. The figures are the gallery's, every way of placing a label beside
 every kind of thing it must keep clear of, and crowded random ones; about a
 minute in all. `--sheet` writes each figure that differs as a picture, before
 beside after, for looking at. `--script` adds the figures a script saves with
-`ft.save`: it is run whole, as `python FILE` would run it, with `save`
+`ft.save`, and those it writes with `savefig` alone, of which no file is
+compared: it is run whole, as `python FILE` would run it, with `save`
 replaced, so whatever else it writes it writes. A project's scripts need its
 own environment: run this file with that project's Python.
 """
@@ -162,8 +163,9 @@ def draw(out, part, sheet, scripts):
                  bool(getattr(t, 'arrow_patch', None) and t.arrow_patch.get_visible())]
                 for ax in fig.axes for t in ax.texts]
 
-    def record(name, fig, sizes):
-        """What the figure shows at each of `sizes`, the width by target."""
+    def record(name, fig, sizes, saves):
+        """What the figure shows at each of `sizes`, the width by target, and
+        in the files, if it `saves` any with `ft.save`."""
         seen = {'values': digest.companion('f', None, [], digest.describe(fig))}
         w0, h0 = fig.get_size_inches()
         for target, w in sizes.items():
@@ -179,6 +181,8 @@ def draw(out, part, sheet, scripts):
                 plt.imsave(image, np.asarray(fig.canvas.buffer_rgba()))
                 seen[f'image {target}'] = str(image)
             fig.set_size_inches(w0, h0)
+            if not saves:
+                continue
             # The files: writing one may place the labels again, at its own size.
             files = seen[f'files {target}'] = []
 
@@ -196,9 +200,9 @@ def draw(out, part, sheet, scripts):
                 Figure.savefig = savefig
         shown[name] = seen
 
-    def attempt(name, make, sizes=ft.TARGET_WIDTHS):
+    def attempt(name, make, sizes=ft.TARGET_WIDTHS, saves=True):
         try:
-            record(name, make(), sizes)
+            record(name, make(), sizes, saves)
         except Exception as e:   # an error is a result too: the other version may not raise it
             shown[name] = {'error': f'{type(e).__name__}: {e}'}
         plt.close('all')
@@ -215,6 +219,8 @@ def draw(out, part, sheet, scripts):
 
         ft.save = saved
         Figure.savefig = lambda fig, *a, **k: got.append(('', fig, ft.TARGET_WIDTHS))
+        # As in a notebook, or once a window is closed: the next plot starts a figure.
+        show, plt.show = plt.show, lambda *a, **k: plt.close('all')
         there, sys.path[0:0] = os.getcwd(), [str(script.parent)]
         os.chdir(script.parent)
         try:
@@ -222,13 +228,13 @@ def draw(out, part, sheet, scripts):
         except (Exception, SystemExit) as e:
             shown[f'{script.stem} stops'] = {'error': f'{type(e).__name__}: {e}'}
         finally:
-            ft.save, Figure.savefig = save, savefig
+            ft.save, Figure.savefig, plt.show = save, savefig, show
             os.chdir(there)
             del sys.path[0]
         named = {id(fig) for name, fig, _ in got if name}
         for i, (name, fig, sizes) in enumerate(got):
             if name or id(fig) not in named:
-                attempt(f'{script.stem} {name or i or ""}'.strip(), lambda fig=fig: fig, sizes)
+                attempt(f'{script.stem} {name or i or ""}'.strip(), lambda fig=fig: fig, sizes, bool(name))
 
     jobs = [lambda s=s: run(s) for s in scripts]
     if not scripts:
@@ -310,7 +316,7 @@ def _reports(a, b):
             if new:
                 more = f' and {len(new) - 2} more' if len(new) > 2 else ''
                 yield f'{target}, {word} reported: {"; ".join(new[:2])}{more}'
-        was, is_ = ('refused' in r[f'files {target}'] for r in (a, b))
+        was, is_ = ('refused' in r.get(f'files {target}', ()) for r in (a, b))
         if was != is_:
             yield f'{target}, {"NOW REFUSED" if is_ else "no longer refused"} by save'
 
@@ -354,6 +360,8 @@ def main():
         differ = {name: c for name in {**before, **after}
                   if (c := _changes(before.get(name), after.get(name)))}
         print(f'{len(differ)} of {len({**before, **after})} figures differ from {a.ref}')
+        for name in sorted(n for n in before if n.endswith(' stops')):
+            print(f"  {name}, its later figures not drawn: {before[name]['error'][:200]}")
         for name, what in sorted(differ.items()):
             print(f'  {name}: {", ".join(what)}')
             for line in _reports(before.get(name) or {}, after.get(name) or {}):

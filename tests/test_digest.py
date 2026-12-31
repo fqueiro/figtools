@@ -9,6 +9,7 @@ whose content is known.
 import datetime as dt
 import subprocess
 import sys
+import warnings
 
 import matplotlib
 import numpy as np
@@ -324,6 +325,90 @@ def test_dates_drawn_by_pandas_are_the_periods_of_its_axis(freq, periods):
     assert p['rules'][0]['value'] == periods[1]
     ax.axvline(index[1].to_period(index.freqstr[0]).ordinal + 0.5)
     assert panel(fig)['rules'][1]['value'].startswith('201')
+
+
+def test_only_periods_are_read_as_periods():
+    """Pandas leaves the frequency on the axis when it is cleared, and gives
+    one to durations, whose positions count nanoseconds, or microseconds from
+    pandas 3."""
+    fig, (a, b) = plt.subplots(1, 2)
+    pd.Series([1.0, 2.0], index=pd.timedelta_range('0D', periods=2, freq='D')).plot(ax=a)
+    pd.Series([1.0, 2.0], index=pd.date_range('2015-01-01', periods=2, freq='MS')).plot(ax=b)
+    b.clear()
+    b.plot([10, 20], [1, 2])
+    pa, pb = digest.describe(fig)['panels']
+    assert pa['xkind'] == 'number'
+    assert pa['series'][0]['x'] in ([0, 86400 * 10 ** 9], [0, 86400 * 10 ** 6])
+    assert (pb['xkind'], pb['series'][0]['x']) == ('number', [10, 20])
+
+
+def test_business_days_are_read_without_a_warning():
+    fig, ax = plt.subplots()
+    pd.Series([1.0, 2.0, 3.0], index=pd.bdate_range('2015-01-02', periods=3)).plot(ax=ax)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert panel(fig)['series'][0]['x'] == ['2015-01-02', '2015-01-05', '2015-01-06']
+
+
+def test_a_period_named_on_any_axis_has_its_label_in_its_middle():
+    """The middle is that of the band as plotted: two names have none, and
+    two dates one that pandas rounds to a whole period."""
+    fig, (a, b) = plt.subplots(1, 2)
+    a.plot(['a', 'b', 'c', 'd'], [1, 2, 3, 4])
+    index = pd.date_range('2015-01-01', periods=6, freq='YS')
+    pd.Series(np.arange(6.0), index=index).plot(ax=b)
+    for ax, first, last in ((a, 'b', 'd'), (b, index[1], index[3])):
+        _, label = ft.shade(ax, first, last, 'crisis')
+        span = panel(fig)['shades'] if ax is a else digest.describe(fig)['panels'][1]['shades']
+        ends = [float(np.ravel(ax.convert_xunits(v))[0]) for v in (first, last)]
+        assert label.xy[0] == pytest.approx(sum(ends) / 2)
+        assert span[0]['label'] == 'crisis'
+
+
+def test_a_label_taken_off_or_hidden_names_nothing():
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    _, gone = ft.refline(ax, 0.5, 'gone')
+    _, hidden = ft.shade(ax, 0.2, 0.4, 'hidden')
+    _, edited = ft.refline(ax, 0.7, 'first')
+    gone.remove()
+    hidden.set_visible(False)
+    edited.set_text('second')
+    ax.text(0.9, 0.1, 'loose')
+    p = panel(fig)
+    assert [(r['value'], r.get('label')) for r in p['rules']] == [(0.5, None), (0.7, 'second')]
+    assert 'label' not in p['shades'][0] and 'notes' not in p
+    assert [q['text'] for q in p['points']] == ['loose']
+
+
+def test_a_text_at_a_date_is_read():
+    fig, ax = plt.subplots()
+    ax.plot([dt.date(2000, 1, 1), dt.date(2010, 1, 1)], [0, 1])
+    ax.text(dt.date(2005, 1, 1), 0.2, 'here')
+    assert [(q['text'], q['x']) for q in panel(fig)['points']] == [('here', '2005-01-01')]
+
+
+def test_error_bars_drawn_for_some_points_go_to_those_points():
+    """Which ones `errorevery` drew is told by where the bars stand. Of two
+    points at one x, a bar is the one's it goes through; one that goes through
+    both is no one's to say."""
+    fig, (a, b, c) = plt.subplots(1, 3)
+    a.errorbar([1, 1, 2, 2], [1, 5, 2, 6], yerr=0.5, errorevery=(1, 2), fmt='o')
+    b.errorbar(np.arange(4) + 1e10, [1, 2, 3, 4], yerr=0.5, errorevery=2, fmt='o')
+    c.errorbar([1, 1], [1, 1.2], yerr=0.5, errorevery=2, fmt='o')
+    pa, pb, pc = digest.describe(fig)['panels']
+    assert pa['series'][0]['lo'] == [None, 4.5, None, 5.5]
+    assert pb['series'][0]['lo'] == [0.5, None, 2.5, None]
+    assert pc['series'][0]['lo'] == [None, None]
+    assert pc['incomplete'] == ['1 error bars that may be of several points not digested; see the image']
+
+
+def test_an_error_missing_on_one_side_is_missing():
+    """Matplotlib draws nothing of a bar one end of which is missing."""
+    fig, ax = plt.subplots()
+    ax.errorbar([1, 2], [1, 2], yerr=[[np.nan, 0.5], [1, 1]], fmt='o')
+    s = panel(fig)['series'][0]
+    assert (s['lo'], s['hi']) == ([None, 1.5], [None, 3])
 
 
 def test_missing_error_bars_leave_a_gap_and_not_an_error():

@@ -13,6 +13,7 @@ other, since a detector that never fires would pass a chart full of overlaps.
 
 import contextlib
 import datetime as dt
+import functools
 import importlib
 import importlib.metadata
 import inspect
@@ -25,8 +26,9 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import types
 import warnings
-from itertools import pairwise
+from itertools import combinations, pairwise
 from pathlib import Path
 
 import matplotlib
@@ -1871,6 +1873,27 @@ def test_a_figure_is_written_again_when_a_formatter_of_the_users_changes(tmp_pat
     monkeypatch.delitem(sys.modules, 'my_ticks')
 
 
+def test_code_of_the_users_is_known_behind_a_cache_and_from_a_notebook(monkeypatch):
+    """`functools.cache` hides a function in an object of its own, and a
+    notebook's `__main__` is a module without a file."""
+    ft.setup()
+
+    def ticks(v, p=None):
+        return f'{v}'
+
+    typed = types.ModuleType('__main__')
+    monkeypatch.setitem(sys.modules, '__main__', typed)
+    ticks.__module__, ticks.__qualname__ = '__main__', 'ticks'
+    typed.ticks = ticks
+    cached = functools.lru_cache(ticks)
+    for function in (ticks, cached, functools.partial(cached)):
+        fig = _small_figure()
+        typed.ticks = getattr(function, 'func', function)
+        fig.axes[0].yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(function))
+        assert ft._figure_fingerprint(fig) is None
+        plt.close(fig)
+
+
 @pytest.mark.parametrize('draw', [
     lambda ax: ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1)),
     lambda ax: ax.yaxis.set_major_formatter('{x:.1f}'),
@@ -3584,7 +3607,11 @@ def test_a_helper_that_makes_room_leaves_room_for_what_is_plotted_later(name):
     lambda ax, x: ax.fill_between(x, 4, 6, color='0.9'),
     lambda ax, x: ax.vlines(x, 4, 6),
     lambda ax, x: ax.bar(x, 5),
-], ids=['scatter', 'unlabelled line', 'reference curve', 'band', 'intervals', 'bars'])
+    lambda ax, x: ax.pcolorfast((1990, 2030), (0, 5), np.eye(4)),
+    lambda ax, x: ax.hexbin(np.tile(x, 5), np.repeat(np.arange(5), len(x)), gridsize=12),
+    lambda ax, x: ax.quiver(x[::8], [1] * 6, [1] * 6, [1] * 6),
+], ids=['scatter', 'unlabelled line', 'reference curve', 'band', 'intervals', 'bars', 'image',
+        'hexagons', 'arrows'])
 @pytest.mark.parametrize('side', ['right', 'left'])
 @pytest.mark.parametrize('first', [True, False], ids=['before', 'after'])
 def test_label_lines_ends_the_panel_where_the_data_do(more, side, first):
@@ -3603,6 +3630,149 @@ def test_label_lines_ends_the_panel_where_the_data_do(more, side, first):
     assert left <= 1990 and right >= 2030
     end = right - 2030 if side == 'right' else 1990 - left
     assert end < 1   # and only a hair past them, half a bar at most
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('across', [
+    lambda ax: ax.axhline(5, label='target'),
+    lambda ax: ax.hlines([5, 6], 0, 1, transform=ax.get_yaxis_transform()),
+    lambda ax: ax.fill_betweenx([5, 6], 0, 1, transform=ax.get_yaxis_transform()),
+    lambda ax: ft.refline(ax, 5, 'target'),
+    lambda ax: ax.vlines(2040, 0, 1, transform=ax.get_xaxis_transform()),
+    lambda ax: ax.axvspan(2015, 2040),
+], ids=['labelled rule', 'strokes', 'stripe', 'refline', 'vertical stroke', 'span'])
+@pytest.mark.parametrize('where', ['same panel', 'panel sharing x', 'second axis'])
+def test_what_crosses_the_panel_does_not_move_its_end(across, where, tmp_path):
+    """Drawn in shares of the panel, it reaches the panel's edge wherever
+    that is: taken for data, it moved the edge on at every draw."""
+    ft.setup()
+    fig, axes = ft.panels(2, sharex=True)
+    ax = axes[0]
+    ax.plot([2000, 2020], [0, 10], label='series')
+    ft.label_lines(ax)
+    across({'same panel': ax, 'panel sharing x': axes[1]}.get(where) or ax.twinx())
+    ends = [_limits(fig, ax)[1] for _ in range(4)]
+    for _ in range(2):
+        with contextlib.suppress(RuntimeError):   # a rule's label may find no room
+            ft.save(fig, tmp_path / 'f')
+        ends.append(_limits(fig, ax)[1])
+    assert ends == pytest.approx([2020.24] * 6)
+    plt.close(fig)
+
+
+def test_label_lines_takes_lines_moved_apart_or_hidden_afterwards():
+    """Series are kept from covering one another by a shift, in the data's
+    units or in pixels, which leaves their transform another than the axes'."""
+    from matplotlib.transforms import Affine2D, ScaledTranslation
+    ft.setup()
+    x = np.arange(2000, 2021)
+    for shift in (lambda ax, k: Affine2D().translate(k, 0) + ax.transData,
+                  lambda ax, k: ax.transData + ScaledTranslation(k, 0, ax.figure.dpi_scale_trans)):
+        fig, ax = plt.subplots()
+        ax.scatter([2000, 2020], [-10, 30])   # matplotlib leaves lines shifted in pixels out of the limits
+        for k in (-0.1, 0, 0.1):
+            ax.plot(x, x - 2000 + 80 * k, 'o-', label=f'series {k}', transform=shift(ax, k))
+        ft.label_lines(ax)
+        assert 2020.1 < _limits(fig, ax)[1] < 2020.5
+        plt.close(fig)
+    fig, ax = plt.subplots()
+    line, = ax.plot(x, x, label='series')
+    ft.label_lines(ax)
+    line.set_visible(False)
+    fig.canvas.draw()
+    line.remove()
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+def test_limits_the_author_widens_after_labelling_are_kept():
+    """`set_xticks` and `set_xbound` leave the axis autoscaling, and
+    `autoscale(False)` leaves the limits a helper set."""
+    ft.setup()
+    for widen, right in ((lambda ax: ax.set_xticks([2000, 2010, 2030]), 2030),
+                         (lambda ax: ax.set_xbound(1995, 2040), 2040),
+                         (lambda ax: ax.set_xlim(1995, 2050), 2050),
+                         (lambda ax: (ax.autoscale(False), ax.plot([2000, 2060], [0, 1])), 2020.24),
+                         (lambda ax: ax.invert_xaxis(), 1999.76)):   # nothing widened: ends anew
+        fig, ax = plt.subplots()
+        ax.plot([2000, 2020], [0, 10], label='series')
+        ft.label_lines(ax)
+        widen(ax)
+        for _ in range(3):
+            fig.canvas.draw()
+            assert ax.get_xlim()[1] == pytest.approx(right, abs=0.01)
+        plt.close(fig)
+    fig, ax = plt.subplots()   # ticks chosen before do not hold the panel past its data
+    ax.plot([2000, 2020], [0, 10], label='series')
+    ax.set_xticks([2000, 2010, 2030])
+    ft.label_lines(ax)
+    assert _limits(fig, ax)[1] == pytest.approx(2020.24)
+    plt.close(fig)
+
+
+def test_label_lines_leaves_the_limits_of_an_equal_aspect(tmp_path):
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 2], label='series')
+    ax.axis('equal')
+    ft.label_lines(ax)
+    first = _limits(fig, ax)
+    assert first[0] < 0 and first[1] > 1 and _limits(fig, ax) == first
+    ft.save(fig, tmp_path / 'f')
+    plt.close(fig)
+
+
+def test_labels_are_placed_in_subfigures_at_every_draw():
+    ft.setup()
+    fig = plt.figure(figsize=(9, 4))
+    left, right = fig.subfigures(1, 2)
+    ax = left.subplots()
+    x = np.linspace(2000, 2020, 200)
+    ax.plot(x, np.tile([0, 1], 100))
+    ax.set_xticks([2000, 2010, 2020])
+    ft.refline(ax, 2008, 'reform', axis='x')   # raises the top, by the whole figure's size
+    other = right.subplots()
+    other.plot([2000, 2020], [0, 10], label='series')
+    ft.label_lines(other)
+    other.plot([2000, 2030], [0, 5], color='0.6')
+    assert ft.collisions(fig) == []
+    assert _limits(fig, other)[1] == pytest.approx(2030.36)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('name', [
+    lambda ax: ft.shade(ax, 2007, 2010, 'recession'),
+    lambda ax: ft.refline(ax, 2007, 'reform', axis='x'),
+], ids=['shade', 'vertical rule'])
+def test_room_for_a_label_over_dense_data_is_what_the_label_takes(name, tmp_path):
+    """Measured on limits matplotlib had not yet autoscaled, the room asked
+    for made the axis up to 25 times as tall as the data. And it is asked for
+    again when a series drawn later takes it away, as often as that happens."""
+    ft.setup()
+    t = np.arange(1990, 2020, 1 / 12)
+    for seed in range(4):
+        y = np.random.default_rng(seed).normal(0, 5, len(t))
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        ax.plot(t, y)
+        name(ax)
+        for level in (0, 5, -5):
+            assert ft.collisions(fig) == []
+            assert _limits(fig, ax)[3] < y.max() + 0.35 * np.ptp(y)
+            ax.plot(t[:24], 0 * t[:24] + level, color='0.6')
+        ft.save(fig, tmp_path / str(seed))
+        plt.close(fig)
+
+
+def test_names_inside_get_their_room_back_from_a_later_series():
+    ft.setup()
+    x = np.arange(2000, 2021)
+    fig, ax = plt.subplots(figsize=(5.9, 2.6))
+    for k, name in enumerate(('one', 'two', 'three')):
+        ax.plot(x, np.where(x % 2, 0, 1) + k, label=name)
+    ft.label_lines_inside(ax)
+    for level in (0.5, 1.5, 2.5):
+        assert not [f for f in ft.collisions(fig) if f[1] == 'label/place']
+        ax.plot([2000, 2001], [level, level], color='0.8', zorder=0)
     plt.close(fig)
 
 
@@ -3700,17 +3870,101 @@ def test_slanted_tick_labels_that_do_not_touch_are_not_reported(turn):
     plt.close(fig)
 
 
-def test_text_that_is_not_drawn_is_over_nothing():
+_NAMES = ['Trade', 'Manufacturing', 'Construction', 'Services', 'Energy', 'Agriculture',
+          'Transport and storage', 'Health', 'Education', 'Industry']
+
+
+@pytest.mark.parametrize('width', [5.9, 4.1])
+@pytest.mark.parametrize('draw', [
+    lambda ax: ax.bar(_NAMES[:5], range(5)),
+    lambda ax: ax.bar([('\n' if i % 2 else '') + n for i, n in enumerate(_NAMES[:5])], range(5)),
+    lambda ax: ax.set_xticks(range(10), range(2000, 2010)),
+    lambda ax: ax.set_xticks(range(16), range(2000, 2016)),
+    lambda ax: ax.set_xticks(range(28), range(2000, 2028), rotation=90),
+    lambda ax: ax.set_xticks(range(9), _NAMES[:9], rotation=45, ha='right'),
+    lambda ax: ax.set_xticks(range(12), [f'Q{i % 4 + 1}' + f'\n{2015 + i // 4}' * (i % 4 == 0)
+                                         for i in range(12)]),
+    lambda ax: ft.dotplot(ax, [f'{n} {i}' for i in range(2) for n in _NAMES], range(20)),
+    lambda ax: ft.dotplot(ax, [f'{n} {i}' for i in range(3) for n in _NAMES], range(30)),
+], ids=['names', 'staggered names', 'ten years', 'sixteen years', 'upright years', 'slanted names',
+        'quarters over years', 'twenty rows', 'thirty rows'])
+def test_text_over_text_is_reported_where_the_letters_share_ink(draw, width):
+    """The check goes by boxes; what it is about is letters on letters. Each
+    text is drawn on a canvas of its own and the canvases are compared.
+    Years with no space left between them share no ink and cannot be read
+    either, so what is reported has letters within three pixels of others,
+    less than the narrowest space between two words."""
     ft.setup()
-    fig, ax = plt.subplots(figsize=(2.0, 1.6))
+    fig, ax = plt.subplots(figsize=(width, 0.62 * width))
+    draw(ax)
+    ax.set_title('A title')
+    reported = _texts_reported(fig)
+    ink = []
+    for _, text in ft._drawn_texts(fig):
+        if text.get_visible() and text.get_text().strip():
+            canvas = matplotlib.backends.backend_agg.RendererAgg(
+                int(fig.bbox.width), int(fig.bbox.height), fig.dpi)
+            text.draw(canvas)
+            ink.append(np.asarray(canvas.buffer_rgba())[..., 3] > 90)
+    assert len(ink) > 5
+
+    def shared(apart):
+        """The most pixels two texts share when one is moved up to `apart` sideways."""
+        return max(int((a & np.roll(b, k, axis=1)).sum())
+                   for a, b in combinations(ink, 2) for k in range(-apart, apart + 1))
+
+    if reported:
+        assert shared(3) > 0, reported
+    else:
+        assert shared(0) <= 3
+    plt.close(fig)
+
+
+def test_text_that_is_not_drawn_is_over_nothing():
+    """Hidden, without a colour, on an axis switched off, or annotating a
+    point outside the panel, which matplotlib leaves out."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.0, 3.0))
     ax.plot(['2010q1', '2011q1', '2012q1', '2013q1'], [1, 2, 3, 4])
+    note = ax.annotate('left out', xy=(1, 2.5))
+    fig.canvas.draw()
+
+    def over(text):
+        """A figure text where `text` stands."""
+        box = text.get_window_extent().transformed(fig.transFigure.inverted())
+        return fig.text(box.x0, box.y0, 'shown')
+
+    tick = ax.get_xticklabels()[0]
+    first, second = over(note), over(tick)
+    assert sorted(_texts_reported(fig)) == ["'shown' over '2010q1'", "'shown' over 'left out'"]
     ax.axis('off')
-    ax.set_xlim(0, 3)
-    ax.annotate('left out', xy=(3.2, 2.5))   # as matplotlib does what is anchored outside
-    x, y = fig.transFigure.inverted().transform(ax.transData.transform((3.2, 2.5)))
-    fig.text(x, y, 'shown')
-    fig.text(x, y, 'hidden', visible=False)
+    assert _texts_reported(fig) == ["'shown' over 'left out'"]
+    second.remove()
+    ax.set_xlim(1.2, 3)   # the point annotated is no longer in the panel
+    first.set_position((ax.transData - fig.transFigure).transform((1, 2.5)))
     assert _texts_reported(fig) == []
+    note.set_annotation_clip(False)   # drawn all the same
+    assert _texts_reported(fig) == ["'shown' over 'left out'"]
+    note.remove()
+    ax.axis('on')
+    first.set_visible(False)
+    fig.text(0.5, 0.5, 'shown')
+    unseen = fig.text(0.5, 0.5, 'unseen')
+    assert _texts_reported(fig) == ["'shown' over 'unseen'"]
+    for hide in (lambda: unseen.set_alpha(0), lambda: (unseen.set_alpha(None), unseen.set_color('none'))):
+        hide()
+        assert _texts_reported(fig) == []
+    plt.close(fig)
+
+
+def test_the_labels_of_a_3d_axis_are_measured():
+    ft.setup()
+    fig = plt.figure(figsize=(4.1, 3))
+    ax = fig.add_subplot(projection='3d')
+    ax.scatter(*(np.random.default_rng(0).normal(size=(3, 50)) * 1e6))
+    ax.ticklabel_format(style='plain')
+    ax.set_zlabel('Consumption')
+    assert any("'Consumption' over" in what for what in _texts_reported(fig))
     plt.close(fig)
 
 
@@ -3756,8 +4010,11 @@ def test_binscatter_refuses_an_x_that_does_not_vary():
     fig, ax = plt.subplots()
     with pytest.raises(ValueError, match='the controls determine x'):
         ft.binscatter(ax, year - born, rng.normal(size=500), controls=np.column_stack([year, born]))
-    with pytest.raises(ValueError, match='x takes a single value'):
-        ft.binscatter(ax, np.full(50, 3.0), rng.normal(size=50))
+    for value in (3.0, 0.1):   # the mean of many 0.1s is a digit off 0.1
+        with pytest.raises(ValueError, match='x takes a single value'):
+            ft.binscatter(ax, np.full(1000, value), rng.normal(size=1000))
+        with pytest.raises(ValueError, match='x takes a single value'):
+            ft.binscatter(ax, np.full(1000, value), rng.normal(size=1000), controls=rng.normal(size=1000))
     x = rng.normal(size=500)   # a constant control says nothing the intercept does not
     assert ft.binscatter(ax, x, 2 * x, controls=np.full(500, 7.0)).slope == pytest.approx(2)
     plt.close(fig)
@@ -3807,6 +4064,11 @@ def test_dotplot_refuses_rows_in_another_order_than_the_axis_has(shared):
     fig, axes = ft.panels(2)
     ft.dotplot(axes[0], names, [3, 2, 1])
     ft.dotplot(axes[1], names, [1, 2, 3])   # an axis of its own
+    axes[0].clear()
+    drawn = ft.dotplot(axes[0], ['d', 'e'], [1, 2])   # nothing left of the first rows
+    for artist in drawn:
+        artist.remove()
+    ft.dotplot(axes[0], ['e', 'd'], [1, 2])
     plt.close('all')
 
 
