@@ -25,7 +25,7 @@ from ._measure import (
     _x_at,
     _x_frac,
 )
-from ._style import GREY, _Drawn, _merged, _text_size
+from ._style import _Drawn, _grey, _merged, _rule_layer, _text_size
 
 
 def refcurve(ax, x: ArrayLike, y: ArrayLike, lw=1.0, **kw):
@@ -40,7 +40,7 @@ def refcurve(ax, x: ArrayLike, y: ArrayLike, lw=1.0, **kw):
     Returns the curve, in a one-element list.
     """
     ln, = ax.plot(_in_units(ax.xaxis, x), y, **_merged(
-        {'color': GREY['rule'], 'linewidth': lw, 'zorder': 1}, kw, mpl.lines.Line2D))
+        {'color': _grey(ax, 'rule'), 'linewidth': lw, 'zorder': 1}, kw, mpl.lines.Line2D))
     ln._figtools_refcurve = True
     return _Drawn([ln])
 
@@ -300,8 +300,9 @@ def refline(ax, value, label=None, axis='y', where='auto', fontsize=None,
         raise ValueError(f"refline: axis must be 'x' or 'y', not {axis!r}")
     fontsize = _text_size() if fontsize is None else fontsize
     draw = ax.axhline if axis == 'y' else ax.axvline
-    rule = draw(value, **_merged({'color': GREY['rule'], 'linewidth': lw,
-                                  'linestyle': ls, 'zorder': 0.5},
+    rule = draw(value, **_merged({'color': _grey(ax, 'rule'), 'linewidth': lw,
+                                  'linestyle': ls,
+                                  'zorder': _rule_layer(ax.yaxis if axis == 'y' else ax.xaxis)},
                                  kw, mpl.lines.Line2D))
     if label is None:
         return _Drawn([rule])
@@ -312,13 +313,13 @@ def refline(ax, value, label=None, axis='y', where='auto', fontsize=None,
         ann = ax.annotate(label, xy=(start, value),
                           xycoords=('axes fraction', 'data'),
                           xytext=(0, _RULE_GAP), textcoords='offset points',
-                          color=GREY['text'], fontsize=fontsize,
+                          color=_grey(ax, 'text'), fontsize=fontsize,
                           ha='left', va='bottom')
     else:
         ann = ax.annotate(label, xy=(value, start),
                           xycoords=('data', 'axes fraction'),
                           xytext=(_RULE_GAP, 0), textcoords='offset points',
-                          color=GREY['text'], fontsize=fontsize,
+                          color=_grey(ax, 'text'), fontsize=fontsize,
                           ha='left', va='bottom')
     ann._figtools_inside = True   # names the rule in place, so belongs in the panel
     rule._figtools_named = ann    # and is its name in the digest
@@ -353,7 +354,7 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
     # `color` sets both face and edge, and matplotlib warns when it comes
     # with either; a face or edge colour the caller gives replaces it.
     if not {'facecolor', 'edgecolor', 'fc', 'ec'} & kw.keys():
-        defaults['color'] = GREY['shade']
+        defaults['color'] = _grey(ax, 'shade')
     span = ax.axvspan(x0, x1, **_merged(defaults, kw, mpl.patches.Patch))
     if label is None:
         return _Drawn([span])
@@ -365,7 +366,7 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
     ann = ax.annotate(label, xy=(left + 0.5 * (right - left), 0.97 if auto else where),
                       xycoords=('data', 'axes fraction'),
                       xytext=(0, 0), textcoords='offset points',
-                      color=GREY['text'], fontsize=fontsize,
+                      color=_grey(ax, 'text'), fontsize=fontsize,
                       ha='center', va='top')
     span._figtools_named = ann   # its name in the digest
     _defer(ax, partial(_over_band, ax=ax, ann=ann, x0=left, x1=right))

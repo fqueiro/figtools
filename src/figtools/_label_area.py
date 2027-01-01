@@ -20,7 +20,7 @@ from ._measure import (
     _settled_texts,
     _wordings,
 )
-from ._style import GREY, _Drawn, _merged, _text_size
+from ._style import _Drawn, _grey, _merged, _text_size
 
 
 def label_area(ax, area, text, value=None, fontsize=None, **kw):
@@ -84,11 +84,11 @@ def label_area(ax, area, text, value=None, fontsize=None, **kw):
     box = Bbox.union([area.get_transform().transform_path(p).get_extents() for p in paths])
     x0, y0 = ax.transData.inverted().transform(box.get_points().mean(axis=0))
     fontsize = _text_size() if fontsize is None else fontsize
-    defaults = {'color': GREY['text'], 'fontsize': fontsize, 'ha': 'center', 'va': 'center'}
+    defaults = {'color': _grey(ax, 'text'), 'fontsize': fontsize, 'ha': 'center', 'va': 'center'}
     # An annotation, so that a name moved outside its area can carry a
     # leader back into it; inside, the leader stays hidden.
     label = ax.annotate(text, xy=(x0, y0), xytext=(x0, y0), annotation_clip=False,
-                        arrowprops={'arrowstyle': '-', 'color': GREY['rule'], 'lw': 0.5,
+                        arrowprops={'arrowstyle': '-', 'color': _grey(ax, 'rule'), 'lw': 0.5,
                                     'alpha': 0.6, 'shrinkA': 0, 'shrinkB': 2},
                         **_merged(defaults, kw, mpl.text.Text))
     label.arrow_patch.set_visible(False)

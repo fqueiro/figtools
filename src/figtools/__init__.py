@@ -6,13 +6,15 @@ saved it. It makes figures that can be diffed: the same file holds the values
 the figure plots, so a change to it shows in version control. It names series
 with direct labels that place themselves clear of one another and of the
 data, and measures the drawn figure for text that overlaps (`collisions`),
-which `save` refuses to write. And it has a style, inspired by Kieran Healy's
-*Data Visualization*: one call to `setup()` at the top of a document, and
-every figure in it matches every other, each saved at the physical size of
-the paper column and of the slide. Helpers cover the plot types common in
-empirical work (time series with bands, dot plots, pointranges, binned and
-labelled scatters). `style()` applies the same inside a `with` block and
-undoes it on leaving, for code that shares a process with other plotting.
+which `save` refuses to write. And it works with your style, or with its
+own: everything here follows whatever matplotlib settings are in force, and
+one call to `setup()` at the top of a document applies the package's style,
+inspired by Kieran Healy's *Data Visualization*, to every figure in it
+(`style()` does so inside a `with` block and undoes it on leaving, for code
+that shares a process with other plotting). With either, each figure is
+saved at the physical size of the paper column and of the slide. Helpers
+cover the plot types common in empirical work (time series with bands, dot
+plots, pointranges, binned and labelled scatters).
 
 Importing the package does one thing to matplotlib: it adds a hook to the
 list pyplot calls with every figure it creates (`figure.hooks` in the
@@ -98,8 +100,8 @@ __all__ = [
 
 _INSTEAD = {
     'BASE_SIZE': 'pass base= to setup',
-    'GREY': "change its entries before setup, as in ft.GREY['rule'] = '0.3'",
-    'PALETTE': 'change its colours before setup, as in ft.PALETTE[:] = [...]',
+    'GREY': "change its entries before setup, or before any figure, as in ft.GREY['rule'] = '0.3'",
+    'PALETTE': 'change its colours before setup, whose style it is of, as in ft.PALETTE[:] = [...]',
     'TARGET_WIDTHS': "pass widths= to save, or change an entry, as in ft.TARGET_WIDTHS['paper'] = 6.2",
 }
 

@@ -318,11 +318,9 @@ def _vanished(artist, panel, n):
         return np.zeros(n, bool)
     if isinstance(artist, mpl.patches.FancyArrowPatch) and not np.any(artist._get_path_in_displaycoord()[1]):
         faces = faces[:0]   # an arrow drawn as a line, whose fill colour is for nothing
-    under = next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
-                 panel.ax.figure.figure.get_facecolor())
 
     def shows(colors):
-        seen = (colors[:, 3] > 0) & (np.abs(colors[:, :3] - under[:3]).max(axis=1) > 0.002)
+        seen = (colors[:, 3] > 0) & (np.abs(colors[:, :3] - panel.background).max(axis=1) > 0.002)
         return seen[np.arange(n) % len(seen)] if len(seen) else np.zeros(n, bool)
     return shows(edges) & ~shows(faces) & (lw[np.arange(n) % len(lw)] == 0)
 
@@ -331,15 +329,16 @@ def _invisible(panel):
     """The marks that were asked for an outline and have none, nor a fill
     that shows on the panel (`_vanished`).
 
-    Under `setup` a shape has an outline only where it is given a width
-    (`patch.linewidth` is 0), so hollow dots, hollow bars, a step histogram or
-    an arrow drawn as a line vanish without one, and leave a panel with its
-    axes and ticks. White marks over a map or a coloured bar do show, and are
-    reported like the others, since the outline they were asked for is
-    missing there too: telling them apart by what lies behind them passed
-    figures with a whole series invisible. Passed over is what the code can have meant: a mark with
-    no colour for an outline, one that is clear, empty, hatched or out of
-    view, and lines and contours, whose width `setup` leaves alone."""
+    An outline has no width where the style gives shapes none, as `setup`
+    does (`patch.linewidth` is 0), or where the code gives 0, so hollow dots,
+    hollow bars, a step histogram or an arrow drawn as a line vanish, and
+    leave a panel with its axes and ticks. White marks over a map or a
+    coloured bar do show, and are reported like the others, since the outline
+    they were asked for is missing there too: telling them apart by what lies
+    behind them passed figures with a whole series invisible. Passed over is
+    what the code can have meant: a mark with no colour for an outline, one
+    that is clear, empty, hatched or out of view, and lines and contours,
+    whose width `patch.linewidth` does not set."""
     ax, lost = panel.ax, Counter()
 
     def in_view(path, artist):
@@ -584,11 +583,13 @@ def collisions(fig, pad=0.004):
 
     A mark that was asked for an outline and is drawn with none is reported
     as a 'mark/outline': a patch, a collection or an arrow of a panel whose
-    edge colour shows, whose line width is 0, which under `setup` it is
-    unless given, and which has no fill, or one in the panel's own colour, as
-    the white of a hollow dot. Hollow dots and bars, `histtype='step'`,
-    `stairs`, `indicate_inset_zoom` and the '->' of an annotation all vanish
-    so; white marks over a map still show, without the outline. Pass `lw=1`,
+    edge colour shows, whose line width is 0, and which has no fill, or one
+    in the panel's own colour, as the white of a hollow dot. The width is 0
+    under `setup`, and under any style that sets `patch.linewidth` to 0,
+    unless the code gives another; under matplotlib's own style only where
+    the code gives 0. Hollow dots and bars, `histtype='step'`, `stairs`,
+    `indicate_inset_zoom` and the '->' of an annotation all vanish so; white
+    marks over a map still show, without the outline. Pass `lw=1`,
     or `'lw': 1` in the `arrowprops` of an annotation, or no edge colour. Of
     an arrow whose head is filled, as '-|>', the head shows, and it is not
     reported though its line is missing; nor is what has no edge colour, or

@@ -132,6 +132,16 @@ def test_the_readme_quick_start_runs_as_written(tmp_path):
     assert at == len(written)
 
 
+def test_the_readme_example_of_another_style_runs_as_written(tmp_path):
+    blocks = re.findall(r'^```python\n(.*?)^```', README.read_text(encoding='utf-8'), re.MULTILINE | re.DOTALL)
+    code, = (b for b in blocks if 'plt.style.use' in b)
+    (tmp_path / 'north.py').write_text(code, encoding='utf-8')
+    run = subprocess.run([sys.executable, 'north.py'], cwd=tmp_path, env={**os.environ, 'MPLBACKEND': 'Agg'},
+                         capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
+    assert 'created: north.py:6\n' in (tmp_path / 'north.digest.txt').read_text(encoding='utf-8')
+
+
 def _module(*args):
     return subprocess.run([sys.executable, '-m', 'figtools', *args],
                           capture_output=True, check=False)

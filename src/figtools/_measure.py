@@ -86,6 +86,21 @@ def _take_place(ax):
         ax.apply_aspect(locator(ax, ax.figure.figure._get_renderer()))
 
 
+def _background(axes):
+    """The colour behind the data of a panel, given the axes drawn there
+    (`_same_place`), as red, green and blue from 0 to 1: the figure's over
+    white paper and the panel's over that, each as far as it covers."""
+    fig = axes[0].figure
+    figures = [fig.figure] if fig.figure is fig else [fig.figure, fig]   # a subfigure on its figure
+    panels = [a for a in reversed(axes) if a.axison and a.get_frame_on()]
+    seen = np.ones(3)
+    for holder in figures + panels:
+        if holder.patch.get_visible():
+            *color, alpha = holder.get_facecolor()
+            seen = seen + alpha * (np.array(color) - seen)
+    return seen
+
+
 def _scales_here(ax):
     """The axes that may write a y-scale beside the panel: those drawn where
     `ax` is, and their secondary axes."""
@@ -379,6 +394,11 @@ class _Panel:
         return (self.boxes(texts, to) + [self._around(t, to) for t in packed]
                 + [ax.get_tightbbox(self.renderer).transformed(self.inv if to is None else to)
                    for ax in self.insets])
+
+    @cached_property
+    def background(self):
+        """The colour behind what the panel shows (`_background`)."""
+        return _background(self.axes)
 
     @cached_property
     def packed(self):
@@ -760,6 +780,25 @@ def _margin_texts(ax, side, numbers=False):
     if not numbers and axis.get_offset_text().get_ha() == side:
         texts.append(axis.get_offset_text())
     return [t for t in texts if t.get_visible() and t.get_text().strip()]
+
+
+def _frame_reach(ax, side, renderer):
+    """How far past the edge of the panel on one `side`, 'left' or 'right',
+    its frame reaches, in pixels, the tick marks standing out of it included;
+    None where the axes draw neither there."""
+    found = []
+    for a in _same_place(ax):
+        if side not in a.spines or not a.axison:   # a polar panel has no sides
+            continue
+        spine = a.spines[side]
+        drawn, panel = spine.get_window_extent(renderer), a.bbox   # with the axis's tick marks
+        out = panel.x0 - drawn.x0 if side == 'left' else drawn.x1 - panel.x1
+        if (a.get_frame_on() and spine.get_visible() and out > -0.5   # not one moved into the panel
+                and mpl.colors.to_rgba(spine.get_edgecolor())[3] > 0):
+            out = max(out, renderer.points_to_pixels(spine.get_linewidth()) / 2)
+        if out > 0.01:   # more than rounding
+            found.append(out)
+    return max(found, default=None)
 
 
 def _right_columns(ax, numbers=False):

@@ -9,7 +9,7 @@ import numpy as np
 from matplotlib.transforms import Bbox
 from numpy.typing import ArrayLike
 
-from ._engine import _defer
+from ._engine import _defer, _make_room, _whole_figure
 from ._measure import (
     _away,
     _has_place,
@@ -22,7 +22,7 @@ from ._measure import (
     _to_axes,
     _touched,
 )
-from ._style import GREY, _Drawn, _merged, _text_size
+from ._style import _Drawn, _grey, _ink, _merged, _text_size
 
 # Where a point label may sit, in order of preference: beside the point
 # first, because a label level with its point is the easiest to pair up.
@@ -122,7 +122,7 @@ def _place_points(renderer, ax, anns, labels, pts, cloud, fixed, offset):
 
 
 def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
-                 fontsize=None, color='black', offset=5, avoid=()):
+                 fontsize=None, color=None, offset=5, avoid=()):
     """Label scattered points, each moved clear of the others.
 
     These labels default two points below the running text size, the one
@@ -138,7 +138,8 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     obvious.
 
     `color` is one colour for every label (anything matplotlib reads as a
-    colour, an RGB tuple included) or a sequence of one per label. `avoid`
+    colour, an RGB tuple included) or a sequence of one per label; left out,
+    they are black, or white where the style in force has dark panels. `avoid`
     takes the remaining (x, y) of a scatter when only some of its points are
     named, so a label does not land on an unlabelled one. A point to name
     that is missing, or at 0 on a log axis, is an error; among `avoid` it is
@@ -151,6 +152,7 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     if not (len(x) == len(y) == len(labels)):
         raise ValueError(f'label_points: {len(x)} x, {len(y)} y, '
                          f'{len(labels)} labels')
+    color = _ink(ax) if color is None else color
     colors = ([color] * len(labels) if mpl.colors.is_color_like(color)
               else list(color))
     if len(colors) != len(labels):
@@ -166,7 +168,7 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
             text, xy=(xi, yi), xytext=(offset, 0), textcoords='offset points',
             fontsize=fontsize, color=c, ha='left', va='center',
             annotation_clip=False,
-            arrowprops={'arrowstyle': '-', 'color': GREY['rule'], 'lw': 0.5,
+            arrowprops={'arrowstyle': '-', 'color': _grey(ax, 'rule'), 'lw': 0.5,
                         'alpha': 0.6, 'shrinkA': 0, 'shrinkB': 2},
         )
         ann.arrow_patch.set_visible(False)
@@ -296,15 +298,19 @@ def label_last(ax, x, y, text, color, dx=4, dy=0, fontsize=None, **kw):
     """Place one direct label at (x, y), for series drawn without a Line2D.
 
     Past the panel's right edge it hangs in the margin like a `label_lines`
-    label, and the layout engine makes room for it; end the panel at the
-    data with `ax.set_xlim` so the grid stops where the labels start.
-    `dx` and `dy` offset the label from (x, y) in points. Keywords pass to
+    label, and the layout engine makes room for it, turned on and left alone
+    as `label_lines` says; end the panel at the data with `ax.set_xlim` so
+    the grid stops where the labels start.
+    `dx` and `dy` offset the label from (x, y) in points; where the style
+    draws a frame on the right, a larger `dx` takes the label past it.
+    Keywords pass to
     `ax.annotate` and override the defaults, the offset included: `xytext`
     and `textcoords` replace `dx`, `dy` and the offset points.
 
     Returns the label, in a one-element list.
     """
     fontsize = _text_size() if fontsize is None else fontsize
+    _make_room(_whole_figure(ax))
     ann = ax.annotate(text, xy=(x, y),
                       **_merged({'xytext': (dx, dy),
                                  'textcoords': 'offset points',

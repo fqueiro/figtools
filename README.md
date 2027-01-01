@@ -5,7 +5,7 @@ figtools is a matplotlib package for the figures of research papers and slides. 
 - **A link from each figure to its code.** Beside each figure, `save` writes a plain-text companion that gives the file and line of the code that created the figure and of the call that saved it. Whoever opens the figure's folder months later knows where to go to change it.
 - **Figures you can diff.** The companion also holds the values the figure plots, point by point. In version control, a change to a figure shows as a diff of its numbers, and a run that changes nothing leaves no trace. A co-author, a script or a language model reads from it the exact value behind any point. Those values include a scatter's raw observations; for confidential data, see [below](https://github.com/fqueiro/figtools#confidential-data).
 - **Direct labels that place themselves.** Each series is named at its end, in its own colour, instead of in a legend, and the labels keep clear of one another and of the data at whatever size the figure is drawn. `save` refuses a figure in which text overlaps or is cut off, the tick labels and what was placed by hand included, and `collisions(fig)` says what is wrong with it.
-- **A style inspired by Kieran Healy's *Data Visualization*** (hat tip to Paul Goldsmith-Pinkham for [the introduction](https://paulgp.substack.com/p/from-an-empty-folder-to-a-figure)). `setup` applies it to every figure of a document, and `save` writes each one at the exact width of a paper's text column and of a slide, so its type lands on the page at the point size chosen.
+- **Your matplotlib style, or its own.** All of this works under [whatever style is in force](https://github.com/fqueiro/figtools#using-another-style). `setup` applies the package's own to every figure of a document, inspired by Kieran Healy's *Data Visualization* (hat tip to Paul Goldsmith-Pinkham for [the introduction](https://paulgp.substack.com/p/from-an-empty-folder-to-a-figure)). In either, `save` writes each figure at the exact width of a paper's text column and of a slide, so its type lands on the page at the point size chosen.
 
 These make figtools suited to coding agents. An agent can look at a rendered figure, but each look is costly, approximate and not always the same; the check gives it an exact pass or fail to work towards, and the companion the exact values a figure shows and the code to change ([more below](https://github.com/fqueiro/figtools#working-with-coding-agents)).
 
@@ -31,7 +31,7 @@ import numpy as np
 
 import figtools as ft
 
-ft.setup()                                  # the style, once, before any figure
+ft.setup()                                  # figtools' style, or leave it out for yours
 
 rng = np.random.default_rng(0)
 years = np.arange(2000, 2025)
@@ -123,7 +123,7 @@ That keeps the values out of the companion, and not out of the figure. A PDF dra
 
 ## Direct labels
 
-A legend makes the reader hold a colour in memory and move back and forth between the key and the data; a name at the end of each line does not. `label_lines` puts the names in the margin beyond the panel, moves them clear of one another and of the lines, and draws a hairline leader back to a line once its label has moved far enough that the pairing stops being obvious. `setup` turns on matplotlib's constrained layout, which measures the margin the labels need and shrinks the axes to fit, so the panel ends where the data end, those of an unlabelled series included, past the whole of a marker there, and the grid stops with it. A `tight_layout()` call on such a figure warns and switches the layout engine off. A label wider than a fifth of the figure is broken at spaces into two or three balanced lines, decided again at each output size; a label broken by hand, with a newline, or one holding a formula (a `$`) is kept as written.
+A legend makes the reader hold a colour in memory and move back and forth between the key and the data; a name at the end of each line does not. `label_lines` puts the names in the margin beyond the panel, moves them clear of one another and of the lines, and draws a hairline leader back to a line once its label has moved far enough that the pairing stops being obvious. Matplotlib's constrained layout, which `setup` turns on for every figure and `label_lines` [for its own](https://github.com/fqueiro/figtools#using-another-style) under another style, measures the margin the labels need and shrinks the axes to fit, so the panel ends where the data end, those of an unlabelled series included, past the whole of a marker there, and the grid stops with it. A `tight_layout()` call on such a figure warns and switches the layout engine off. A label wider than a fifth of the figure is broken at spaces into two or three balanced lines, decided again at each output size; a label broken by hand, with a newline, or one holding a formula (a `$`) is kept as written.
 
 `label_lines(ax, texts=first, side='left')` does the same at the lines' starts, in the left margin: values spread apart, right-aligned against the lines, with leaders and room made for them. A call per side keeps every argument meaning one thing. Values at both ends say more than a y-axis does, and take its place: while the axis has tick labels or a label of its own in that margin the call raises, and says how to hide them, since the two would overprint. So does a call for the right-hand ends where the names would stand among the numbers of a second axis (`twinx`), since a name between two numbers reads as one of them: hide the numbers, or name the lines with `label_lines_inside` or `key`.
 
@@ -135,7 +135,7 @@ Where line ends crowd, as in small multiples, `key` stacks the names in a free c
 
 Direct labelling fails silently: a label on a line or on another label still renders and raises nothing. `collisions(fig)` draws the figure and measures it. It returns one `(panel, kind, description)` tuple per problem, and an empty list when the figure is clean. The kinds are `'label/label'`, `'label/line'`, `'label/marker'`, `'label/shape'`, `'label/outside'` (a rule's label, or a name from `label_lines_inside`, outside its panel), `'label/area'` (the name of an area or of a shaded period that shows nowhere in the panel), `'label/place'` (a line's name that `label_lines_inside` found no acceptable place for, even if it touches nothing), `'text/text'` (tick labels, axis labels or titles printed over one another or over a label, as when the years of an axis run together at a slide's size), `'text/edge'` (text that runs off the figure), `'fit/scale'` (a fitted line whose axis was then made logarithmic) and `'mark/outline'` (a hollow or white mark drawn without the outline it was asked for, so that on the bare panel nothing of it shows). It measures every piece of text, a legend or a key built from offset boxes counting as one label, against other text, plotted lines as they are drawn, with their steps and their gaps, contour lines, markers at their drawn size, whether `scatter` or `plot` drew them, and the outlines of filled shapes such as bars, arrows and bands. Axes laid over each other for a second scale are read as one panel, and a label hidden under an inset is reported. Reference rules, shaded periods and strokes drawn from edge to edge of the panel are furniture that any label may cross, and the layers of a filled contour map are a field of colour, as heatmap cells are: on a continuous surface their edges run everywhere. A label may sit inside a shape or clear of it, but not across its edge unless it is pinned in the shape, as a value written at the end of its bar is. Where a label comes close to an edge its letters decide, so a value written just above its bar passes. An area's name from `label_area` belongs inside its area, so it is let across neither that area's edge nor, in a contour map, the edge of another layer. The names `label_scatter` prints may overlap one another, since they are the observations, but any other label over one of them is reported. The placement helpers steer clear of everything the check measures; the check catches what they could not resolve and what was drawn by hand.
 
-`setup` draws shapes without an outline, so a mark that is an outline and nothing else needs its width given: `lw=1` for hollow dots and bars and for `histtype='step'`, and `arrowprops={'arrowstyle': '->', 'lw': 1}` for the arrow of an annotation.
+figtools' own style draws shapes without an outline, so under `setup` a mark that is an outline and nothing else needs its width given: `lw=1` for hollow dots and bars and for `histtype='step'`, and `arrowprops={'arrowstyle': '->', 'lw': 1}` for the arrow of an annotation. Matplotlib's default gives outlines a width, and there only a mark drawn with `lw=0` is reported.
 
 In a script, `assert not ft.collisions(fig)` stops on a bad figure. `save` runs the check at each size it writes. Where labels collide, text is cut off at the edge or a hollow mark has lost its outline at any of them, it raises and writes no file; the files show the labels where the check passed them.
 
@@ -155,25 +155,56 @@ A coding agent can look at a rendered figure, but each look costs time and token
 
 ## Figures at the size of their destination
 
-`save` renders each file at the physical width of where it goes, 5.9 inches for a paper's text column and 4.1 inches for a slide by default, re-solving the label placement at each size. The files of a size show the labels where the check at that size passed them. Include the PDFs in LaTeX at their natural size, with no `width=` option: the type then lands on the page at the point size `setup` chose. Scaling a figure when it is included is what changes the size of its type. Each file is written whole, uncropped, so figures built alike come out the same size and subfigures stacked in a paper line up; the usage guide gives the recipe for figures read at one scale. Other destinations are a width away: `save(fig, path, widths={'poster': 9.0})` also writes `path_poster.pdf`.
+`save` renders each file at the physical width of where it goes, 5.9 inches for a paper's text column and 4.1 inches for a slide by default, re-solving the label placement at each size. The files of a size show the labels where the check at that size passed them. Include the PDFs in LaTeX at their natural size, with no `width=` option: the type then lands on the page at the point size the style chose. Scaling a figure when it is included is what changes the size of its type. Each file is written whole, uncropped, so figures built alike come out the same size and subfigures stacked in a paper line up; the usage guide gives the recipe for figures read at one scale. Other destinations are a width away: `save(fig, path, widths={'poster': 9.0})` also writes `path_poster.pdf`.
 
 A page that shows images rather than PDFs, such as a Markdown note, a web page or a slide program, takes a PNG: `save(fig, path, png=150)` also writes `path.png` and `path_slides.png` at 150 dots per inch, each drawn with its PDF, at the same size and after the same check, so the two show the same figure. The companion lists the PNGs, and leads back from them as from the PDFs.
 
 Rerunning a document rewrites only the figures that changed. Drawing, checking and writing each PDF is most of what `save` costs, about 16 of the 17 seconds a 17-figure document spends in it, and a rewritten file also looks new to LaTeX, to version control and to a file sync. So each PDF carries a fingerprint, in its document catalog, of what it was drawn and written from: the figure itself, read from its pickle, with every artist, value, colour, font setting and size in it; the rcParams; the fonts matplotlib can find; the matplotlib and figtools versions; the target, its width and the digest choice; and the file that called `save`, but not the line, so code moved within its file leaves the PDF as it is. A PDF whose fingerprint matches is current and is left as it is, without the check, which it passed when it was written. A change to any of those writes the file again. A figure that carries code of your own, as one with a tick formatter you wrote does, has no fingerprint and is written every time, since nothing in the figure says whether that code has changed; matplotlib's formatters leave it one. A font file replaced on disk under the same name is the one change to how a figure is drawn that the fingerprint does not see. The fingerprint depends on the fonts of the machine that drew the figure, which is why it stays in the PDF, which version control ignores, and out of the companion. A PNG carries the same fingerprint, with its resolution, in a text chunk, and is likewise left as it is when current, so a PNG deleted or wanted at another resolution is written again while its PDF is left alone.
 
-## The style, and what the helpers assume
+## Using another style
 
-Each choice below is something the helpers assume. A figure that departs from one still draws, but its labels and its check may not behave as described.
+Leave `setup()` out, and the helpers, `collisions` and `save` work under the style in force: matplotlib's default, a `plt.style.use(...)`, a matplotlibrc of your own.
 
-**One palette in a fixed order.** Paul Tol's vibrant scheme, which readers with colour-blindness can tell apart, with black in place of its grey: seven colours, which series receive in the same order in every figure. Up to four series, the colour alone identifies each; past four, the labels carry the identification. Since a label names its series by colour, `label_lines` and `label_lines_inside` raise an error when two lines they would name cannot be told apart by colour, line style and marker, as happens to the eighth series of an unstyled plot. A `key`'s colours are chosen by hand, and its entries may share a colour when their words tell them apart. Grey is kept for everything that is not data: rules, the grid, shaded periods, notes.
+```python
+import matplotlib.pyplot as plt
+import figtools as ft
+
+plt.style.use('ggplot')                     # or nothing, for matplotlib's default
+
+fig, ax = plt.subplots()
+ax.plot([2000, 2010, 2020], [1, 3, 2], label='North')
+ft.refline(ax, 2, 'target')
+ft.label_lines(ax)
+ft.save(fig, 'north')
+```
+
+What the helpers write is as large as the tick labels, and a dot plot or a binned scatter with no colour given takes the first of the style's. Their greys are set against the panel's background, darker than it or, on a dark one, lighter. A reference rule is drawn over the grid line at its value, and names in the margin stand clear of a frame and its tick marks. Whole-number ticks and shapes without an outline belong to figtools' own style, and nothing here brings them along.
+
+Names in the margin need room there, which matplotlib's default layout does not make. So `label_lines`, `label_last`, `dotplot`, `panels` and `save` turn on constrained layout for the figure they are given, and for no other, when no layout was chosen for it. A layout you chose stays: `layout='none'` or `'tight'`, an axes box placed by hand, margins set with `subplots_adjust`. The names then have the margin there is, and the check reports one that runs off the figure. Set margins before the helpers: once the layout is on, matplotlib's `subplots_adjust` warns and does nothing.
+
+For confidential data, `ft.set_digest(False)` turns the digest off without taking the style ([above](https://github.com/fqueiro/figtools#confidential-data)).
+
+## figtools' own style
+
+`setup()` applies the choices below to every figure. They are made for figures on white.
+
+**One palette in a fixed order.** Paul Tol's vibrant scheme, which readers with colour-blindness can tell apart, with black in place of its grey: seven colours, which series receive in the same order in every figure. Up to four series, the colour alone identifies each; past four, the labels carry the identification. Grey is kept for everything that is not data: rules, the grid, shaded periods, notes.
 
 **No frame, and a grid on the measured axis only.** There are no spines and no tick marks: the grid and the tick labels give the reader every reference needed, and a frame is ink that carries no data. The grid is light, sits behind the data, runs along the axis that carries the measurement only (horizontal lines for a time series, vertical ones for a dot plot), and stops where the data stop.
 
 **Ticks at values the data can take.** Where everything plotted against an axis is a whole number, in every panel that shares it, so are its ticks: lines, points and bars alike, bars grouped side by side counting as the number they are grouped at and a histogram's bins by their edges. Matplotlib's default steps include 2.5, which labels a sixteen-year axis 2007.5, 2010.0, 2012.5, and whether a panel lands on that step depends on how much margin its labels take, so one longer series name can flip it. An axis of fractional data keeps its fractional ticks, as do bars that stand between whole numbers; a reference rule at 2020.5 is furniture and does not count as data.
 
-**Dots instead of bars.** Where a figure compares magnitudes across categories, `dotplot` draws a Cleveland dot plot. A bar spends ink on the length from zero, which misleads when zero is not a meaningful origin; a dot marks the value alone.
-
 **Type from one base size.** `setup(base=11)` puts titles and axis labels, the figure's own included, at the base size, and the ticks and everything the helpers write (line labels, key entries, notes) half a point below it. Text written with matplotlib's own `ax.text` or `ax.annotate` comes out at the base. The one exception is the names that `label_points` and `label_scatter` print at scatter points, two points smaller again so that many of them fit in the panel. Every helper reads its sizes from the base, so sizes cannot drift apart element by element, and a slide deck is `setup(base=13)` rather than a retouching session. The default of 11 points is ggplot's base size.
+
+**`setup` changes the whole process.** It sets matplotlib's rcParams globally, and replaces the linear scale with one that applies the whole-number tick rule to every axes created afterwards by any library. Code that shares a process with other plotting can use `with ft.style():` instead, which applies the same inside the block and undoes it on leaving.
+
+## What the helpers assume
+
+The choices below hold under any style. A figure that departs from one still draws, but its labels and its check may not behave as described.
+
+**A colour for each series.** A label names its series by colour, so `label_lines` and `label_lines_inside` raise an error when two lines they would name cannot be told apart by colour, line style and marker, as happens once the colour cycle comes round, at the eighth series of figtools' palette. A `key`'s colours are chosen by hand, and its entries may share a colour when their words tell them apart.
+
+**Dots instead of bars.** Where a figure compares magnitudes across categories, `dotplot` draws a Cleveland dot plot. A bar spends ink on the length from zero, which misleads when zero is not a meaningful origin; a dot marks the value alone.
 
 **The caption carries the quantity.** The helpers assume that the caption names the quantity, its unit and its sign convention, and that each reference rule is named on its line, so no axis label or panel title repeats them. An axis label is kept where the ticks alone would mislead, as on a scatter whose two axes are different variables. A panel title, set with `ax.set_title`, names what tells the panels of a figure apart, such as a group or a scenario, which the caption names only once.
 
@@ -181,15 +212,13 @@ Each choice below is something the helpers assume. A figure that departs from on
 
 **In a notebook, a figure cell shows the figure and nothing else.** A notebook displays the value of a cell's last statement, so a cell ending on a bare matplotlib call such as `ax.set_xlabel(...)` prints the object it returns under the figure. The drawing helpers and `save` return values that a notebook displays as nothing, so a cell may end on one of them; `panels` and `collisions` return values a notebook shows. End any other figure cell with `plt.show()`.
 
-**`setup` changes the whole process.** It sets matplotlib's rcParams globally, and replaces the linear scale with one that applies the whole-number tick rule to every axes created afterwards by any library. Code that shares a process with other plotting can use `with ft.style():` instead, which applies the same inside the block and undoes it on leaving.
-
 **Data in any array form.** Lists, NumPy arrays, pandas Series and Polars columns all go in as they are. What is measured is read as numbers, a missing value or one a NumPy mask hides as NaN. Where a mark stands may also be a date or a category's name, as the x of an event study drawn with `pointrange`. `dotplot` and `binscatter` raise on dates, which read as numbers would be nanoseconds since 1970.
 
 ## Public names
 
 | Name | What it is |
 |---|---|
-| `setup(base=11, digest=True)` | Applies the style to the whole process. Call it once, before any figure. |
+| `setup(base=11, digest=True)` | Applies figtools' own style to the whole process. Call it once, before any figure; the rest works without it. |
 | `style(base=11, digest=None)` | The same as `setup` inside a `with` block, undone on leaving. Without `digest=` the digest stays on or off as it was. |
 | `set_digest(on)` | `set_digest(False)` keeps the plotted values out of the companions, under any style, as `setup(digest=False)` does with figtools' own. |
 | `label_lines(ax, texts=None, side='right')` | Names each line at its end, in its colour, in the margin, or writes `texts` there, such as the last values; `side='left'` does so at the lines' starts. Call it once per side, after every series. |
@@ -210,8 +239,8 @@ Each choice below is something the helpers assume. A figure that departs from on
 | `grid_axis(ax, axis)` | Draws the grid on `'x'`, `'y'` or `'both'` only. |
 | `collisions(fig)` | Lists each label that overlaps something, any other text printed over text, each text that runs off the figure, and each hollow mark drawn without its outline. Empty when the figure is clean. |
 | `save(fig, path, png=None)` | Writes `path.pdf` and `path_slides.pdf` at their exact widths, with `png=150` a PNG beside each, and beside them `path.digest.txt` with every plotted value and the files and lines that created the figure and called `save`; writes no file when the check fails at any size; leaves a file already drawn from the same figure as it is. Returns the files' paths. |
-| `PALETTE` | The seven colours, in the order series receive them. |
-| `GREY` | The greys for rules, the grid, notes and shaded periods. |
+| `PALETTE` | The seven colours of figtools' own style, in the order series receive them. |
+| `GREY` | The greys for rules, the grid, notes and shaded periods on white, from which those for another background are derived. |
 | `TARGET_WIDTHS` | The widths `save` writes, in inches: `{'paper': 5.9, 'slides': 4.1}`. `save(..., widths={'poster': 9.0})` also writes `path_poster.pdf`, and `widths={'paper': 6.2}` overrides a default. `targets=` chooses the files, and must name every target `widths` gives. |
 | `BASE_SIZE` | The default base type size, 11 points. |
 | `__version__` | The installed version. |

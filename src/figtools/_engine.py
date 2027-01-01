@@ -3,13 +3,15 @@
 Where a label goes depends on how large the panel turned out to be, so a
 helper leaves a job with the figure (`_defer`), which every draw runs
 again, and a job may move an axis limit (`_set_lim`) that is still free to
-move (`_may_move`).
+move (`_may_move`). The room in the margins is the layout engine's to make,
+which a helper turns on where nobody chose a layout (`_make_room`).
 """
 
 import warnings
 import weakref
 from contextlib import contextmanager
 
+import matplotlib as mpl
 import numpy as np
 from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -182,8 +184,29 @@ def _draw_quietly(fig):
 
 
 def _layouts(fig):
+    """The layouts `fig` may be drawn in, each drawn without warnings for the
+    caller to measure: those it goes through as it settles (`_settling`),
+    and, where the package turned its layout on (`_make_room`), those it goes
+    through from the start.
+
+    Where constrained layout settles depends on where it starts. Drawn at one
+    size and then at another, as `save` draws it, a figure may keep more tick
+    labels than there is room for, the last of which runs off it, where the
+    same figure drawn at that size alone has fewer and is clean."""
+    yield from _settling(fig)
+    own = getattr(fig, '_figtools_layout', None)
+    if own is not None and fig.get_layout_engine() is own:
+        for ax in fig.axes:
+            spec = ax.get_subplotspec()
+            if spec is not None and ax.get_in_layout():
+                ax.set_position(spec.get_position(ax.figure))
+                ax.set_in_layout(True)   # which `set_position` takes it out of
+        yield from _settling(fig)
+
+
+def _settling(fig):
     """Draw `fig` without warnings, and again for as long as that moves its
-    panels or their labels, pausing after each draw for the caller to measure.
+    panels or their labels, pausing after each draw.
 
     Constrained layout measures what stands around the panels as the last
     draw left it. Where that depends on the panel's own size, as beside one
@@ -236,6 +259,61 @@ def _warn_astray(fig):
 # The figure hook `setup` adds to matplotlib's, which pyplot calls with every
 # figure it creates.
 _LAYOUT_HOOK = f'{__name__}:_hold_layout'
+
+
+def _styled():
+    """Whether the package's own style is in force: `setup` has run, or a
+    `style` block is open. The hook it arms says so, since it comes and goes
+    with the style's other settings: `plt.rcdefaults()` and leaving a block
+    take both away, and a style put on top of it leaves both."""
+    return _LAYOUT_HOOK in mpl.rcParams['figure.hooks']
+
+
+def _make_room(fig):
+    """Turn on matplotlib's constrained layout for a figure nobody chose a
+    layout for, so that what stands in its margins fits at every size it is
+    drawn at: under matplotlib's own settings there is no layout engine, and
+    the margins are shares of the figure, whatever stands in them.
+
+    Left alone is a figure with an engine of its own, one made without
+    (`_note_layout`) and one whose boxes were placed by hand
+    (`_placed_by_hand`). So is one without an engine where the settings in
+    force give every figure one, as those of `setup` do: it was made so on
+    purpose."""
+    chosen = (fig.get_layout_engine() is not None or getattr(fig, '_figtools_no_layout', False)
+              or mpl.rcParams['figure.constrained_layout.use'] or mpl.rcParams['figure.autolayout'])
+    if not (chosen or _styled() or _placed_by_hand(fig)):
+        fig.set_layout_engine('constrained')
+        fig._figtools_layout = fig.get_layout_engine()   # the package's, for `_layouts`
+
+
+def _note_layout(fig, frame):
+    """Mark a figure created with `layout='none'`, of which matplotlib keeps
+    no record: it has no engine, as one for which nothing was said. What was
+    said is read from `frame`, that of the `plt.figure` creating it."""
+    given = frame.f_locals['kwargs']
+    if given.get('layout') == 'none' or (given.get('layout') is None and given.get('constrained_layout') is False):
+        fig._figtools_no_layout = True
+
+
+def _placed_by_hand(fig):
+    """Whether the boxes of a figure's axes were placed by hand: one of them
+    was given its box (`fig.add_axes`, `ax.set_position`), or the margins were
+    set, those of the figure (`subplots_adjust`) or of a grid (`gridspec_kw`).
+    A colour bar, and what `axes_grid1` puts beside a panel, say nothing: the
+    code that made them placed them."""
+    sides = 'left', 'right', 'bottom', 'top'
+    for ax in fig.axes:
+        if hasattr(ax, '_colorbar_info') or ax.get_axes_locator() is not None:
+            continue
+        spec = ax.get_subplotspec()
+        if spec is None or not ax.get_in_layout():   # which `set_position` takes it out of
+            return True
+        grid = spec.get_topmost_subplotspec().get_gridspec()
+        if any(getattr(grid, side) is not None for side in sides):
+            return True
+    return any(getattr(f.subplotpars, name) != mpl.rcParams[f'figure.subplot.{name}']
+               for f in {fig, *(ax.figure for ax in fig.axes)} for name in (*sides, 'wspace', 'hspace'))
 
 
 def _hold_layout(fig):

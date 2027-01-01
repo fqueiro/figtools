@@ -8,7 +8,7 @@ import numpy as np
 
 from . import _style
 from ._check import collisions
-from ._engine import _draw_quietly, _hold_layout, _writing
+from ._engine import _draw_quietly, _hold_layout, _make_room, _writing
 from ._fingerprint import (
     _FINGERPRINT_KEY,
     _figure_fingerprint,
@@ -29,7 +29,7 @@ from ._style import _Drawn
 # beamer frame 6.3in wide, about two thirds of it, leaving room for a title
 # and a line of text. Saved at final size and included at natural size
 # (\includegraphics with no width option), type lands on the page at the
-# exact point size `setup` chose; scaling at inclusion time is what
+# exact point size the style chose; scaling at inclusion time is what
 # un-sizes fonts.
 TARGET_WIDTHS = {'paper': 5.9, 'slides': 4.1}
 
@@ -103,6 +103,14 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     of an earlier call stay as they were, in step with one another and with
     their companion. The figure is restored to its on-screen size
     afterwards.
+
+    What stands around the panels takes more of a narrow figure than of a
+    wide one, and matplotlib's constrained layout makes the room for it at
+    each size. Under a style that leaves it off, as matplotlib's own does,
+    `save` turns it on for the figure, which keeps it, if no layout was
+    chosen for that figure; `label_lines` says what counts as one chosen.
+    With a chosen one the margins are as it leaves them, and a text that
+    does not fit there is refused as above.
 
     `path` names the files without an extension. A final '.pdf' is dropped;
     the extension of any other format matplotlib saves to ('.png', '.pgf',
@@ -220,7 +228,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     path = _without_extension(Path(path))
     sizes = _sizes(targets, widths)
     w0, h0 = fig.get_size_inches()
-    _hold_layout(fig)   # before the fingerprint, which the engine is part of
+    # Before the fingerprint, which the layout engine is part of: one for a
+    # figure nobody chose a layout for, and for the rest the boxes they have.
+    _make_room(fig)
+    _hold_layout(fig)
     # Taken before any resizing, from the figure as the document left it. The
     # digest is read once, from the figure as handed over, so the companion
     # is the same whether or not the PDFs were current; nothing it holds
@@ -262,10 +273,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
                                  for p, kind, msg in hits)
                 raise RuntimeError(f'save: the figure fails the check at the {t} '
                                    f'size, no file written:\n{what}')
-            # The whole figure, not the tight box `setup` sets for other
-            # saves: that box crops to the drawn content and pads it, so
-            # each file would miss its target width by its own amount.
-            # There is nothing here for cropping to keep, since the check
+            # The whole figure, not the tight box that `setup`, and other
+            # styles, set for other saves: that box crops to the drawn
+            # content and pads it, so each file would miss its target width
+            # by its own amount. There is nothing here for cropping to keep, since the check
             # above refuses text past the figure's edge. Passing
             # bbox_inches=None would not do: savefig reads None as the
             # rcParam. A file already current is left as it is.

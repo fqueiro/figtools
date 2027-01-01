@@ -8,10 +8,19 @@ import numpy as np
 from matplotlib.transforms import AffineDeltaTransform, Bbox
 
 from . import _engine
-from ._engine import _defer, _may_move, _set_lim, _stretched
+from ._engine import (
+    _defer,
+    _make_room,
+    _may_move,
+    _set_lim,
+    _stretched,
+    _styled,
+    _whole_figure,
+)
 from ._measure import (
     _away,
     _dot_reach,
+    _frame_reach,
     _from_data,
     _has_place,
     _hits,
@@ -124,6 +133,26 @@ def _starts(at, near, side, extra, white):
     return [max(s for s, other in zip(starts, at) if abs(other - here) < 1e-6) for here in at]
 
 
+def _past_frame(panel, starts, widths, side):
+    """Where the labels start when the panel has a frame, or tick marks, on
+    the side labelled, which the package's own style draws none of: at their
+    `starts` when they have room before it, and `_FRAME_GAP` past it when they
+    would be printed across it or against it. Labels that start together do
+    so still."""
+    reach = _frame_reach(panel.ax, side, panel.renderer)
+    if reach is None:
+        return starts
+    across = panel.ax.get_window_extent().width
+    gap = panel.renderer.points_to_pixels(_FRAME_GAP) / across
+    past = 1 + reach / across + gap
+    if side == 'left':   # the mirror image
+        past = 1 - past
+        met = {s for s, w in zip(starts, widths) if s > past and s - w < gap}
+    else:
+        met = {s for s, w in zip(starts, widths) if s < past and s + w > 1 - gap}
+    return [past if s in met else s for s in starts]
+
+
 def _past_bars(panel, ends, sizes, side, others=()):
     """Where the labels of lines that end at `ends` belong, in fractions of
     the panel width: there, or at the outer edge of the last bar for lines
@@ -211,9 +240,10 @@ def _refuse_placeless(ax, names, ends, side):
                     + ('positive value' if scale == 'log' else 'value that has one'))
 
 
-def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=None):
+def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=None, framed=False):
     """Position every direct label on one `side` of `ax`, at the `ends` of
-    the lines `names` or all at `x`; return whether anything moved.
+    the lines `names` or all at `x`; return whether anything moved. With
+    `framed` they keep clear of the panel's frame (`_past_frame`).
 
     Two things have to be true of a finished label: it does not sit on another
     label, and it does not sit on a plotted line. Both are properties of the
@@ -241,10 +271,16 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
                 rewrapped = True
     # The gap between a line's end and its label is measured on screen, so
     # where the label stands in the data follows the limits.
-    at = (_past_bars(panel, [(float(u), float(v)) for u, v in anchors], [panel.box(a).size for a in anns], side, panel.taken(fixed))
+    sizes = [panel.box(a).size for a in anns]
+    at = (_past_bars(panel, [(float(u), float(v)) for u, v in anchors], sizes, side, panel.taken(fixed))
           if x is None else [_x_frac(ax, x)] * len(anchors))
     near = [drawn[~_away(middles, a)] for a in anchors]
-    for ann, start in zip(anns, _starts(at, near, side, extra, white=2 / panel_size[0])):
+    starts = _starts(at, near, side, extra, white=2 / panel_size[0])
+    hops = np.zeros(len(starts))   # how far past its place the frame sends each, in points
+    if framed and x is None:
+        past = _past_frame(panel, starts, [w for w, _ in sizes], side)
+        hops, starts = np.abs(np.subtract(past, starts)) * panel_size[0], past
+    for ann, start in zip(anns, starts):
         px, py = ann.get_position()
         if abs(_x_frac(ax, px) - start) > 1e-6:
             ann.set_position((_x_at(ax, start), py))
@@ -264,13 +300,14 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
     # belongs to the margin group and is spread against the rest of it; one
     # stopping earlier is labelled where it actually ends, since dragging it
     # to the margin would strand it in the middle of the data. On the left,
-    # the same holds of the series' starts.
+    # the same holds of the series' starts. One sent past the panel's frame
+    # stands in the margin whatever its line does.
     if side == 'right':
         xmax = max(xf)
-        at_edge = [i for i, v in enumerate(xf) if v >= xmax - 0.1]
+        at_edge = [i for i, v in enumerate(xf) if v >= xmax - 0.1 or hops[i]]
     else:
         xmin = min(xf)
-        at_edge = [i for i, v in enumerate(xf) if v <= xmin + 0.1]
+        at_edge = [i for i, v in enumerate(xf) if v <= xmin + 0.1 or hops[i]]
 
     # The separation that actually clears two labels is the height of half of
     # each, which is measurable; `gap` only raises that floor. Deriving it
@@ -361,7 +398,8 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
         # word's colour and the ladder's order already carry the pairing,
         # and a threshold under a label height would sprout stubs on labels
         # still level with their lines.
-        show = abs(final[i] - anchors[i][1]) > 1.5 * heights[i]
+        show = (abs(final[i] - anchors[i][1]) > 1.5 * heights[i]
+                or bool(hops[i] > 1.5 * heights[i] * panel_size[1]))
         # It stops short of the line's end, and of the marker there.
         mine = np.abs(middles - anchors[i]).max(axis=1, initial=0) < 1e-6
         short = max(3.0, ((middles - drawn[:, :2])[mine] * panel_size).max(initial=0) + 1)
@@ -382,6 +420,11 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
 # gets the same pad and gap as a linear one.
 _END_PAD = 0.012
 _LABEL_GAP = 0.018
+
+
+# How far a label stands off the panel's frame, or the tick marks on it, in
+# points: about the room between two letters and a word's space.
+_FRAME_GAP = 3
 
 
 def _widened_by_hand(ax):
@@ -635,7 +678,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     finite point when x runs left to right, its first on an inverted
     axis), hanging in the figure margin beyond the panel: the panel stays
     the data region, the grid stops with the data, and the layout engine
-    reserves the space the labels need (see `setup`). While the x-axis is
+    reserves the space the labels need (below). While the x-axis is
     still autoscaling the panel is ended a hair past the data, whatever they
     are drawn as (lines, points, bars, bands), and past the whole of a marker
     there, since autoscale's own padding would leave the labels straddling
@@ -644,7 +687,22 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     the x-axis end at the data of the longest. The gap between a line end and
     its label is a fixed share of the panel width on screen, on a log axis as
     on a linear one, or what it takes to clear the marker there, or the whole
-    of the last bar for a line that ends at it.
+    of the last bar for a line that ends at it. Under a style that draws a
+    frame or tick marks on that side, a label that would meet them starts
+    past them, with a hairline leader when that takes it well off its line.
+
+    The space in the margin is made by matplotlib's constrained layout,
+    which `setup` turns on for every figure. Under another style this call
+    turns it on, for its figure alone, if no layout was chosen for that
+    figure. One that was is left as it is: another engine, such as 'tight';
+    none, by `layout='none'` as the figure is created; an axes box placed by
+    hand (`fig.add_axes`, `ax.set_position`); margins set by hand
+    (`subplots_adjust`, or `left` and the like in `gridspec_kw`). The labels
+    then have the margin there is, and `collisions` reports one that runs
+    off the figure. Once the layout is on, `subplots_adjust` warns and
+    changes nothing, so set margins before this call. Matplotlib keeps no
+    record of `layout='none'` for a figure made without pyplot, or before
+    the package was imported: place the boxes of such a figure by hand too.
 
     Labels are spread apart by the measured heights of each two neighbours,
     so one on three lines sets none but those beside it apart, and moved
@@ -812,6 +870,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     # to autoscale: placement re-solves from the data anchors at every draw,
     # so a rule or a sibling panel's series added later just widens it.
     fixed = _settled_texts(ax)
+    _make_room(_whole_figure(ax))
 
     ax._figtools_labelled = (*sides, side)
     out = 1 if side == 'right' else -1
@@ -842,6 +901,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         ann._figtools_text = ann.get_text()
         anns.append(ann)
 
+    # Settled here, as the sizes and colours are, since the figure may be drawn
+    # once other settings are in force, as after a `style` block.
     _defer(ax, partial(_place, ax=ax, anns=anns, names=names, ends=ends, fixed=fixed, gap=gap,
-                       wrap=wrap, side=side, x=x))
+                       wrap=wrap, side=side, x=x, framed=not _styled()))
     return _Drawn(anns)

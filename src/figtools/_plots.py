@@ -9,10 +9,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import ArrayLike
 
-from ._engine import _may_move, _set_lim
+from ._engine import _make_room, _may_move, _set_lim, _styled, _whole_figure
 from ._measure import _data_lines, _in_units
 from ._rules import refcurve
-from ._style import GREY, PALETTE, _Drawn, _text_size, grid_axis
+from ._style import _Drawn, _grey, _has_grid, _series_color, _text_size, grid_axis
 
 
 def _numbers(v, what):
@@ -76,7 +76,12 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
     collapses to one mark where the two measurements agree.
 
     `color` is one colour for every row (anything matplotlib reads as a
-    colour, an RGB tuple included) or a sequence of one per row.
+    colour, an RGB tuple included) or a sequence of one per row; left out, it
+    is the first of the style in force.
+
+    The grid, where the style draws one, is kept to the axis of the values.
+    The names stand in the left margin, where the layout engine makes room
+    for them, turned on and left alone as `label_lines` says.
 
     Returns the interval or stem collection, when either is drawn, followed
     by the markers.
@@ -87,7 +92,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
                          f'{len(values)} values; pass one label per row')
     # `color` may be one colour for every row or one per row; a per-row list
     # has to be reordered alongside the values when sorting.
-    color = PALETTE[0] if color is None else color
+    color = _series_color() if color is None else color
     colors = ([color] * len(values) if mpl.colors.is_color_like(color)
               else list(color))
     if len(colors) != len(values):
@@ -126,7 +131,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
         drawn.append(ax.hlines(y, lo, hi, color=colors, lw=1.4, alpha=0.85,
                                zorder=2))
     elif stem:
-        drawn.append(ax.hlines(y, baseline, values, color=GREY['grid'],
+        drawn.append(ax.hlines(y, baseline, values, color=_grey(ax, 'grid'),
                                lw=1.2, zorder=1))
         drawn[-1]._figtools_stem = True   # furniture, which the digest leaves out
     drawn.append(ax.scatter(values, y, color=colors, s=markersize ** 2,
@@ -135,7 +140,9 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
     ax.set_yticks(y, labels)
     if _may_move(ax, 'y'):   # rows fill the panel, unless the caller set it
         _set_lim(ax, 'y', -0.7, len(values) - 0.3, auto=False)
-    grid_axis(ax, 'x')
+    if _styled() or _has_grid(ax.xaxis, ax.yaxis):
+        grid_axis(ax, 'x')
+    _make_room(_whole_figure(ax))
     return drawn
 
 
@@ -271,17 +278,18 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     are overlapping observations, which the figure is supposed to show
     (`collisions` lets them overlap one another for the same reason, but
     reports any other label over a name). Use `label_points` when the marks
-    should stay dots and the names annotate them.
+    should stay dots and the names annotate them. Where the style draws a
+    frame, `ax.margins(0.1)` keeps the outermost names inside it.
 
     `fit` draws the OLS line through the observations as a background
     reference curve (`refcurve`); `note` writes N and that fit's R² in the
     top-left corner, at the running text size. Both describe a straight line
     in the values given, so on an axis that is not linear they are an error:
     pass the logs on a linear axis instead. The names print two points below
-    the running size, as `label_points` does. `color` is one colour for every name (anything
-    matplotlib reads as a colour, an RGB tuple included) or a sequence of
-    one per name. `x` and `y` may hold dates, and without a fit or a note
-    names too.
+    the running size, as `label_points` does. `color` is one colour for every
+    name (anything matplotlib reads as a colour, an RGB tuple included) or a
+    sequence of one per name; left out, it is the first of the style in
+    force. `x` and `y` may hold dates, and without a fit or a note names too.
 
     Returns the names, followed by the fit line and the note when drawn.
     """
@@ -290,7 +298,7 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     if not (len(x) == len(y) == len(labels)):
         raise ValueError(f'label_scatter: {len(x)} x, {len(y)} y, '
                          f'{len(labels)} labels')
-    color = PALETTE[0] if color is None else color
+    color = _series_color() if color is None else color
     colors = ([color] * len(labels) if mpl.colors.is_color_like(color)
               else list(color))
     if len(colors) != len(labels):
@@ -324,7 +332,7 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
             drawn.append(ax.annotate(
                 f'N = {len(x)}   R² = {r2:.2f}', xy=(0.02, 0.97),
                 xycoords='axes fraction', ha='left', va='top',
-                color=GREY['text'], fontsize=_text_size()))
+                color=_grey(ax, 'text'), fontsize=_text_size()))
             drawn[-1]._figtools_fit = 'label_scatter'
     return drawn
 
@@ -428,7 +436,7 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
     count = np.bincount(cell)
     xm = np.bincount(cell, weights=x) / count
     ym = np.bincount(cell, weights=y) / count
-    ax.scatter(xm, ym, color=PALETTE[0] if color is None else color,
+    ax.scatter(xm, ym, color=_series_color() if color is None else color,
                s=5.5 ** 2, zorder=2)
     slope = None
     if fit:
@@ -450,7 +458,13 @@ def panels(n=2, aspect=0.68, width=None, **kw):
     row from the running figure width keeps a pair the same width as a
     single figure, each panel proportionally narrower, rather than letting
     matplotlib pick something unrelated to the document. `aspect` is each
-    panel's height over its own width.
+    panel's height over its own width. Keywords pass to `plt.subplots`.
+
+    The row has matplotlib's constrained layout, which makes room for what
+    stands between the panels and below them, unless the settings in force or
+    a keyword, such as `layout='none'`, say otherwise.
     """
     w = float(plt.rcParams['figure.figsize'][0]) if width is None else width
-    return plt.subplots(1, n, figsize=(w, w / n * aspect), **kw)
+    fig, axes = plt.subplots(1, n, figsize=(w, w / n * aspect), **kw)
+    _make_room(fig)
+    return fig, axes

@@ -27,8 +27,8 @@ CI runs the suite three ways: with the lock file on Python 3.14 on Linux, Window
 ## Code
 
 - `src/figtools/__init__.py` holds the public names alone. Under it, each module says in its first lines what it holds:
-  - `_style.py`: the palette, the type sizes, the ticks, `setup` and `style`.
-  - `_measure.py`: what a drawn panel holds. Its `_Panel` reads the lines, strokes, shapes, markers, boxed texts and insets a label keeps clear of, those of its axes and of any laid over them, once for all the placers and the check. A new kind of thing to keep clear of is read there, and has no effect until each placer and the check ask for it. `_engine.py`: the placing of labels again at every draw, and the axis limits it may move. Neither imports another module of the package.
+  - `_style.py`: the package's own style (the palette, the type sizes, the ticks, `setup` and `style`), what a helper takes from any other (`_text_size`, `_grey`, `_series_color`), the choice of the digest, and the hook that notes each figure's creation.
+  - `_measure.py`: what a drawn panel holds. Its `_Panel` reads the lines, strokes, shapes, markers, boxed texts and insets a label keeps clear of, those of its axes and of any laid over them, once for all the placers and the check. A new kind of thing to keep clear of is read there, and has no effect until each placer and the check ask for it. `_engine.py`: the placing of labels again at every draw, the axis limits it may move, and the layout that makes room for them (`_make_room`). Neither imports another module of the package.
   - `_label_lines.py`, `_label_inside.py`, `_label_points.py` (`key` and `label_last` too), `_label_area.py`, `_rules.py` (`refline`, `shade`, `refcurve`): a way of placing labels each. They do not call one another: each solves a different problem, and one solver for all would move labels in figures already published.
   - `_plots.py`: the kinds of plot. `_check.py`: `collisions`.
   - `_save.py`: `save`, on `_fingerprint.py` (whether a file is current) and `_origin.py` (where in the code a figure was made).
@@ -36,7 +36,7 @@ CI runs the suite three ways: with the lock file on Python 3.14 on Linux, Window
 - Imports go one way, which `tests/test_layout.py` checks. `_style._digest_on` and `_engine._reached` change while the package runs, so read them through their modules: a name imported from either keeps the value it had.
 - Strings in single quotes. Comments give the reason for the code. Docstrings describe what the code does now, with no history.
 - Label placement is measured. A change to the placement must keep `collisions` honest, and a new helper that draws text either takes part in the placement or is exempted from the check with its reason stated.
-- A helper never sets a font size of its own: it resolves sizes through `_text_size()`, so that every text follows `setup(base=...)`.
+- A helper works under any matplotlib style, and takes from the one in force what it would otherwise fix: sizes through `_text_size()`, greys through `_grey()`, a series' colour through `_series_color()`, and room in the margins through `_make_room()`. Under the package's own style (`_styled()`) each gives what `setup` set, whatever the background, so its figures stay as they are. `tests/test_any_style.py` draws a figure with each helper under five styles; a new helper gets one there.
 - A drawing helper returns what it drew in a `_Drawn` list, which a notebook displays as nothing.
 
 ## The gallery

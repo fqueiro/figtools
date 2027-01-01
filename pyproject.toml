@@ -1,7 +1,7 @@
 [project]
 name = "figtools"
 version = "0.15.0"
-description = "Matplotlib for research figures: each figure records the line of code that drew it, and its changes show in git as a diff of the values it plots. Direct labels place themselves, overlapping text is refused, and the style is inspired by Kieran Healy's Data Visualization."
+description = "Matplotlib for research figures: each figure records the line of code that drew it, and its changes show in git as a diff of the values it plots. Direct labels place themselves, and overlapping text is refused. Works with your matplotlib style, or with its own, inspired by Kieran Healy's Data Visualization."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

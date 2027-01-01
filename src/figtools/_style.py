@@ -1,4 +1,10 @@
-"""The style: palette, type sizes, ticks, and what `setup` and `style` turn on."""
+"""The package's own style, and what a helper takes from any other.
+
+The palette, the greys, the type sizes and the ticks, which `setup` and
+`style` turn on; the size, the greys and the colour a helper draws in, read
+from the style in force; the choice of whether companions hold their
+figure's digest; and the hook that notes where each figure is created.
+"""
 
 import contextlib
 import gc
@@ -11,15 +17,21 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ._engine import _LAYOUT_HOOK
+from ._engine import _LAYOUT_HOOK, _note_layout, _styled
+from ._measure import _background, _same_place
 from ._origin import _note_creation
 
 __version__ = importlib.metadata.version('figtools')
 
 
 # Neutral greys for non-data ink. Nothing structural is drawn in a palette
-# colour, so colour always means "this is a data series".
+# colour, so colour always means "this is a data series". They are for a
+# white background; `_grey` gives those for another.
 GREY = {'rule': '0.45', 'grid': '0.88', 'text': '0.35', 'shade': '0.93'}
+
+
+# The greys as the package has them, to tell an entry its user changed.
+_OWN_GREY = dict(GREY)
 
 
 # Fixed categorical colour order (Paul Tol's vibrant scheme, CVD-safe): seven
@@ -56,15 +68,19 @@ _CREATION_HOOK = f'{__name__}:_on_creation'
 
 def _on_creation(fig):
     """Take note of a figure pyplot is creating: where in the code, for its
-    companion's `created:` line, and that the digest is off, if it is."""
+    companion's `created:` line, whether it is to have no layout engine, and
+    that the digest is off, if it is."""
     if not _digest_on:
         _keep_values_out(fig)
     # Run for every figure of the process, most of which may have nothing to
     # do with the package, so an error here must not stop one from being
     # drawn. What could not be noted is left out: a figure with no note of
     # where it was created has no `created:` line, as `save` says.
+    frame = sys._getframe(1)
     with contextlib.suppress(Exception):
-        _note_creation(fig, sys._getframe(1))
+        _note_layout(fig, frame)
+    with contextlib.suppress(Exception):
+        _note_creation(fig, frame)
 
 
 def _arm_creation_hook():
@@ -174,14 +190,53 @@ def _merged(defaults, kw, cls):
 
 
 def _text_size():
-    """The running text size (ticks, labels, annotations), from the live
-    rcParams, so helper defaults track whatever `setup(base=...)` set."""
+    """The running text size, that of the tick labels, in points: from the
+    live rcParams, so that what the helpers write follows the style in force,
+    `setup(base=...)` or any other. One given as a word ('medium'), as
+    matplotlib's own is, is a share of `font.size`."""
     size = mpl.rcParams['xtick.labelsize']
-    try:
-        return float(size)
-    except (TypeError, ValueError):
-        raise RuntimeError('figtools helpers need setup() to have run '
-                           f'(tick label size is {size!r})') from None
+    return float(mpl.font_manager.FontProperties(size=size).get_size_in_points())
+
+
+def _on_dark(background):
+    """Whether a background, as `_background` gives it, is nearer black than
+    white to the eye, which sees more light in green than in red or blue."""
+    return bool(background @ (0.299, 0.587, 0.114) < 0.5)
+
+
+def _grey(ax, name):
+    """The entry of `GREY` under `name`, as it is to be drawn on `ax`.
+
+    The entries are for a white panel, each a share of the way from white to
+    black. On another panel it is that share of the way from the panel's
+    colour to black, and from a dark one to white, so that a shaded period
+    shows on a grey panel and a rule's name reads on a black one. An entry is
+    drawn as it stands under the package's own style, which is a white one,
+    and where its user has changed it."""
+    grey = GREY[name]
+    if _styled() or grey != _OWN_GREY[name]:
+        return grey
+    back = _background(_same_place(ax))
+    if (back == 1).all():
+        return grey
+    share, end = 1 - float(grey), 0.0
+    if _on_dark(back):
+        # A little more, above all for the faintest: screens and projectors
+        # show less between two dark tones than between two light ones.
+        share, end = share ** 0.8, 1.0
+    return mpl.colors.to_hex(back + (end - back) * share)
+
+
+def _ink(ax):
+    """The colour of words on `ax` that belong to no series: black, or white
+    on a dark panel. Black under the package's own style, as in `_grey`."""
+    return 'white' if not _styled() and _on_dark(_background(_same_place(ax))) else 'black'
+
+
+def _series_color():
+    """The colour of a single series whose caller names none: the first of
+    the style in force, which for the package's own is the palette's."""
+    return PALETTE[0] if _styled() else mpl.colors.to_hex('C0')
 
 
 def _whole(a):
@@ -376,7 +431,14 @@ def _start_inline_backend():
 
 
 def setup(base=BASE_SIZE, digest=True):
-    """Apply the figure style. Call once per document.
+    """Apply the package's own style, inspired by Kieran Healy's *Data
+    Visualization*. Call once per document, before any figure.
+
+    Nothing else in the package needs it: without it the helpers, the check
+    and `save` work under whatever style is in force, matplotlib's default,
+    one of `plt.style.use` or settings of your own, and take their type size,
+    greys and colours from it. What is described here is this style's alone,
+    the ticks and the missing outlines below included.
 
     `base` is the one typographic parameter. Titles and axis labels, those
     of the whole figure included, are set at `base`; ticks, line labels, key
@@ -400,8 +462,8 @@ def setup(base=BASE_SIZE, digest=True):
     holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
     scatter included, so pass `digest=False` before creating figures of
-    confidential data (`set_digest(False)` under another style). A figure
-    created while it is off is saved without its values, also after a later `setup` or outside the `style` block that drew
+    confidential data (`set_digest(False)` under another style). A figure created while it is off is saved without its
+    values, also after a later `setup` or outside the `style` block that drew
     it, and so is one created before and given anything then: a series, in an
     inset too, other data for a line, a title, a name on a tick. It may be
     closed by then, as a notebook closes each figure it has shown. A figure
@@ -418,11 +480,17 @@ def setup(base=BASE_SIZE, digest=True):
     PNG alone.
 
     The effects reach the whole process, not only the figures the calling
-    code draws: the rcParams change globally, and matplotlib's linear scale is
-    replaced by one that refuses fractional ticks on whole-number data (see
-    `_WholeNumberLocator`), and every axes any library creates afterwards
-    gets it. `style` applies the same inside a `with` block and undoes it on
-    leaving.
+    code draws: the rcParams change globally, constrained layout among them,
+    which makes the room the labels in the margins need; and matplotlib's
+    linear scale is replaced by one that refuses fractional ticks on
+    whole-number data (see `_WholeNumberLocator`), and every axes any library
+    creates afterwards gets it. `style` applies the same inside a `with`
+    block and undoes it on leaving.
+
+    The greys and the palette are made for a white background. Under this
+    style they are drawn as they stand on any other, such as that of
+    `plt.style.use('dark_background')` or a panel coloured by hand; for
+    figures on a dark ground leave the style out.
     """
     if not isinstance(digest, bool):
         raise TypeError(f'setup: digest must be True or False, not {digest!r}')
@@ -576,10 +644,28 @@ def style(base=BASE_SIZE, digest=None):
 
 
 def grid_axis(ax, axis):
-    """Draw the grid on `axis` only ('x', 'y' or 'both')."""
+    """Draw the grid on `axis` only ('x', 'y' or 'both'): the light one of
+    `setup` under the package's own style, and under another that style's,
+    with its colour and dashes."""
     if axis not in ('x', 'y', 'both'):
         raise ValueError(f"grid_axis: axis must be 'x', 'y' or 'both', "
                          f'not {axis!r}')
     ax.grid(False)
-    ax.grid(True, axis=axis, color=GREY['grid'], linewidth=0.6, alpha=1.0)
-    ax.set_axisbelow(True)
+    if _styled():
+        ax.grid(True, axis=axis, color=GREY['grid'], linewidth=0.6, alpha=1.0)
+        ax.set_axisbelow(True)
+    else:
+        ax.grid(True, axis=axis)
+
+
+def _has_grid(*axes):
+    """Whether one of the axes given, an x-axis or a y-axis, draws its grid."""
+    return any(axis.get_tick_params().get('gridOn') for axis in axes)
+
+
+def _rule_layer(axis):
+    """The `zorder` of a reference rule at a value of `axis`: behind the data
+    and, under a style other than the package's own, over the grid lines of
+    that axis, one of which would hide a rule drawn at the same value."""
+    under = 0.5
+    return under if _styled() or not _has_grid(axis) else max(under, axis.get_zorder()) + 0.01
