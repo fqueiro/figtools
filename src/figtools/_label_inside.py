@@ -117,8 +117,17 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
     both, as (2004, 'below'). The distance to the line stays automatic. A
     name given an x may stand on a rule, as near to another line as to its
     own or, where the place is tight, nearer its line than the least above,
-    since the author has looked, but not over anything `collisions` measures. `texts` overrides the names, one per line in the order
-    plotted.
+    since the author has looked, but not over anything `collisions` measures.
+
+    Curves that overlap, such as the densities of two groups, have their
+    level stretches in the tails, so a name may go out there, beside its own
+    line but under the other's hump. Put each over its own peak, by the x of
+    the two:
+
+        ft.label_lines_inside(ax, at={'Treated': (-0.8, 'above'),
+                                      'Control': (0.8, 'above')})
+
+    `texts` overrides the names, one per line in the order plotted.
 
     Returns the names.
     """
