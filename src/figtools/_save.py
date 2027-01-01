@@ -1,5 +1,6 @@
 """Writing a figure at the size of each destination, with its companion: `save`."""
 
+import io
 from pathlib import Path
 
 import matplotlib as mpl
@@ -11,11 +12,11 @@ from ._engine import _draw_quietly, _hold_layout, _writing
 from ._fingerprint import (
     _FINGERPRINT_KEY,
     _figure_fingerprint,
-    _mark_current,
     _pdf_key,
     _png_key,
     _stored_key,
     _stored_png_key,
+    _with_fingerprint,
     _write_context,
 )
 from ._origin import _caller, _created, _recorded_path, _resolve
@@ -95,9 +96,11 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     figure's aspect ratio. The figure is re-rendered at that size, letting
     the deferred label placement re-solve for it, and written whole rather
     than cropped to its content, so figures built alike come out the same
-    size. `save` refuses to write any variant whose labels collide or whose
-    text runs off the figure: a bad figure on disk outlives the session
-    that could have noticed it. The figure is restored to its on-screen size
+    size. `save` refuses a figure whose labels collide or whose text runs
+    off it at any of the sizes: a bad figure on disk outlives the session
+    that could have noticed it. It then writes none of the files, so those
+    of an earlier call stay as they were, in step with one another and with
+    their companion. The figure is restored to its on-screen size
     afterwards.
 
     `path` names the files without an extension. A final '.pdf' is dropped;
@@ -155,11 +158,12 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     pyplot, has no such line, nor has one whose place is not known for
     certain.
 
-    The companion is written on every call, through a temporary file, and
-    only when its text differs from what the file holds other than in the
-    line numbers of the call and of the creation, so rerunning unchanged
-    code leaves it as it is, and so does code moved within its file: its
-    lines are where the code was when the figure last changed.
+    The companion is written on every call that succeeds, through a
+    temporary file, and only when its text differs from what the file holds
+    other than in the line numbers of the call and of the creation, so
+    rerunning unchanged code leaves it as it is, and so does code moved
+    within its file: its lines are where the code was when the figure last
+    changed.
 
     Each PDF carries, in its document catalog, which the LaTeX engines do
     not copy into a document that includes it, a fingerprint of what it was
@@ -214,6 +218,7 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     creator = _resolve(_created.get(fig))
     described = _digest.describe(fig) if keep_digest else None
     written, files = [], []
+    drawn = []   # each file to write and its bytes, written once every size has passed
     resized = False
     try:
         for t, w in sizes:
@@ -242,30 +247,32 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
                 what = '\n'.join(f'  panel {p} {kind:12} {msg}'
                                  for p, kind, msg in hits)
                 raise RuntimeError(f'save: labels overlap or text runs off '
-                                   f'the figure at the {t} size, nothing '
-                                   f'written for it:\n{what}')
+                                   f'the figure at the {t} size, no file '
+                                   f'written:\n{what}')
             # The whole figure, not the tight box `setup` sets for other
             # saves: that box crops to the drawn content and pads it, so
             # each file would miss its target width by its own amount.
             # There is nothing here for cropping to keep, since the check
             # above refuses text past the figure's edge. Passing
             # bbox_inches=None would not do: savefig reads None as the
-            # rcParam. A file already current is left as it is; the PNG,
-            # which carries its fingerprint as it is written, goes first.
+            # rcParam. A file already current is left as it is.
             # The labels are held where the check above placed them (see
             # `_on_draw`), so the files show what passed.
             _writing.add(fig)
             try:
                 with mpl.rc_context({'savefig.bbox': 'standard'}):
                     if not image_current:
-                        fig.savefig(image, dpi=png, metadata=(
+                        data = io.BytesIO()
+                        fig.savefig(data, format='png', dpi=png, metadata=(
                             {_FINGERPRINT_KEY: image_key} if image_key else None))
+                        drawn.append((image, data.getvalue()))
                     if not pdf_current:
-                        fig.savefig(out)
+                        data = io.BytesIO()
+                        fig.savefig(data, format='pdf')
+                        drawn.append((out, _with_fingerprint(data.getvalue(), key) if key
+                                      else data.getvalue()))
             finally:
                 _writing.discard(fig)
-            if key and not pdf_current:
-                _mark_current(out, key)
             written += outs
     finally:
         # A figure every target found current was never resized or drawn
@@ -273,6 +280,11 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
         if resized:
             fig.set_size_inches(w0, h0)
             _draw_quietly(fig)
+    for file, _ in drawn:   # one a viewer holds open raises here, before any is written
+        if file.exists():
+            file.open('r+b').close()
+    for file, data in drawn:
+        file.write_bytes(data)
     record = f'{source}:{caller[1]}' if source else None
     created = (f'{_recorded_path(creator[0], path.parent)}:{creator[1]}'
                if creator else None)

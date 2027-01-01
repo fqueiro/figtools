@@ -2200,12 +2200,12 @@ def test_the_fingerprint_goes_in_by_an_incremental_update_any_reader_takes(tmp_p
     with matplotlib.rc_context({'savefig.bbox': 'standard'}):
         fig.savefig(plain)
     original = plain.read_bytes()
-    _fingerprint._mark_current(plain, 'ab' * 32)
-    data = plain.read_bytes()
+    data = _fingerprint._with_fingerprint(original, 'ab' * 32)
+    plain.write_bytes(data)
     assert data.startswith(original) and data.endswith(b'%%EOF\n')
     assert _fingerprint._stored_key(plain) == 'ab' * 32
     with pytest.raises(ValueError, match='already carries'):
-        _fingerprint._mark_current(plain, 'cd' * 32)
+        _fingerprint._with_fingerprint(data, 'cd' * 32)
     if shutil.which('qpdf'):
         check = subprocess.run(['qpdf', '--check', str(plain)], capture_output=True,
                                text=True, check=False)
@@ -3945,6 +3945,82 @@ def test_a_current_png_is_left_and_a_missing_or_coarser_one_written(tmp_path):
     sharper = run(300)
     assert sharper['fig.pdf'] == first['fig.pdf']
     assert abs(_png_size(tmp_path / 'fig.png')[0] - 5.9 * 300) <= 1
+
+
+def test_a_png_cut_short_is_written_again(tmp_path):
+    """Its fingerprint stands before the image data, so a file that a crash
+    or a full disk cut off later still carries it."""
+    ft.setup()
+
+    def run():
+        fig = _labelled_figure()
+        ft.save(fig, tmp_path / 'fig', targets=('paper',), png=150)
+        plt.close(fig)
+        return (tmp_path / 'fig.png').read_bytes()
+
+    whole = run()
+    for left in (0, 60, whole.index(b'IDAT'), len(whole) // 2, len(whole) - 12, len(whole) - 1):
+        for tail in (b'', b'\0' * (len(whole) - left)):
+            (tmp_path / 'fig.png').write_bytes(whole[:left] + tail)
+            assert run() == whole
+
+
+def _narrow_title(last, title='A title that fits the width of the paper but never that of a slide'):
+    """A figure that passes the check at the paper's width and not at the slide's."""
+    fig, ax = plt.subplots(figsize=(5, 4))
+    ax.plot([2008, 2009, 2010], [1, 2, last], label='a')
+    ft.label_lines(ax)
+    ax.set_title(title)
+    return fig
+
+
+def _contents(folder):
+    return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize('before', [True, False])
+def test_save_writes_no_file_when_a_later_size_is_refused(tmp_path, before):
+    """Otherwise the new paper PDF stood beside the old slide and the old
+    record of the values, and no later call put them in step."""
+    ft.setup()
+    if before:
+        ft.save(_narrow_title(3, 'short'), tmp_path / 'fig', png=100)
+    files = _contents(tmp_path)
+    fig = _narrow_title(6)
+    fig.canvas.draw()
+    labels = [(t.get_text(), t.xy) for t in fig.axes[0].texts]
+    with pytest.raises(RuntimeError, match='at the slides size, no file written'):
+        ft.save(fig, tmp_path / 'fig', png=100)
+    assert _contents(tmp_path) == files
+    assert tuple(fig.get_size_inches()) == (5, 4)
+    assert [(t.get_text(), t.xy) for t in fig.axes[0].texts] == labels
+    assert fig not in _engine._writing
+    # At the size it passes it is written, and run again is left as it is.
+    for _ in range(2):
+        plt.close('all')
+        ft.save(_narrow_title(6), tmp_path / 'fig', targets=('paper',), png=100)
+        files, last = _contents(tmp_path), files
+    assert files == last
+    assert '2010\t6' in _companion_text(tmp_path / 'fig')
+    plt.close('all')
+
+
+def test_save_writes_no_file_when_one_cannot_be_written(tmp_path):
+    """As a PDF a viewer holds open on Windows; a read-only file here, which
+    refuses a write on every system."""
+    ft.setup()
+    ft.save(_narrow_title(3, 'short'), tmp_path / 'fig')
+    files = _contents(tmp_path)
+    (tmp_path / 'fig_slides.pdf').chmod(0o444)
+    try:
+        if os.access(tmp_path / 'fig_slides.pdf', os.W_OK):
+            pytest.skip('this account writes read-only files')
+        with pytest.raises(PermissionError, match='fig_slides.pdf'):
+            ft.save(_narrow_title(6, 'short'), tmp_path / 'fig')
+    finally:
+        (tmp_path / 'fig_slides.pdf').chmod(0o644)
+    assert _contents(tmp_path) == files
+    plt.close('all')
 
 
 @pytest.mark.parametrize('png, error', [(True, TypeError), ('150', TypeError), (0, ValueError),

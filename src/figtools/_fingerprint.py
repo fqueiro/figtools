@@ -241,9 +241,9 @@ def _pdf_catalog(data):
     return trailer, number, generation, head.end(), _pdf_dict_end(data, head.end()), xref
 
 
-def _mark_current(pdf, key):
-    """Write the fingerprint `key` into the catalog of the PDF matplotlib
-    just wrote at `pdf`.
+def _with_fingerprint(data, key):
+    """The bytes `data` of a PDF matplotlib wrote, with the fingerprint `key`
+    in its catalog.
 
     matplotlib offers no way to add a key to the catalog, so this appends
     an incremental update, as the PDF standard provides for changing a file
@@ -251,11 +251,10 @@ def _mark_current(pdf, key):
     cross-reference table holding that one object, and a trailer pointing
     back to the table before it. Readers take the newest version.
     """
-    data = pdf.read_bytes()
     trailer, number, generation, start, end, xref = _pdf_catalog(data)
     catalog = data[start:end]
     if _FINGERPRINT_ENTRY.search(catalog):
-        raise ValueError(f'save: {pdf} already carries a fingerprint')
+        raise ValueError('save: the PDF already carries a fingerprint')
     catalog = (catalog[:-2].rstrip()
                + b' /%s (%s) >>' % (_FINGERPRINT_KEY.encode(), key.encode('ascii')))
     trailer = re.sub(rb'\s*/Prev\s+\d+', b'', trailer)
@@ -266,9 +265,8 @@ def _mark_current(pdf, key):
     # Each entry of the table is 20 bytes: offset, generation, `n`, and a
     # space before the newline that makes up the two-byte line end.
     table = b'xref\n%d 1\n%010d %05d n \n' % (number, offset, generation)
-    with open(pdf, 'ab') as f:
-        f.write(gap + obj + table + b'trailer\n' + trailer
-                + b'\nstartxref\n%d\n%%%%EOF\n' % (offset + len(obj)))
+    return (data + gap + obj + table + b'trailer\n' + trailer
+            + b'\nstartxref\n%d\n%%%%EOF\n' % (offset + len(obj)))
 
 
 def _stored_key(pdf):
@@ -297,18 +295,20 @@ def _png_key(key, dpi):
 
 
 _PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+_PNG_END = b'\0\0\0\0IEND\xaeB`\x82'   # its last chunk, whole
 
 
 def _stored_png_key(png):
     """The fingerprint a PNG written by `save` carries in a text chunk under
-    the PDF's key, or None for a file that is missing, is no PNG, carries
-    none or carries it more than once. The text chunks matplotlib writes
-    come before the image data, where the reading stops."""
+    the PDF's key, or None for a file that is missing, is no PNG, was cut
+    short as it was written, carries none or carries it more than once. The
+    text chunks matplotlib writes come before the image data, where the
+    reading stops, so they say nothing of whether the image is whole."""
     try:
         data = png.read_bytes()
     except FileNotFoundError:
         return None
-    if not data.startswith(_PNG_SIGNATURE):
+    if not (data.startswith(_PNG_SIGNATURE) and data.endswith(_PNG_END)):
         return None
     found, i = [], len(_PNG_SIGNATURE)
     while i + 8 <= len(data):
