@@ -108,8 +108,9 @@ def _inked(text, canvas):
 
 def _overlap(a, b, least):
     """Whether two blocks of letters have more than `least` pixels in common,
-    in more than one row and one column: letters that touch may share one,
-    text being drawn at whole pixels."""
+    in more than one row and one column, or not at the rim of both: letters
+    that touch may share one, text being drawn at whole pixels, and a minus
+    sign is one pixel high."""
     top, left = max(a[0], b[0]), max(a[1], b[1])
     bottom = min(a[0] + a[2].shape[0], b[0] + b[2].shape[0])
     right = min(a[1] + a[2].shape[1], b[1] + b[2].shape[1])
@@ -117,7 +118,38 @@ def _overlap(a, b, least):
         return False
     one, other = (m[top - r:bottom - r, left - c:right - c] for r, c, m in (a, b))
     both = one & other
-    return bool(both.sum() > least and min(both.any(axis=0).sum(), both.any(axis=1).sum()) > 1)
+    if both.sum() <= least:
+        return False
+    if min(both.any(axis=0).sum(), both.any(axis=1).sum()) > 1:
+        return True
+    deep = [_within(m)[top - r:bottom - r, left - c:right - c] for r, c, m in (a, b)]
+    return bool((both & (deep[0] | deep[1])).sum() > least)
+
+
+def _within(ink):
+    """The pixels of a block of letters with another on each of their four
+    sides."""
+    m = np.pad(ink, 1)
+    return ink & m[:-2, 1:-1] & m[2:, 1:-1] & m[1:-1, :-2] & m[1:-1, 2:]
+
+
+def _skyline(text, panel):
+    """The boxes a text's letters fill, a pixel wide each, from the foot of
+    the column to its top, in axes fraction. A column between two letters is
+    as tall as the two around it, so that an edge passing between two words
+    meets it."""
+    size = panel.ax.figure.figure.bbox.size
+    canvas = RendererAgg(*size, panel.ax.figure.dpi)
+    top, left, ink = _inked(text, canvas)
+    full = np.flatnonzero(ink.any(axis=0))
+    if not len(full):
+        return []
+    column = np.arange(ink.shape[1])
+    before, after = full[np.searchsorted(full, column, side='right') - 1], full[np.searchsorted(full, column)]
+    first, last = ink.argmax(axis=0), ink.shape[0] - ink[::-1].argmax(axis=0)   # rows from the top
+    high = canvas.height - top - np.minimum(first[before], first[after])
+    low = canvas.height - top - np.maximum(last[before], last[after])
+    return [Bbox(panel.inv.transform([(left + c, low[c]), (left + c + 1, high[c])])) for c in column]
 
 
 # The least room between two words on one line, in type sizes: half a space.
@@ -352,10 +384,19 @@ def _over_shapes_and_markers(labels, panel, pad):
     for b in labels:
         if b.mark:
             continue
-        box = _pad_box(b.box, pad)
+        box, letters = _pad_box(b.box, pad), None
         for shape in panel.shapes + (panel.layers if b.area else []):
-            if (b.home is None or not _holds(shape, b.home)) and _meets(box, shape):
-                yield 'label/shape', f'{b.text!r} across the edge of the {shape.name!r} shape'
+            if (b.home is not None and _holds(shape, b.home)) or not _meets(box, shape):
+                continue
+            # The box keeps room under the digits for a comma's tail, which a
+            # value written a few points above its bar does not fill. What
+            # has a frame fills it, and an area's name needs its room.
+            if b.artist is not None and not b.area and b.artist.get_bbox_patch() is None:
+                if letters is None:
+                    letters = [_pad_box(c, pad) for c in _skyline(b.artist, panel)]
+                if not any(_meets(c, shape) for c in letters):
+                    continue
+            yield 'label/shape', f'{b.text!r} across the edge of the {shape.name!r} shape'
         inside = Bbox.intersection(box, Bbox.unit())
         for dots in panel.markers:
             seen = inside if dots.clipped else box
@@ -403,11 +444,13 @@ def collisions(fig, pad=0.004):
     area's name (`label_area`) belongs wholly inside its area, so it has no
     such allowance, and to it alone each layer of a filled contour map
     (`contourf`) is a shape; to other labels the layers are a field of
-    colour, as heatmap cells are. Shaded spans (`shade`, `axvspan`) are
-    furniture a label may cross, as reference rules are, and strokes whose
-    ends are measured by the panel. Markers, of a scatter or of a line, are
-    measured at their drawn size, with the same allowance near a label's own
-    anchor as lines.
+    colour, as heatmap cells are. Where a label's box meets the edge of a
+    shape its letters decide, so that a value written clear above its bar
+    passes. Shaded spans (`shade`, `axvspan`, and `fill_between` with a
+    height measured by the panel) are furniture a label may cross, as
+    reference rules are, and strokes whose ends are measured by the panel.
+    Markers, of a scatter or of a line, are measured at their drawn size,
+    with the same allowance near a label's own anchor as lines.
 
     Axes drawn in one place, such as a panel and the second scale `twinx`
     lays over it, are read together: a label in either is measured against

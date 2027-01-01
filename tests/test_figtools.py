@@ -1181,6 +1181,117 @@ def test_collisions_measures_an_arrow_by_its_outline(where, found):
     plt.close(fig)
 
 
+@pytest.mark.parametrize('scale, form', [(1, '{:.1f}'), (100, '{:,.0f}')], ids=['decimals', 'thousands'])
+@pytest.mark.parametrize('write', [
+    lambda ax, i, y, text: ax.text(i, y, text, ha='center'),
+    lambda ax, i, y, text: ax.annotate(text, (i, y), ha='center')], ids=['text', 'annotate'])
+def test_a_value_written_clear_above_its_bar_passes(write, scale, form):
+    """Its box keeps room for a comma's tail under the digits, which met the
+    bar where the digits, or the comma itself, stood clear of it."""
+    ft.setup()
+    for width in (5.9, 4.1):
+        for points, found in ((3.2, set()), (-1, {'label/shape'})):
+            fig, ax = plt.subplots(figsize=(width, width * 0.75))
+            heights = scale * np.array([12.34, 10.1, 18.4, 9.9, 11.0])
+            ax.bar(list('abcde'), heights)
+            fig.canvas.draw()
+            unit = np.diff(ax.get_ylim())[0] / (ax.bbox.height / fig.dpi * 72)
+            for i, y in enumerate(heights):
+                note = write(ax, i, y + points * unit, form.format(y))
+                if points < 0:   # a text pinned in a bar belongs to it, wherever it reaches
+                    note.remove()
+                    ax.annotate(form.format(y), (i, y + 9 * unit), (0, -10), textcoords='offset points', ha='center')
+            assert _kinds(fig) == found
+            plt.close(fig)
+
+
+@pytest.mark.parametrize('x, y, text, kw, found', [
+    (0.5, 0.72, 'North', {'va': 'baseline'}, set()),
+    (0.5, 0.685, 'North', {'va': 'baseline'}, {'label/shape'}),
+    (0.5, 0.715, 'going', {'va': 'baseline'}, {'label/shape'}),     # a tail reaches into the shape
+    (0.7, 0.5, 'North South', {'va': 'center'}, {'label/shape'}),   # its edge passes between the words
+    (0.7, 0.5, 'North South', {'va': 'center', 'rotation': 90}, {'label/shape'}),
+    (0.66, 0.66, 'North', {'ha': 'left'}, {'label/shape'}),
+    (0.5, 0.72, 'N = 1,234', {'va': 'baseline', 'bbox': {'fc': 'w', 'ec': 'k'}}, {'label/shape'}),
+    (0.5, 0.5, 'O', {'va': 'center', 'fontsize': 150}, {'label/shape'})],
+    ids=['above', 'across', 'its tail across', 'between words', 'turned', 'over a corner', 'in a frame', 'around it'])
+def test_a_label_near_a_filled_shape_is_judged_by_its_letters(x, y, text, kw, found):
+    """One whose letters are on both sides of the edge is reported, and one
+    whose box alone meets it is not; a frame is as good as its box."""
+    fig, ax = _unit_panel()
+    half = 0.05 if text == 'O' else 0.2
+    ax.add_patch(matplotlib.patches.Rectangle((0.5 - half, 0.5 - half), 2 * half, 2 * half, color='0.8'))
+    ax.text(x, y, text, transform=ax.transAxes, **{'ha': 'center', **kw})
+    assert _kinds(fig) - {'text/text'} == found
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('sideways', [False, True])
+def test_a_label_may_cross_a_recession_drawn_with_fill_between(sideways):
+    """Told to measure its height by the panel, `fill_between` draws the
+    shaded span `axvspan` does, and a label may cross either. An area of
+    values is another matter."""
+    fig, ax = _unit_panel()
+    t = np.linspace(0, 1, 101)
+    shaded = (abs(t - 0.3) < 0.06) | (abs(t - 0.6) < 0.06)
+    fill, across = ((ax.fill_betweenx, ax.get_yaxis_transform()) if sideways
+                    else (ax.fill_between, ax.get_xaxis_transform()))
+    area = fill(t, 0, 1, where=shaded, transform=across, color='0.85', lw=0)
+    for middle, level in ((0.3, 0.4), (0.6, 0.6)):
+        ax.text(*((level, middle) if sideways else (middle, level)), 'across its edges', ha='center', va='center',
+                rotation=90 * sideways, transform=ax.transAxes)
+    assert ft.collisions(fig) == []
+    area.remove()
+    fill(t, 0, 1, where=shaded, color='0.85', lw=0)
+    assert _kinds(fig) == {'label/shape'}
+    plt.close(fig)
+
+
+def test_the_name_of_a_period_drawn_with_fill_between_stays_inside_it():
+    fig, ax = _unit_panel()
+    area = ax.fill_between([0.3, 0.7], 0, 1, transform=ax.get_xaxis_transform(), color='0.85', lw=0)
+    name, = ft.label_area(ax, area, 'a slump')
+    assert ft.collisions(fig) == []
+    fig._figtools_jobs.clear()
+    name.set_position((0.7, 0.5))
+    assert _kinds(fig) == {'label/shape'}
+    plt.close(fig)
+
+
+def test_names_inside_keep_off_a_recession_drawn_either_way():
+    """A name stands on white where it can, and across no span's edge."""
+    places = []
+    for how in ('axvspan', 'fill_between'):
+        ft.setup()
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        t = np.linspace(0, 1, 101)
+        if how == 'axvspan':
+            ax.axvspan(0.2, 0.4, color='0.85', lw=0)
+        else:
+            ax.fill_between([0.2, 0.4], 0, 1, transform=ax.get_xaxis_transform(), color='0.85', lw=0)
+        for k, name in enumerate(('North', 'Centre', 'South')):
+            ax.plot(t, k + 0.2 * np.sin(9 * t + k), label=name)
+        ft.label_lines_inside(ax)
+        assert ft.collisions(fig) == []
+        places.append(_where(fig))
+        plt.close(fig)
+    np.testing.assert_allclose(*places, atol=0.5)
+
+
+def test_a_label_over_a_minus_sign_is_reported():
+    """A minus is a single pixel high, which passed for two texts touching."""
+    fig, ax = _unit_panel()
+    ax.set_ylim(-20, 20)
+    ax.set_yticks([-10, 10])
+    fig.canvas.draw()
+    tick = ax.get_yticklabels()[0]
+    box = _text_box(tick, fig)
+    x, y = fig.transFigure.inverted().transform((box.x0 + 2, (box.y0 + box.y1) / 2))
+    fig.text(x, y, 'employment', rotation=90, ha='center', va='center')
+    assert (0, 'text/text', f"'employment' over {tick.get_text()!r}") in [(0, k, w) for _, k, w in ft.collisions(fig)]
+    plt.close(fig)
+
+
 def test_a_label_may_sit_on_its_own_bar_but_not_across_another():
     """Values written at their bars' ends (`bar_label`) and inside a bar are
     pinned to the bar they name, so they belong to it; a label placed

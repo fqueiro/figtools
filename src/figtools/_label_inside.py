@@ -14,7 +14,6 @@ from ._measure import (
     _curve,
     _densify,
     _filled,
-    _is_span,
     _joined,
     _lead,
     _letters,
@@ -388,9 +387,7 @@ def _ground(renderer, ax, lines, earlier, size, spare):
         tint = np.maximum(tint, 8.0 * filled(solid.outline))
     for _, inside in band.values():
         tint = np.where(inside, 3.0, tint)
-    spans = [inv.transform_path(pa.get_transform().transform_path(pa.get_path()))
-             for pa in panel.shown('patches') if _is_span(pa, pa.axes)]
-    for path in spans:
+    for path in panel.spans:
         tint = np.maximum(tint, 3.0 * filled(path))
 
     texts = [b.extents for b in panel.taken(t for t in [*_settled_texts(ax), *earlier]
@@ -399,7 +396,7 @@ def _ground(renderer, ax, lines, earlier, size, spare):
     # The lines, with their markers, are kept clear of by their distance to
     # the letters.
     marks = shapes | grid(panel.strokes, [*texts, *panel.marker_boxes(line=False)[0]])
-    ruled = grid(panel.rules + [c for path in spans for c in outline(path)]
+    ruled = grid(panel.rules + [c for path in panel.spans for c in outline(path)]
                  + [_curve(ax, ln) for ln in panel.shown('lines')
                     if getattr(ln, '_figtools_refcurve', False)],
                  [b.extents for b in panel.boxes(t for a in panel.axes for t in _axis_texts(a)

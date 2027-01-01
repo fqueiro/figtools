@@ -273,12 +273,15 @@ def _name(artist):
 
 
 def _is_span(artist, ax):
-    """Is the artist a shaded span (`shade`, `axvspan`, `axhspan`)? Spans
-    are drawn in the axis-blended transforms, data along one axis and the
-    full panel along the other."""
+    """Is the artist a shaded span (`shade`, `axvspan`, `axhspan`, or
+    `fill_between` told to measure its height by the panel, as recessions are
+    often shaded)? Spans are drawn in the axis-blended transforms, data along
+    one axis and the full panel along the other. One that `label_area` names
+    is an area, which its name has to stay inside."""
     tr = mpl.artist.Artist.get_transform(artist)
-    return (tr is ax.get_xaxis_transform(which='grid')
-            or tr is ax.get_yaxis_transform(which='grid'))
+    return ((tr is ax.get_xaxis_transform(which='grid') or tr is ax.get_yaxis_transform(which='grid'))
+            and isinstance(artist, (mpl.patches.Patch, mpl.collections.PolyCollection))
+            and not hasattr(artist, '_figtools_names'))
 
 
 class _Shape(NamedTuple):
@@ -451,7 +454,7 @@ class _Panel:
                                   pa.get_clip_on(), self.inv.transform_path(path),
                                   isinstance(pa, mpl.patches.FancyArrowPatch)))
         for coll in self.shown('collections'):
-            if isinstance(coll, mpl.contour.ContourSet):
+            if isinstance(coll, mpl.contour.ContourSet) or _is_span(coll, coll.axes):
                 continue
             if (len(coll.get_offsets()) > 1
                     or not isinstance(coll, (mpl.collections.PolyCollection,
@@ -462,6 +465,13 @@ class _Panel:
             out += [_Shape(name, coll.get_clip_on(), self.inv.transform_path(tr.transform_path(p)))
                     for p in coll.get_paths()]
         return out
+
+    @cached_property
+    def spans(self):
+        """The outlines of the shaded spans (`_is_span`)."""
+        return [self.inv.transform_path(a.get_transform().transform_path(path))
+                for a in self.shown('patches') + self.shown('collections') if _is_span(a, a.axes)
+                for path in ([a.get_path()] if isinstance(a, mpl.patches.Patch) else a.get_paths())]
 
     @cached_property
     def layers(self):
