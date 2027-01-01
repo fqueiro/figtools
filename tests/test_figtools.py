@@ -3733,7 +3733,8 @@ def test_what_crosses_the_panel_does_not_move_its_end(across, where, tmp_path):
 
 def test_label_lines_takes_lines_moved_apart_or_hidden_afterwards():
     """Series are kept from covering one another by a shift, in the data's
-    units or in pixels, which leaves their transform another than the axes'."""
+    units or in pixels, which leaves their transform another than the axes'.
+    The panel ends past their markers where the shift leaves them."""
     from matplotlib.transforms import Affine2D, ScaledTranslation
     ft.setup()
     x = np.arange(2000, 2021)
@@ -3744,7 +3745,9 @@ def test_label_lines_takes_lines_moved_apart_or_hidden_afterwards():
         for k in (-0.1, 0, 0.1):
             ax.plot(x, x - 2000 + 80 * k, 'o-', label=f'series {k}', transform=shift(ax, k))
         ft.label_lines(ax)
-        assert 2020.1 < _limits(fig, ax)[1] < 2020.5
+        assert 2020.1 < _limits(fig, ax)[1] < 2020.7
+        marks, _, width = _marks_and_labels(ax)
+        assert marks.max() < width
         plt.close(fig)
     fig, ax = plt.subplots()
     line, = ax.plot(x, x, label='series')
@@ -3927,6 +3930,159 @@ def test_a_longer_series_costs_label_lines_no_more_measuring(monkeypatch):
         counts.append(len(calls))
         plt.close(fig)
     assert counts[0] == counts[1] < 200
+
+
+def _marks_and_labels(ax):
+    """The box of each marker and of each margin label of a drawn panel, in
+    points from the panel's left edge, and the panel's width."""
+    panel = _measure._Panel(ax, ax.figure.canvas.get_renderer())
+    width = ax.get_window_extent().width / ax.figure.dpi * 72
+    marks = np.vstack([dots.boxes for dots in panel.markers])[:, [0, 2]] * width
+    names = np.array([(b.x0, b.x1) for b in panel.boxes(ax.texts)]) * width
+    return marks, names, width
+
+
+@pytest.mark.parametrize('side', ['right', 'left'])
+@pytest.mark.parametrize('invert', [False, True], ids=['', 'inverted'])
+@pytest.mark.parametrize('n, ms', [(1, 6), (1, 14), (2, 6), (3, 10)])
+def test_the_marker_at_a_lines_end_is_whole_and_clear_of_its_label(n, ms, side, invert):
+    """A marker is as many points wide in any panel, where the room past the
+    data and the gap before the label are shares of the panel: in a narrow
+    one the edge cut the marker in half and the label stood on the rest."""
+    ft.setup()
+    x = np.arange(2000, 2021)
+    fig, axes = ft.panels(n)
+    for ax in np.ravel(axes):
+        ax.plot(x, 1 + 0.05 * (x - 2000), '-o', ms=ms, label='out')
+        ax.plot(x, 2 - 0.05 * (x - 2000), '-s', ms=4, label='in')
+        ax.tick_params(labelleft=False)
+        if invert:
+            ax.invert_xaxis()
+        ft.label_lines(ax, side=side)
+    w, h = fig.get_size_inches()
+    for size in (5.9, 4.1, 5.9):
+        fig.set_size_inches(size, size * h / w)
+        assert ft.collisions(fig) == []
+        for ax in np.ravel(axes):
+            marks, names, width = _marks_and_labels(ax)
+            if side == 'right':
+                room, white = width - marks.max(), names.min() - marks.max()
+            else:
+                room, white = marks.min(), marks.min() - names.max()
+            assert 0.4 < room < 2.6 and 1.9 < white < 6.5
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('draw, half', [
+    (lambda ax, x: ax.scatter(x, x, s=400, linewidths=0), 10),
+    (lambda ax, x: ax.scatter(x, x, s=400, linewidths=4), 12),
+    (lambda ax, x: ax.scatter(x, x, s=[9] * 20 + [400], linewidths=0), 10),
+    (lambda ax, x: ax.errorbar(x, x, yerr=1, fmt='none', capsize=9, capthick=2), 10),
+    (lambda ax, x: ax.plot(x, x, 'o', ms=18, mew=2, color='0.6'), 10),
+    (lambda ax, x: ax.plot(x, x, 'o', ms=18, mew=2, color='0.6', markevery=[3, 9]), None),
+    (lambda ax, x: ax.plot(x, x + 90, 'o', ms=18, mew=2, color='0.6'), None),
+    (lambda ax, x: ax.plot(x, x, 'o', ms=18, mew=2, color='0.6', clip_on=False), None)],
+    ids=['scatter', 'its edge', 'its last point', 'caps', 'plotted', 'not the last', 'out of view', 'never cut'])
+def test_the_panel_ends_past_the_whole_of_the_last_marker_whatever_drew_it(draw, half):
+    """Half a point past the marker, or where it ends without any."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.1, 2.6))
+    x = np.arange(21.0)
+    ax.plot(x, x, label='series')
+    ax.set_ylim(-5, 25)
+    ft.label_lines(ax)
+    draw(ax, x)
+    fig.canvas.draw()
+    width = ax.get_window_extent().width / fig.dpi * 72
+    room = (1 - _measure._x_frac(ax, 20)) * width
+    assert room == pytest.approx(0.012 * _measure._x_frac(ax, 20) * width if half is None else half + 0.5, abs=0.15)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('sizes', [(4, 16), (16, 4)])
+def test_panels_sharing_x_end_past_the_largest_marker_of_any(sizes):
+    """Each gives the marker the room it takes in the narrowest panel, so
+    that none moves what the other set."""
+    ft.setup()
+    fig, axes = plt.subplots(1, 2, sharex=True, figsize=(5.9, 2.4), width_ratios=(1, 2))
+    x = np.arange(2000, 2021)
+    for ax, ms in zip(axes, sizes):
+        ax.plot(x, x, '-o', ms=ms, label='out')
+        ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    draws = []
+    fig.canvas.mpl_connect('draw_event', draws.append)
+    fig.canvas.draw()
+    assert len(draws) == 1
+    for ax in axes:
+        marks, names, width = _marks_and_labels(ax)
+        assert marks.max() < width and names.min() - marks.max() > 1.9
+    assert axes[0].get_xlim() == axes[1].get_xlim()
+    plt.close(fig)
+
+
+def test_labels_of_lines_that_end_together_start_together_past_the_marker():
+    """And a leader stops at the marker, not at the point in its middle."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.1, 2.6))
+    for i, end in enumerate((1, 1.01, 1.02, 1.03, 1.04)):
+        ax.plot([2000, 2020], [i / 4, end], marker='o' if i % 2 else '', ms=12, label=f'series {i}')
+    names = ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    starts = [_measure._x_frac(ax, t.get_position()[0]) for t in names]
+    assert np.ptp(starts) < 1e-6
+    led = [t for t in names if t.arrow_patch.get_visible()]
+    assert led == names[:3]
+    assert [t.arrow_patch.shrinkB for t in led] == pytest.approx([3, 7.5, 3])
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('side', ['right', 'left'])
+@pytest.mark.parametrize('draw', [lambda ax, x, y: ax.scatter(x, y, s=150, color='0.5'),
+                                  lambda ax, x, y: ax.plot(x, y, 'o', ms=12, color='0.5')], ids=['scatter', 'plot'])
+def test_dots_at_the_panels_end_send_no_label_off_its_line(draw, side):
+    """The labels hang past the panel's edge, and go with it when it moves to
+    hold the dots: left where they were, they stood beside the last dot and
+    stepped off their lines for it."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    x = np.arange(2000, 2021)
+    for level, name in ((1, 'North'), (2, 'Centre'), (3, 'South')):
+        ax.plot(x, level + 0.0 * x, label=name)
+    draw(ax, x[::5], 1.85 + 0 * x[::5])
+    ax.tick_params(labelleft=False)
+    names = ft.label_lines(ax, side=side)
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.6)
+        assert ft.collisions(fig) == []
+        assert [t.get_position()[1] for t in names] == pytest.approx([1, 2, 3], abs=0.01)
+        _, labels, panel = _marks_and_labels(ax)
+        assert (labels.min() > panel) if side == 'right' else (labels.max() < 0)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('side', ['right', 'left'])
+def test_points_at_a_single_x_are_labelled_whatever_the_year(side):
+    """The panel's end went to the point itself, which rounding put in or
+    out of the limits, year by year."""
+    ft.setup()
+    for year in range(2000, 2030):
+        fig, ax = plt.subplots()
+        ax.plot([year], [1], 'o', label='A')
+        ax.plot([year], [2], 's', label='B')
+        ax.tick_params(labelleft=False)
+        ft.label_lines(ax, side=side)
+        fig.canvas.draw()
+        left, right = ax.get_xlim()
+        assert left < year - 50 and right > year + 50   # the room matplotlib gives a single point
+        plt.close(fig)
+    fig, ax = plt.subplots()   # beside data with a span, the panel ends past the points
+    ax.scatter(np.arange(2000, 2021), np.arange(21))
+    ax.plot([2020], [5], 'o', color='C1', label='A')
+    ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    assert 2020.1 < ax.get_xlim()[1] < 2020.5
+    plt.close(fig)
 
 
 def test_room_for_a_rules_label_cuts_nothing_off_under_an_equal_aspect(tmp_path):

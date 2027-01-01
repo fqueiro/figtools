@@ -457,13 +457,7 @@ class _Panel:
             off = _offsets(coll)
             if off.size == 0:
                 continue
-            k = np.arange(len(off))
-            ext = np.array([p.get_extents().extents for p in coll.get_paths()])
-            sizes = np.asarray(coll.get_sizes(), float)
-            # With no sizes the paths are drawn as they are, in pixels.
-            scale = (np.sqrt(sizes[k % len(sizes)]) * unit if len(sizes)
-                     else np.ones(len(off)))[:, None]
-            out.append(self._dots(coll, coll.get_offset_transform().transform(off), ext[k % len(ext)] * scale))
+            out.append(self._dots(coll, coll.get_offset_transform().transform(off), _dot_reach(coll, len(off))))
         for ln in self.shown('lines'):
             if (_marked(ln) and _from_data(ln.get_transform(), ln.axes)
                     and not getattr(ln, '_figtools_refcurve', False)):
@@ -506,6 +500,18 @@ def _offsets(coll):
     """Where a collection repeats its shape, in its own units: NaN for a
     point matplotlib leaves out, masked or with no value to colour it by."""
     return np.ma.filled(np.ma.asarray(coll.get_offsets(), float), np.nan)
+
+
+def _dot_reach(coll, n):
+    """How far each of a scatter's `n` markers reaches from its centre, in
+    pixels: to the left, below, to the right and above, without its edge."""
+    k = np.arange(n)
+    ext = np.array([p.get_extents().extents for p in coll.get_paths()])
+    sizes = np.asarray(coll.get_sizes(), float)
+    # With no sizes the paths are drawn as they are, in pixels.
+    scale = (np.sqrt(sizes[k % len(sizes)]) * (coll.axes.figure.dpi / 72) if len(sizes)
+             else np.ones(n))[:, None]
+    return ext[k % len(ext)] * scale
 
 
 def _marker_reach(line):

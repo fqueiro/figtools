@@ -10,10 +10,14 @@ from . import _engine
 from ._engine import _defer, _may_move, _set_lim, _stretched
 from ._measure import (
     _away,
+    _dot_reach,
     _hits,
     _holds,
     _in_data,
     _margin_texts,
+    _marked,
+    _marker_reach,
+    _marks,
     _name,
     _offsets,
     _Panel,
@@ -74,6 +78,33 @@ def _spread(ys, gap, lo=0.0, hi=1.0):
     return res
 
 
+def _starts(at, near, side, extra, white):
+    """Where the labels start, in fractions of the panel width: `_LABEL_GAP`
+    past where they belong, `at`, and farther for the sake of markers.
+
+    The panel may go `extra` farther than usual to hold a marker
+    (`_end_panel`), and a label that hangs past its edge goes with it. Nor
+    does a label dodge what stands at its own line's end (`_away`), so it
+    starts `white` past the markers there, whose boxes are `near`, one array
+    for each label: they are as large in a narrow panel as in a wide one.
+    Labels that belong at one x start together, whether their lines are
+    marked or not.
+    """
+    if side == 'left':   # the mirror image
+        turned = [np.column_stack([1 - b[:, 2], b[:, 1], 1 - b[:, 0], b[:, 3]]) for b in near]
+        return [1 - s for s in _starts([1 - u for u in at], turned, 'right', extra, white)]
+    # No less than the placement keeps between a label and the markers at the
+    # other lines' ends (`_hits`).
+    white = max(white, 0.007)
+    starts = []
+    for here, boxes in zip(at, near):
+        start = here + _LABEL_GAP
+        if extra and start >= 1 - extra:
+            start = max(start, min(start + extra, 1 + _LABEL_GAP - _END_PAD))
+        starts.append(max([start, *(boxes[boxes[:, 0] <= start, 2] + white)]))
+    return [max(s for s, other in zip(starts, at) if abs(other - here) < 1e-6) for here in at]
+
+
 def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     """Position every direct label on one `side` of `ax`, at the lines'
     `ends` or all at `x`; return whether anything moved.
@@ -85,12 +116,16 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     the anchors each pass, which makes it idempotent and safe to re-run on any
     later draw.
     """
-    moved = _end_panel(ax, side)
-    # The gap between a line's end and its label is a share of the panel on
-    # screen, so where the label stands in the data follows the limits.
-    out = 1 if side == 'right' else -1
-    for ann, (xe, _) in zip(anns, ends):
-        start = _x_frac(ax, xe if x is None else x) + out * _LABEL_GAP
+    moved, extra = _end_panel(ax, side)
+    panel = _Panel(ax, renderer)
+    panel_size = ax.get_window_extent().size / (ax.figure.dpi / 72)   # in points
+    drawn, middles = panel.marker_boxes(size=0)
+    anchors = _to_axes(ax, ends)
+    # The gap between a line's end and its label is measured on screen, so
+    # where the label stands in the data follows the limits.
+    at = [a[0] if x is None else _x_frac(ax, x) for a in anchors]
+    near = [drawn[~_away(middles, a)] for a in anchors]
+    for ann, start in zip(anns, _starts(at, near, side, extra, white=2 / panel_size[0])):
         px, py = ann.get_position()
         if abs(_x_frac(ax, px) - start) > 1e-6:
             ann.set_position((_x_at(ax, start), py))
@@ -106,11 +141,9 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
             if text != ann.get_text():
                 ann.set_text(text)
                 rewrapped = True
-    panel = _Panel(ax, renderer)
     boxes = [panel.box(a) for a in anns]
     heights = [b.height for b in boxes]
 
-    anchors = _to_axes(ax, ends)
     # Where each box sits relative to its text position, so a candidate
     # position can be tested by translating the box already measured.
     pos = _to_axes(ax, [a.get_position() for a in anns])
@@ -212,19 +245,24 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
         # and a threshold under a label height would sprout stubs on labels
         # still level with their lines.
         show = abs(final[i] - anchors[i][1]) > 1.5 * heights[i]
-        if show != ann.arrow_patch.get_visible():
+        # It stops short of the line's end, and of the marker there.
+        mine = np.abs(middles - anchors[i]).max(axis=1, initial=0) < 1e-6
+        short = max(3.0, ((middles - drawn[:, :2])[mine] * panel_size).max(initial=0) + 1)
+        if show != ann.arrow_patch.get_visible() or (show and abs(short - ann.arrow_patch.shrinkB) > 0.1):
             moved = True
         ann.arrow_patch.set_visible(show)
+        ann.arrow_patch.shrinkB = short
     return moved or rewrapped
 
 
 # How far past the last point the panel ends, as a fraction of the data's
-# x-span: enough to hold an end marker or a round line cap, which the panel
-# edge would otherwise cut through the middle. A label starts `_LABEL_GAP` of
-# the panel width past its line end, which puts a margin label just beyond
-# the panel edge and an early-ending one just past where its line stops.
-# Both are distances on screen (see `_x_frac`), so a log axis gets the same
-# pad and gap as a linear one.
+# x-span: enough for a round line cap, which the panel edge would otherwise
+# cut through the middle, as it would a marker, whose room is measured
+# (`_end_panel`). A label starts `_LABEL_GAP` of the panel width past its line
+# end, which puts a margin label just beyond the panel edge and an
+# early-ending one just past where its line stops, or past the marker there
+# (`_starts`). Both are distances on screen (see `_x_frac`), so a log axis
+# gets the same pad and gap as a linear one.
 _END_PAD = 0.012
 _LABEL_GAP = 0.018
 
@@ -303,25 +341,48 @@ def _ends(ax, x):
     return [float(x.min()), float(x.max())] if len(x) else []
 
 
+def _marks_across(ax, centres, reach):
+    """Of markers given by their centres and how far they reach from there
+    (left, below, right, above), in pixels: where each stands along x, in the
+    units of the data, and the room it takes to the left and to the right, as
+    shares of the panel's width. A row each, those above or below the panel
+    left out."""
+    panel, reach = ax.get_window_extent(), np.broadcast_to(reach, (len(centres), 4))
+    at = ax.transData.inverted().transform(centres)[:, 0]
+    seen = (np.isfinite(at) & (centres[:, 1] + reach[:, 3] > panel.y0)
+            & (centres[:, 1] + reach[:, 1] < panel.y1))
+    hair = 0.5 * ax.figure.dpi / 72   # the marker's own edge blurs into the pixel next to it
+    return np.column_stack([at, (hair - reach[:, 0]) / panel.width, (hair + reach[:, 2]) / panel.width])[seen]
+
+
 def _x_reach(ax):
     """The x values the data on `ax` reach, as plotted: the two ends of each
     line, scatter, band, bar, stroke and image, labelled or not, background
-    curves included; and, apart, those of the labelled lines alone. Rules,
-    shaded spans, strokes across the panel and arrows mark places on it
-    rather than fill it with data, and are left out."""
+    curves included; those of the labelled lines alone; and the markers the
+    panel's edge would cut (`_marks_across`). Rules, shaded spans, strokes
+    across the panel and arrows mark places on it rather than fill it with
+    data, and are left out."""
     if _engine._reached is not None and ax in _engine._reached:
         return _engine._reached[ax]
-    out, named, labelled = [], [], _plotted_lines(ax)
+    ax.get_ylim()   # has matplotlib apply an autoscale it has pending
+    out, named, marks, labelled = [], [], [np.empty((0, 3))], _plotted_lines(ax)
+    point = ax.figure.dpi / 72
     for ln in ax.get_lines():
         ends = _ends(ax, _line_x(ax, ln)) if ln.get_visible() else []
         out += ends
         named += ends if ln in labelled else []
+        if ends and _marked(ln) and ln.get_clip_on():
+            marks.append(_marks_across(ax, ln.get_transform().transform(_marks(ln)), _marker_reach(ln) * point))
     for coll in ax.collections:
         if not coll.get_visible():
             continue
         if _in_data(coll.get_offset_transform(), ax):   # markers, arrows
             at = _offsets(coll)
             out += _ends(ax, at[np.isfinite(at).all(axis=1), 0])
+            if isinstance(coll, mpl.collections.PathCollection) and len(at) and coll.get_clip_on():
+                edge = max(coll.get_linewidths(), default=0) / 2 if len(coll.get_edgecolor()) else 0
+                marks.append(_marks_across(ax, coll.get_offset_transform().transform(at), _dot_reach(coll, len(at))
+                                           + np.array([-1, -1, 1, 1]) * edge * point))
         elif isinstance(coll.get_offset_transform(), AffineDeltaTransform):
             out += list(ax.dataLim.intervalx)   # `hexbin`, whose cells only the axes know
         elif _in_data(coll.get_transform(), ax):
@@ -340,7 +401,7 @@ def _x_reach(ax):
     for im in ax.images:
         if im.get_visible() and _in_data(im.get_transform(), ax):
             out += list(im.get_extent()[:2])
-    found = _ends(ax, out), _ends(ax, named)
+    found = _ends(ax, out), _ends(ax, named), np.vstack(marks)
     if _engine._reached is not None:
         _engine._reached[ax] = found
     return found
@@ -349,48 +410,64 @@ def _x_reach(ax):
 def _end_panel(ax, side):
     """End the panel a hair past the data, or begin it a hair before them on
     the left `side`, unless the x-limit was set by hand; return whether the
-    limit moved.
+    limit moved, and how much farther than a hair the panel goes for the sake
+    of a marker, as a share of its width.
 
     Matplotlib's autoscale pads the data by 5% on each side, and a label hung
     past the last point would straddle that strip: gridlines under its first
     letters, the rest in the margin. So while the x-axis is still autoscaling
     the right-hand limit as drawn (the smaller value on an inverted axis)
     moves to the data end plus `_END_PAD` of the labelled lines' span,
-    measured on screen, and the grid stops with the data. The data are
+    measured on screen, and the grid stops with the data. Where a marker
+    there reaches farther, which is a matter of points and not of a share of
+    the panel, the limit moves to hold the whole of it. The data are
     everything plotted (`_x_reach`), so a scatter or an unlabelled line that
     runs past the labelled ones is not cut off with them. A limit set by
     hand is the figure's own decision (a horizon drawn past the data) and
     stays, and so do limits that an equal aspect stretches past the data and
-    ends held by ticks the author chose (`_hold_ticks`). Shared x-axes are
-    treated as one: every panel ends where the data of the longest do. The
-    left side is the mirror image.
+    ends held by ticks the author chose (`_hold_ticks`). Data at a single x
+    have no end to move the limit to, and keep the room matplotlib gives
+    them. Shared x-axes are treated as one: every panel ends where the data
+    of the longest do, with the room the largest marker there takes in the
+    narrowest. The left side is the mirror image.
 
     Run at every draw, since the axis goes on autoscaling: what is plotted
     after the labels moves the end, and brings the padding back with it.
     """
     if _stretched(ax) or not _may_move(ax, 'x') or _widened_by_hand(ax):
-        return False
+        return False, 0.0
     along = partial(_x_frac, ax)
     found = [_x_reach(a) for a in ax.get_shared_x_axes().get_siblings(ax)]
     reach, named = ([x for f in found for x in f[k]] for k in (0, 1))
     if not named:   # the lines were hidden or taken off after being labelled
-        return False
-    if side == 'right':
-        end, out = max(reach, key=along), 1
-        span = along(end) - along(min(named, key=along))
-    else:
-        end, out = min(reach, key=along), -1
-        span = along(max(named, key=along)) - along(end)
-    left, right = ax.get_xlim()
-    edges = {'left': left, 'right': right, side: _x_at(ax, along(end) + out * _END_PAD * span)}
+        return False, 0.0
+    last, first, out, other = (max, min, 1, 'left') if side == 'right' else (min, max, -1, 'right')
+    end = along(last(reach, key=along))
+    # The labelled lines' span, or that of all the data where the labelled
+    # are points in one place, as of a single year.
+    span = next((s for xs in (named, reach) if (s := abs(end - along(first(xs, key=along))))), 0)
+    if not span:
+        return False, 0.0
+    edges = dict(zip(('left', 'right'), ax.get_xlim()))
     for which, farther in (('left', min), ('right', max)):
         held = ax._figtools_held[which]
         if held is not None:
             edges[which] = farther(edges[which], held, key=along)
-    if abs(along(edges['left'])) < 1e-6 and abs(along(edges['right']) - 1) < 1e-6:
-        return False
-    _set_lim(ax, 'x', edges['left'], edges['right'])
-    return True
+    # Measured from the panel's other edge, which stays. A marker takes a
+    # share of the panel's width whatever the limits, so for it to fit, the
+    # panel is 1 / (1 - share) times as wide as the way to the marker's middle.
+    base = along(edges[other])
+    marks = np.vstack([f[2] for f in found])
+    way = out * (_to_axes(ax, np.column_stack([marks[:, 0], np.full(len(marks), ax.get_ylim()[0])]))[:, 0] - base)
+    share = marks[:, 2 if side == 'right' else 1].clip(max=0.5)   # a panel not laid out yet may be any size
+    near = np.abs(way - out * (end - base)) < 1   # a zero on a log axis stands hundreds of panels away
+    hair = out * (end - base) + _END_PAD * span
+    width = (way / (1 - share))[near].max(initial=hair)
+    edges[side] = _x_at(ax, base + out * width)
+    moved = abs(along(edges['left'])) >= 1e-6 or abs(along(edges['right']) - 1) >= 1e-6
+    if moved:
+        _set_lim(ax, 'x', edges['left'], edges['right'])
+    return moved, 1 - hair / width
 
 
 def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side='right'):
@@ -406,12 +483,13 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     the data region, the grid stops with the data, and the layout engine
     reserves the space the labels need (see `setup`). While the x-axis is
     still autoscaling the panel is ended a hair past the data, whatever they
-    are drawn as (lines, points, bars, bands), since autoscale's own padding
-    would leave the labels straddling the panel edge; limits set by hand are
-    kept, and if they run past the data the labels sit inside the panel at
-    their line ends. Panels sharing the x-axis end at the data of the longest.
-    The gap between a line end and its label is a fixed share of the panel
-    width on screen, on a log axis as on a linear one.
+    are drawn as (lines, points, bars, bands), and past the whole of a marker
+    there, since autoscale's own padding would leave the labels straddling
+    the panel edge; limits set by hand are kept, and if they run past the
+    data the labels sit inside the panel at their line ends. Panels sharing
+    the x-axis end at the data of the longest. The gap between a line end and
+    its label is a fixed share of the panel width on screen, on a log axis as
+    on a linear one, or what it takes to clear the marker there.
 
     Labels are spread apart by their own measured height and moved clear of
     anything they would otherwise sit on: another label, a reference-line or
