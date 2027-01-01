@@ -20,7 +20,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.collections import LineCollection, PolyCollection
-from matplotlib.offsetbox import AnchoredText
+from matplotlib.offsetbox import AnchoredText, AnnotationBbox, TextArea
 from matplotlib.transforms import (
     Affine2D,
     ScaledTranslation,
@@ -475,6 +475,45 @@ def test_errorbars_without_their_points_are_read_from_the_bars():
     s = panel(fig)['series']
     assert [x['kind'] for x in s] == ['errorbar', 'bars']
     assert (s[0]['x'], s[0]['lo'], s[0]['hi']) == (['a', 'b'], [2.5, 3], [3.5, 5])
+
+
+def test_a_point_matplotlib_leaves_out_is_missing():
+    """Masked, as a cell suppressed for confidentiality, or with no value to
+    be coloured by: its values were listed. Where a coordinate is missing in
+    the data, the other is listed, as it is for a line."""
+    small = np.ma.masked_less([10, 2, 7], 3)
+
+    def draw(ax):
+        ax.scatter([1, 2, 3], small)
+        ax.scatter(small, [1, 2, 3], c=[5, 6, 7])
+        ax.scatter([1, 2, 3], [4, 5, 6], c=[1, np.nan, 3])
+        ax.scatter([1, 2, 3], [4, np.nan, 6], color=[A, B, A])
+        ax.plot([1, 2, 3], small, 'o')
+    text = one_text(draw)
+    assert rows(text, 1) == ['x\ty', '1\t10', '2\tNA', '3\t7']   # the line, which comes first
+    assert rows(text, 2) == ['x\ty', '1\t10', 'NA\tNA', '3\t7']
+    assert rows(text, 3) == ['x\ty\tcolour value', '10\t1\t5', 'NA\tNA\tNA', '7\t3\t7']
+    assert rows(text, 4) == ['x\ty\tcolour value', '1\t4\t1', 'NA\tNA\tNA', '3\t6\t3']
+    assert rows(text, 5) == ['x\ty\tcolour', f'1\t4\t{A}', f'2\tNA\t{B}', f'3\t6\t{A}']
+
+
+def test_bars_and_error_bars_hidden_or_taken_off_are_not_listed():
+    """One by one, which their container does not learn of."""
+    def draw(ax):
+        bars = ax.bar([1, 2, 3, 4], [5, 6, 7, 8])
+        bars[0].remove()
+        bars[2].set_visible(False)
+        ax.bar([1, 2], [5, 6])[1].remove()
+        for off in ('hidden', 'removed'):
+            for part in ax.errorbar([1, 2], [3, 4], yerr=1, capsize=2, label=off).get_children():
+                part.set_visible(False) if off == 'hidden' else part.remove()
+        ax.errorbar([1, 2], [3, 4], yerr=1, xerr=.5).lines[2][0].set_visible(False)
+        ax.errorbar([1, 2], [3, 4], yerr=1, fmt='o', ecolor=B).lines[0].remove()
+    text = one_text(draw)
+    assert rows(text, 1) == ['category\tvalue', '2\t6', '4\t8'] and rows(text, 2) == ['category\tvalue', '1\t5']
+    assert rows(text, 3) == ['x\ty\tlo\thi', '1\t3\t2\t4', '2\t4\t3\t5']
+    assert f'\nseries 4: unlabelled errorbar 4 (errorbar, {B})\nnote: error bars drawn without their points\n' in text
+    assert 'series 5' not in text
 
 
 def test_scatter_labelled_points_and_notes():
@@ -1081,6 +1120,43 @@ def test_a_table_is_remarked_on_and_a_3d_panel_read_by_its_labels():
     assert body(one_text(solid, whole=True)) == (
         'panel 1\ntitle: Wages\nx: Age (number)\ny: Schooling (number)\nz: Log wage (number)\n\n'
         'not digested: a 3D panel; see the image\n')
+
+
+def test_boxes_and_bars_at_dates_are_read_as_dates():
+    """A box kept the time a text at the same date does not, and a timeline's
+    bars started at a count of days."""
+    def draw(ax):
+        ax.barh(['plan', 'write'], [31, 366.5], left=[dt.date(2000, 1, 1), dt.date(2000, 2, 1)])
+        ax.annotate('text', xy=(pd.Timestamp(2000, 7, 1), 'plan'))
+        ax.add_artist(AnnotationBbox(TextArea('box'), (pd.Timestamp(2000, 7, 1), 'plan')))
+    text = one_text(draw)
+    assert rows(text, 1) == ['note: values are lengths in days', 'category\tvalue\tbase',
+                             'plan\t31\t2000-01-01', 'write\t366.5\t2000-02-01']
+    assert '\npoint: text at 2000-07-01, plan (#000000)\npoint: box at 2000-07-01, plan (#000000)\n' in text
+
+    def upright(ax):
+        ax.bar([1, 2], [31, 60], bottom=dt.date(1970, 1, 1))
+        ax.add_patch(plt.Rectangle((3, 10957), .5, 7))
+    text = one_text(upright)
+    assert rows(text, 1)[1:] == ['category\tvalue\tbase', '1\t31\t1970-01-01', '2\t60\t1970-01-01']
+    assert rows(text, 2)[0].endswith('read as vertical bars; values are lengths in days')
+    assert rows(text, 2)[1:] == ['category\tvalue\tbase', '3.25\t7\t2000-01-01']
+
+
+def test_an_image_placed_by_hand_says_where_its_first_row_is():
+    """Of two that mirror each other, nothing told which was which. By itself
+    the order of the extent says it."""
+    def image(**kw):
+        return next(line for line in one_text(lambda ax: ax.imshow([[1, 2], [3, 4]], **kw)).splitlines()
+                    if line.startswith('image'))
+    given = 'image: grid 2x2, extent 0 1 5 6, first row at y = {}, values from 1 to 4'
+    assert image(extent=(0, 1, 5, 6)) == given.format(6)
+    assert image(extent=(0, 1, 5, 6), origin='lower') == given.format(5)
+    assert image() == 'image: grid 2x2, extent -0.5 1.5 1.5 -0.5, values from 1 to 4'
+    assert image(origin='lower') == 'image: grid 2x2, extent -0.5 1.5 -0.5 1.5, values from 1 to 4'
+    # the cells of an uneven grid run from the bottom, whatever the origin of an image is by default
+    text = one_text(lambda ax: ax.pcolorfast([0, 1, 3], [0, 1, 4], np.array([[1., 2], [3, 4]])))
+    assert '\nimage: grid 2x2, extent 0 3 0 4, first row at y = 0, values from 1 to 4\n' in text
 
 
 def test_small_image_grids_are_digested_in_full_and_large_ones_flagged():

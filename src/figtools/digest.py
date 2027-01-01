@@ -97,6 +97,14 @@ panels stand the figure's own title, its shared axis labels as `x:` and `y:`
 legends that name no series, and the titles of its subfigures. Of a 3D panel
 there are only the titles and the three axis labels, and a remark that the
 rest was not digested, as there is for a table.
+
+What is hidden or was taken off the figure is not listed, and a point of a
+scatter that is masked, or has no value to be coloured by, is missing in both
+coordinates, as it is in the figure. Bars along a date axis have the date
+they start at as their `base`, and a note with the unit of their lengths. An
+image given its extent by hand says at which end its first row of values
+stands, `first row at y = 1` (`first_row`); of any other the order of the
+extent says it.
 """
 
 import math
@@ -448,9 +456,10 @@ def _errorbar_series(c, X, Y, missing):
     """One call of `errorbar` as a series, listing its points and the range
     each bar shows; none when it drew neither."""
     line, _, bars = c.lines
+    bars = [coll for coll in bars if _shows(coll)]
     s = {'kind': 'errorbar', 'label': _label(c)}
     xd = yd = None
-    if line is not None:
+    if line is not None and _shows(line):
         xd = np.asarray(line.get_xdata(orig=False), float)
         yd = np.asarray(line.get_ydata(orig=False), float)
         s |= {'color': _color(line.get_color()),
@@ -466,50 +475,70 @@ def _errorbar_series(c, X, Y, missing):
     return [s] if 'x' in s or 'y' in s else []
 
 
-def _bar_series(c, X, Y):
+def _shows(artist):
+    """Is an artist a container holds still drawn? It may have been hidden,
+    or taken off the axes, which the container does not learn of."""
+    return artist.axes is not None and artist.get_visible()
+
+
+def _bar_series(c, reading):
     """One call of `bar` or `barh` as a series, listing the bars that show:
     where each stands, its length, and its base when any starts away from
     zero."""
-    rects = [r for r in c.patches if r.get_visible()]
+    rects = [r for r in c.patches if _shows(r)]
     if not rects:
         return []
     horizontal = getattr(c, 'orientation', 'vertical') == 'horizontal'
     s = {'kind': 'bars', 'label': _label(c), **_coloring([r.get_facecolor() for r in rects]),
          'orientation': 'horizontal' if horizontal else 'vertical'}
     if horizontal:
-        s['category'] = [Y(r.get_y() + r.get_height() / 2) for r in rects]
+        s['category'] = [reading.Y(r.get_y() + r.get_height() / 2) for r in rects]
         s['value'] = [_num(float(r.get_width())) for r in rects]
-        base = [float(r.get_x()) for r in rects]
+        _add_base(s, [float(r.get_x()) for r in rects], reading.X, reading.kinds['x'])
     else:
-        s['category'] = [X(r.get_x() + r.get_width() / 2) for r in rects]
+        s['category'] = [reading.X(r.get_x() + r.get_width() / 2) for r in rects]
         s['value'] = [_num(float(r.get_height())) for r in rects]
-        base = [float(r.get_y()) for r in rects]
-    if any(abs(b) > 1e-12 for b in base):
-        s['base'] = [_num(b) for b in base]
+        _add_base(s, [float(r.get_y()) for r in rects], reading.Y, reading.kinds['y'])
     return [s]
 
 
-def _loose_bar_series(rects, X):
+def _loose_bar_series(rects, reading):
     """The rectangles of a panel that no call of `bar` drew, all as one
     series of vertical bars."""
     s = {'kind': 'bars', 'label': None, **_coloring([r.get_facecolor() for r in rects]),
          'orientation': 'vertical',
-         'category': [X(r.get_x() + r.get_width() / 2) for r in rects],
+         'category': [reading.X(r.get_x() + r.get_width() / 2) for r in rects],
          'value': [_num(float(r.get_height())) for r in rects],
          'note': 'rectangles drawn without a bar container, read as vertical bars'}
-    base = [float(r.get_y()) for r in rects]
-    if any(abs(b) > 1e-12 for b in base):
-        s['base'] = [_num(b) for b in base]
+    _add_base(s, [float(r.get_y()) for r in rects], reading.Y, reading.kinds['y'])
     return [s]
+
+
+def _add_base(s, base, read, kind):
+    """Add to a series of bars where they start, when any starts away from
+    zero. Bars along dates, as those of a timeline, always start at one."""
+    if kind[0] == 'date':
+        s['base'] = [read(b) for b in base]
+        unit = 'days' if kind[1] is None else 'periods of the axis'
+        s['note'] = '; '.join([*([s['note']] if 'note' in s else []), f'values are lengths in {unit}'])
+    elif any(abs(b) > 1e-12 for b in base):
+        s['base'] = [_num(b) for b in base]
 
 
 def _point_series(coll, X, Y):
     """The points of one `scatter` as a series, in the colour of their faces,
     or of their edges when all are hollow. A size that varies by point is
-    remarked on and not listed."""
-    off = _offsets(coll)
+    remarked on and not listed.
+
+    Matplotlib masks a point it leaves out in both coordinates and keeps
+    what is under the mask, which was hidden for a reason: both are missing
+    here. Where one of them is itself missing, that is the reason, and the
+    other is listed, as it is for a line."""
+    given = coll.get_offsets()
+    off = np.array(np.ma.getdata(given), float)
     if len(off) == 0:
         return []
+    off[np.ma.getmaskarray(given).any(axis=1) & np.isfinite(off).all(axis=1)] = np.nan
     colors = coll.get_facecolors()
     if not any(c[3] for c in colors):
         colors = coll.get_edgecolors()
@@ -754,7 +783,7 @@ class _Reading:
     """
 
     def __init__(self, ax, kinds):
-        self.ax = ax
+        self.ax, self.kinds = ax, kinds   # how each axis is read, as `_axis_kind` says
         self.X, self.Y = (_reader(a, *kinds[a]) for a in 'xy')
         self.names = {a: names for a, (kind, names) in kinds.items() if kind == 'category'}
         self.series, self.rules, self.shades = [], [], []
@@ -763,6 +792,13 @@ class _Reading:
         self.of_line = {}   # each line's series, by the line's id, for the bands drawn around it
         self.written = set()   # the labels that named a rule or a span, by id
         self.in_legend = set()   # the names rules and spans were drawn with, as a legend shows them
+
+    def pin(self, text, xy, color):
+        """Add a text pinned to the data to the points. It keeps its anchor as
+        the caller gave it, as a date or a category's name."""
+        x, y = (_plotted_at(v, convert) for v, convert in zip(
+            xy, (self.ax.convert_xunits, self.ax.convert_yunits), strict=True))
+        self.points.append({'text': text, 'x': self.X(x), 'y': self.Y(y), 'color': color})
 
     def named(self, artist):
         """The name of a rule or a span, as what to add to its entry: the
@@ -853,7 +889,7 @@ def _read_containers(reading):
             if c.patches and not all(_by_data(mpl.artist.Artist.get_transform(c.patches[0]), reading.ax)):
                 continue
             reading.claimed.update(id(r) for r in c.patches)
-            reading.series += _bar_series(c, reading.X, reading.Y)
+            reading.series += _bar_series(c, reading)
         elif isinstance(c, mpl.container.ErrorbarContainer):
             line, caps, bars = c.lines
             reading.claimed.update(id(a) for a in (line, *caps, *bars) if a is not None)
@@ -968,7 +1004,14 @@ def _read_images(reading):
         if not im.get_visible():
             continue
         a = np.ma.filled(np.ma.asarray(im.get_array(), dtype=float), np.nan)
-        entry = {'shape': list(a.shape), 'extent': [_num(float(e)) for e in im.get_extent()]}
+        extent = [float(e) for e in im.get_extent()]
+        entry = {'shape': list(a.shape), 'extent': [_num(e) for e in extent]}
+        # Rows run from the top or from the bottom, which the order of the
+        # extent says when it is matplotlib's own, and not when it was given.
+        down = im.origin == 'upper' and not isinstance(im, (mpl.image.NonUniformImage, mpl.image.PcolorImage))
+        rows, cols = a.shape[:2]
+        if extent != [-.5, cols - .5, *((rows - .5, -.5) if down else (-.5, rows - .5))]:
+            entry['first_row'] = _num(extent[3] if down else extent[2])
         if np.isfinite(a).any():
             entry['min'] = _num(float(np.nanmin(a)))
             entry['max'] = _num(float(np.nanmax(a)))
@@ -1007,7 +1050,7 @@ def _read_patches(reading):
                 continue
         reading.missing.append(f'{type(pa).__name__} not digested; see the image')
     if loose:
-        reading.series += _loose_bar_series(loose, X)
+        reading.series += _loose_bar_series(loose, reading)
     reading.missing += ['Table not digested; see the image' for table in ax.tables if table.get_visible()]
 
 
@@ -1039,10 +1082,6 @@ def _read_texts(reading):
     """
     ax = reading.ax
 
-    def pin(text, x, y, color):
-        reading.points.append({'text': text, 'x': reading.X(_plotted_at(x, ax.convert_xunits)),
-                             'y': reading.Y(_plotted_at(y, ax.convert_yunits)), 'color': color})
-
     def note(text, transform, at, color):
         """A text drawn with a transform, a note until it names something."""
         reading.notes.append({'text': text, 'color': color})
@@ -1072,7 +1111,7 @@ def _read_texts(reading):
             xc = t.xycoords
             x, y = t.xy
             if xc == 'data':
-                pin(txt, x, y, color)
+                reading.pin(txt, t.xy, color)
             elif isinstance(xc, tuple) and tuple(xc) == ('axes fraction', 'data'):
                 beside['y'].append(_Beside(_plotted_at(y, ax.convert_yunits), txt))
             elif isinstance(xc, tuple) and tuple(xc) == ('data', 'axes fraction'):
@@ -1082,8 +1121,7 @@ def _read_texts(reading):
             else:
                 reading.notes.append({'text': txt, 'color': color})
         elif t.get_transform() is ax.transData:
-            x, y = t.get_position()
-            pin(txt, x, y, color)
+            reading.pin(txt, t.get_position(), color)
         else:
             note(txt, t.get_transform(), t.get_position(), color)
     return beside
@@ -1102,11 +1140,8 @@ def _read_boxes(reading):
         if not lines:
             continue
         if isinstance(a, mpl.offsetbox.AnnotationBbox) and a.xycoords == 'data':
-            x, y = a.xy
             colors = {n.get('color') for n in lines}
-            reading.points.append({'text': ' '.join(n['text'] for n in lines),
-                                 'x': reading.X(x), 'y': reading.Y(y),
-                                 'color': colors.pop() if len(colors) == 1 else None})
+            reading.pin(' '.join(n['text'] for n in lines), a.xy, colors.pop() if len(colors) == 1 else None)
         else:
             if _packs(a):
                 for n in lines:
@@ -1428,8 +1463,9 @@ def _panel_text(p, k):
               f'{_in_brackets(q.get("color"))}' for q in p.get('points', [])]
     extra += _note_lines(p.get('notes', []))
     for im in p.get('images', []):
-        span = (f', values from {_plain(im["min"])} to {_plain(im["max"])}'
-                if 'min' in im else '')
+        span = f', first row at y = {_plain(im["first_row"])}' if 'first_row' in im else ''
+        span += (f', values from {_plain(im["min"])} to {_plain(im["max"])}'
+                 if 'min' in im else '')
         extra.append(f'image: grid {"x".join(str(v) for v in im["shape"])}, extent '
                      f'{" ".join(_plain(v) for v in im["extent"])}{span}')
         extra += ['\t'.join(_plain(v) for v in row) for row in im.get('values', [])]
