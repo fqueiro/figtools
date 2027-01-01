@@ -10,7 +10,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.transforms import Bbox
 
-from ._engine import _draw_quietly, _renderer
+from ._engine import _draw_quietly, _measurable, _renderer
 from ._measure import (
     _and_insets,
     _away,
@@ -443,17 +443,19 @@ def collisions(fig, pad=0.004):
     `label_lines_inside` found no acceptable place for), 'text/text',
     'text/edge' or 'fit/scale'.
     """
-    _draw_quietly(fig)
-    r = _renderer(fig)
-    if r is None:
-        raise RuntimeError('collisions: this backend exposes no renderer')
-
-    panels = [(n, _Panel(a, r)) for n, ax in enumerate(fig.axes) for a in _and_insets([ax])]
-    found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
-    for n, panel in panels:
-        labels = _labels(panel)
-        for report in (_bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
-                       _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
-                       _under_insets(labels, panel, pad)):
-            found += [(n, *problem) for problem in report]
-    return found
+    with _measurable(fig):
+        _draw_quietly(fig)
+        r = _renderer(fig)
+        if r is None:
+            raise RuntimeError(f'collisions: the window of this figure ({type(fig.canvas).__name__}) '
+                               "has no renderer to measure text with; choose matplotlib's backend "
+                               "for images, matplotlib.use('agg'), before drawing it")
+        panels = [(n, _Panel(a, r)) for n, ax in enumerate(fig.axes) for a in _and_insets([ax])]
+        found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
+        for n, panel in panels:
+            labels = _labels(panel)
+            for report in (_bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
+                           _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
+                           _under_insets(labels, panel, pad)):
+                found += [(n, *problem) for problem in report]
+        return found

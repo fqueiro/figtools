@@ -870,6 +870,32 @@ def test_a_figure_made_without_pyplot_is_checked_and_saved(tmp_path):
     assert (tmp_path / 'f.pdf').exists()
 
 
+@pytest.mark.parametrize('backend', ['pdf', 'svg', 'ps'])
+def test_a_figure_of_a_backend_for_files_is_checked_and_saved(backend, tmp_path):
+    """Their canvases have no renderer to measure text with. The figure keeps
+    its own all the same, by which `savefig` knows what to write."""
+    ft.setup()
+    canvases = importlib.import_module(f'matplotlib.backends.backend_{backend}')
+    plain = _crowded_figure()
+    fig, ax = plt.subplots(figsize=(5.9, 3.0))
+    canvas = canvases.FigureCanvas(fig)   # as under matplotlib.use(backend)
+    for y in (0.50, 0.51, 0.90):
+        ax.plot([2000, 2010], [0.2, y], label=f'series {y:.2f}')
+    ft.label_lines(ax)
+    assert ft.collisions(fig) == ft.collisions(plain) == []
+    for other, here in zip(plain.axes[0].texts, ax.texts):
+        assert here.get_position() == pytest.approx(other.get_position(), abs=1e-6)
+    assert fig.canvas is canvas
+    ft.save(fig, tmp_path / 'f')
+    assert (tmp_path / 'f.pdf').is_file() and (tmp_path / 'f_slides.pdf').is_file()
+    fig.text(1.2, 0.5, 'off the edge')
+    with pytest.raises(RuntimeError, match='runs off'):
+        ft.save(fig, tmp_path / 'bad')
+    assert fig.canvas is canvas
+    plt.close(fig)
+    plt.close(plain)
+
+
 def test_dotplot_keeps_a_limit_set_before_it():
     ft.setup()
     fig, ax = plt.subplots()

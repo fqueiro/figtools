@@ -8,6 +8,7 @@ move (`_may_move`).
 
 import warnings
 import weakref
+from contextlib import contextmanager
 
 from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -138,6 +139,27 @@ _reached = None
 # Figures being drawn by a caller that reports the names left without a place
 # itself, so that the drawing does not warn of them as well.
 _quiet = weakref.WeakSet()
+
+
+@contextmanager
+def _measurable(fig):
+    """Put the Agg canvas on a figure for the length of a block when its own
+    has no renderer to measure text with, as those of matplotlib's backends
+    for PDF, SVG and PostScript have none.
+
+    It gets its own back, since `savefig` without an extension writes that
+    backend's format. The canvas of a window is never taken from it, and a
+    bare one is `_draw_quietly`'s to replace."""
+    canvas = fig.canvas
+    swap = not (hasattr(canvas, 'get_renderer') or canvas.required_interactive_framework
+                or type(canvas) is FigureCanvasBase)
+    if swap:
+        FigureCanvasAgg(fig)   # sets itself as the figure's canvas
+    try:
+        yield
+    finally:
+        if swap:
+            fig.set_canvas(canvas)
 
 
 def _draw_quietly(fig):
