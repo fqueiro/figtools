@@ -1,0 +1,186 @@
+"""Placing labels when the figure is drawn.
+
+Where a label goes depends on how large the panel turned out to be, so a
+helper leaves a job with the figure (`_defer`), which every draw runs
+again, and a job may move an axis limit (`_set_lim`) that is still free to
+move (`_may_move`).
+"""
+
+import warnings
+import weakref
+
+from matplotlib.backend_bases import FigureCanvasBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.layout_engine import PlaceHolderLayoutEngine
+
+# Figures `save` is writing, whose labels stay where they are (`_on_draw`).
+# Kept beside the figures, off them, so the fingerprint never sees it.
+_writing = weakref.WeakSet()
+
+
+def _on_draw(event):
+    """Re-run every deferred placement on this figure.
+
+    Placement depends on the size of the axes box, which is not settled until
+    the figure is drawn: the layout engine sizes it at draw time, after the
+    labels have been added and with room for them. Each job recomputes from
+    its anchors, so running again is free when nothing has changed and
+    self-correcting when something has.
+
+    While `save` writes a figure's files nothing is placed: the files show
+    the labels where the check just passed them. Text measures a little
+    differently at a file's resolution, or in the PDF's renderer, and that
+    little can break a label on another line and send the labels around it
+    somewhere the check never saw.
+    """
+    fig = event.canvas.figure
+    depth = getattr(fig, '_figtools_depth', 0)
+    jobs = getattr(fig, '_figtools_jobs', None)
+    if not jobs or depth >= 3 or fig in _writing:
+        return
+    global _reached
+    outer, _reached = _reached, {}
+    fig._figtools_depth = depth + 1
+    try:
+        # The list is deliberate: `any` over a generator would stop at the
+        # first job that moved something, leaving the rest unplaced.
+        moved = [job(event.renderer) for job in jobs]
+        if any(moved):
+            fig.canvas.draw()
+    finally:
+        fig._figtools_depth, _reached = depth, outer
+    if depth == 0 and fig not in _quiet:
+        _warn_astray(fig)
+
+
+def _whole_figure(ax):
+    """The figure an axes is in, not the subfigure."""
+    return ax.figure.figure
+
+
+def _defer(ax, job):
+    """Run `job(renderer)` on every draw, and once now if we can.
+
+    The job is kept on the whole figure, which is what is drawn: the axes may
+    be in one of its subfigures. Asking for the limits has matplotlib apply an
+    autoscale it has pending, without which the job would measure the panel
+    as it was before the last series was plotted."""
+    fig = _whole_figure(ax)
+    ax.get_xlim(), ax.get_ylim()
+    if not hasattr(fig, '_figtools_jobs'):
+        fig._figtools_jobs = []
+        fig.canvas.mpl_connect('draw_event', _on_draw)
+    fig._figtools_jobs.append(job)
+    # Place immediately as well, so positions are readable (and testable)
+    # straight away rather than only once the figure has been drawn.
+    r = _renderer(fig)
+    if r is not None:
+        job(r)
+
+
+def _renderer(fig):
+    try:
+        return fig.canvas.get_renderer()
+    except AttributeError:
+        return None
+
+
+def _may_move(ax, axis):
+    """May a helper move the limits of `axis` ('x' or 'y')?
+
+    Only while matplotlib still autoscales it, or while the limits there are
+    ones a helper fixed (`dotplot`), which a later draw re-solves. A limit
+    the code set by hand is the figure's decision, a common scale across
+    figures for one, and no helper moves it.
+    """
+    auto = ax.get_autoscalex_on() if axis == 'x' else ax.get_autoscaley_on()
+    now = ax.get_xlim() if axis == 'x' else ax.get_ylim()
+    limits, fixed = getattr(ax, f'_figtools_{axis}lim', (None, False))
+    return auto or (fixed and tuple(now) == limits)
+
+
+def _stretched(ax):
+    """Whether matplotlib widens the limits at each draw to keep an equal
+    aspect, as after `ax.axis('equal')`."""
+    return ax.get_aspect() != 'auto' and ax.get_adjustable() == 'datalim'
+
+
+def _set_lim(ax, axis, lo, hi, auto=None):
+    """Set the limits of `axis` as a helper, recording them on every axes
+    sharing it, so `_may_move` can tell them from limits set by hand.
+
+    The axis goes on autoscaling if it was (`auto` None), so a series drawn
+    afterwards, here or in a panel sharing the axis, rescales it rather than
+    being cut off. Whatever a helper needs of the limits it therefore asks
+    for again at each draw; one that sets them once and for all passes
+    `auto` False. So does every one where an equal aspect sets the limits
+    in turn (`_stretched`), which would take the room made at one end from
+    both, at each draw."""
+    if _stretched(ax):
+        auto = False
+    if axis == 'x':
+        ax.set_xlim(lo, hi, auto=auto)
+    else:
+        ax.set_ylim(lo, hi, auto=auto)
+    shared = (ax.get_shared_x_axes() if axis == 'x'
+              else ax.get_shared_y_axes()).get_siblings(ax)
+    for a in shared:
+        fixed = not (a.get_autoscalex_on() if axis == 'x' else a.get_autoscaley_on())
+        setattr(a, f'_figtools_{axis}lim',
+                (tuple(a.get_xlim() if axis == 'x' else a.get_ylim()), fixed))
+
+
+# What `_x_reach` found on each axes, kept while the jobs of one draw run: in a
+# grid of panels sharing an axis, every labelled one asks about them all.
+_reached = None
+
+
+# Figures being drawn by a caller that reports the names left without a place
+# itself, so that the drawing does not warn of them as well.
+_quiet = weakref.WeakSet()
+
+
+def _draw_quietly(fig):
+    """Draw `fig` without the warnings of `_warn_astray`.
+
+    A figure outside pyplot has a bare canvas, which draws nothing and has
+    no renderer to measure text with. One made without pyplot starts so, and
+    from matplotlib 3.11 one that is closed becomes so, as a notebook closes
+    each figure once it has shown it. It gets the Agg canvas, matplotlib's
+    own for images."""
+    if type(fig.canvas) is FigureCanvasBase:
+        FigureCanvasAgg(fig)   # sets itself as the figure's canvas
+    _quiet.add(fig)
+    try:
+        fig.canvas.draw()
+    finally:
+        _quiet.discard(fig)
+
+
+def _warn_astray(fig):
+    """Warn about each name `label_lines_inside` found no acceptable place
+    for, so that a figure shown without being saved or checked does not pass
+    for a good one."""
+    for ax in fig.axes:
+        for t in ax.texts:
+            astray = getattr(t, '_figtools_astray', None)
+            if astray and t.get_visible():
+                warnings.warn(f'label_lines_inside: {t._figtools_text!r} {astray}, so it is '
+                              f'drawn where it comes closest. Name the lines at their ends '
+                              f'(label_lines) or in a key, make the figure larger, or place '
+                              f'this name by hand with at=.', stacklevel=2)
+
+
+def _hold_layout(fig):
+    """Have a figure without a layout engine keep the axes boxes placed by
+    hand (`layout='none'`), by giving it the engine that does nothing.
+
+    Writing an image of a figure, by `save`, `savefig` or a notebook
+    displaying it, switches the engine off and then puts it back. Matplotlib
+    puts "none" back by reading the default, which `setup` points at
+    constrained layout, so every later draw would lay the boxes out anew.
+    An engine is put back as itself.
+    """
+    if fig.get_layout_engine() is None:
+        fig.set_layout_engine(PlaceHolderLayoutEngine(adjust_compatible=True,
+                                                      colorbar_gridspec=True))
