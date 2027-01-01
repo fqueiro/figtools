@@ -342,6 +342,12 @@ def setup(base=BASE_SIZE, digest=True):
     document (a slide deck, a poster) by changing `base`, never by touching
     individual elements.
 
+    Bars, areas and the dots of a scatter are drawn without an outline. What
+    is an outline and nothing else (a hollow dot or bar, `histtype='step'`,
+    the '->' arrow of an annotation) therefore needs its width given, `lw=1`,
+    or `'lw': 1` in `arrowprops`; without one nothing of it shows, and
+    `collisions` and `save` say so.
+
     `digest` decides whether the companion `save` writes beside each figure
     holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
@@ -453,6 +459,10 @@ def setup(base=BASE_SIZE, digest=True):
         # Data ink.
         'lines.linewidth': 1.8,
         'lines.solid_capstyle': 'round',
+        # No outline on bars, areas and dots, which their fill already ends.
+        # One that has no fill needs a width of its own (`lw=1`), and so does
+        # an arrow drawn as a line: without it nothing of it shows, which
+        # `collisions` reports.
         'patch.linewidth': 0,
         'axes.prop_cycle': mpl.cycler(color=PALETTE),
 

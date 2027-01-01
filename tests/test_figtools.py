@@ -6495,6 +6495,133 @@ def test_the_labels_of_an_inset_are_checked_against_its_own_lines():
     plt.close(fig)
 
 
+# --- marks of which nothing shows -------------------------------------------------
+
+_SIX = np.arange(6.0)
+
+
+def _arrow(**props):
+    return lambda ax, **kw: ax.annotate('the peak', (4, 4), (1, 1), arrowprops={**props, **kw})
+
+
+# What is an outline and nothing else, drawn with a width when given one, and
+# what the check says of it under `setup`.
+_OUTLINES = {
+    'hollow dots': (lambda ax, **kw: ax.scatter(_SIX, _SIX, facecolors='none', edgecolors='k', **kw), '6 markers'),
+    'white dots': (lambda ax, **kw: ax.scatter(_SIX, _SIX, c='w', edgecolors='C0', label='a', **kw), "6 markers 'a'"),
+    'some hollow dots': (lambda ax, **kw: ax.scatter(
+        _SIX, _SIX, facecolors=['C0', 'none'] * 3, edgecolors='C0', **kw), '3 markers'),
+    'step histogram': (lambda ax, **kw: ax.hist([_SIX, _SIX + 1], histtype='step', **kw), '2 Polygons'),
+    'stairs': (lambda ax, **kw: ax.stairs([1, 2, 1], **kw), '1 StepPatch'),
+    'hollow bars': (lambda ax, **kw: ax.bar(_SIX, _SIX + 1, fill=False, label='plan', **kw), "6 bars 'plan'"),
+    'white bars': (lambda ax, **kw: ax.barh(_SIX, _SIX + 1, color='white', edgecolor='k', **kw), '6 bars'),
+    'bars on grey': (lambda ax, **kw: (ax.set_facecolor('.9'), ax.bar(_SIX, _SIX + 1, color='.9', edgecolor='k', **kw)),
+                     '6 bars'),
+    'area': (lambda ax, **kw: ax.fill_between(_SIX, _SIX + 1, facecolor='none', edgecolor='k', **kw), '1 '),
+    'rectangle': (lambda ax, **kw: ax.add_patch(plt.Rectangle((0, 0), 1, 1, fc='none', ec='r', **kw)), '1 Rectangle'),
+    'on a second axis': (lambda ax, **kw: ax.twinx().scatter(_SIX, _SIX, facecolors='none', edgecolors='k', **kw),
+                         '6 markers'),
+    'in an inset': (lambda ax, **kw: ax.inset_axes([.1, .5, .4, .4]).bar([1, 2], [1, 2], fill=False, **kw), '2 bars'),
+    'arrow': (_arrow(arrowstyle='->'), "the arrow of 'the peak'"),
+    'leader': (_arrow(arrowstyle='-', color='.4'), "the arrow of 'the peak'"),
+    'arrow alone': (lambda ax, **kw: ax.annotate('', (4, 4), (1, 1), arrowprops={'arrowstyle': '<->', **kw}),
+                    'an arrow')}
+
+
+@pytest.mark.parametrize(('draw', 'what'), _OUTLINES.values(), ids=_OUTLINES)
+def test_an_outline_of_no_width_is_reported(draw, what, tmp_path):
+    """Under `setup` shapes have none unless told, so a hollow mark was not
+    drawn at all, and `save` wrote the empty panel."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    ax.set(xlim=(-1, 8), ylim=(-1, 8))
+    draw(ax)
+    (_, kind, says), = ft.collisions(fig)
+    assert kind == 'mark/invisible' and f'nothing shows of {what}' in says
+    assert ("'lw': 1 in arrowprops" if 'arrow' in what else 'pass lw=1') in says
+    with pytest.raises(RuntimeError, match='fails the check at the paper size, no file written:\n.*mark/invisible'):
+        ft.save(fig, tmp_path / 'fig')
+    assert not list(tmp_path.iterdir())
+    plt.close(fig)
+    fig, ax = plt.subplots()
+    ax.set(xlim=(-1, 8), ylim=(-1, 8))
+    draw(ax, lw=1)
+    assert 'mark/invisible' not in _kinds(fig)
+    plt.close(fig)
+
+
+def test_what_indicates_an_inset_is_reported_with_no_width():
+    ft.setup()
+    for kw in ({}, {'lw': 1}):
+        fig, ax = plt.subplots()
+        ax.plot(_SIX, _SIX)
+        drawn = ax.indicate_inset_zoom(ax.inset_axes([.1, .5, .4, .4], xlim=(3, 4), ylim=(3, 4)), **kw)
+        if kw and isinstance(drawn, tuple):   # before matplotlib 3.10 the width reaches the frame alone
+            for line in drawn[1]:
+                line.set_linewidth(1)
+        assert ('mark/invisible' in _kinds(fig)) == (not kw)
+        plt.close(fig)
+
+
+def _clipped(ax):
+    circle = matplotlib.patches.Circle((.5, .5), .4, facecolor='none')
+    ax.imshow([[1, 2]], extent=(0, 1, 0, 1)).set_clip_path(ax.add_patch(circle))
+
+
+_NOT_MISSING = {
+    'bars': lambda ax: ax.bar(_SIX, _SIX),
+    'bars with white edges': lambda ax: ax.bar(_SIX, _SIX, edgecolor='w'),
+    'white bars': lambda ax: ax.bar(_SIX, _SIX, color='w'),
+    'bars of no colour under others': lambda ax: ax.bar(_SIX, _SIX, color='none'),
+    'hatched bars': lambda ax: ax.bar(_SIX, _SIX, facecolor='none', edgecolor='k', hatch='//'),
+    'clear bars': lambda ax: ax.bar(_SIX, _SIX, fill=False, edgecolor='k', alpha=0),
+    'missing bars': lambda ax: ax.bar(_SIX, _SIX * np.nan, fill=False, edgecolor='k'),
+    'switched off': lambda ax: ax.scatter(_SIX, _SIX, facecolors='none', edgecolors='k').set_visible(False),
+    'no dots': lambda ax: ax.scatter([], [], facecolors='none', edgecolors='k', label='in the key'),
+    'missing dots': lambda ax: ax.scatter([1, np.nan], [np.nan, 1], facecolors='none', edgecolors='k'),
+    'dots past the limits': lambda ax: (ax.scatter([9], [9], facecolors='none', edgecolors='k'), ax.set_xlim(0, 5)),
+    'dots by a variable': lambda ax: ax.scatter(_SIX, _SIX, c=_SIX, cmap='Greys', edgecolors='k'),
+    'dots with no outline': lambda ax: ax.scatter(_SIX, _SIX, facecolors='none', edgecolors='none'),
+    'crosses': lambda ax: ax.scatter(_SIX, _SIX, marker='x'),
+    'an empty step histogram': lambda ax: ax.hist([], histtype='step'),
+    'strokes of no width': lambda ax: ax.vlines(_SIX, 0, _SIX, lw=0),
+    'a clip path': _clipped,
+    'an arrow with a fill': _arrow(facecolor='k', shrink=.05),
+    'an arrow of no colour': _arrow(arrowstyle='->', color='none'),
+    'an arrow switched off': lambda ax: _arrow(arrowstyle='->')(ax).set_visible(False),
+    'an arrow to a point out of view': lambda ax: (ax.set_xlim(0, 3), _arrow(arrowstyle='->')(ax)),
+    'a legend and a boxed note': lambda ax: (ax.bar(_SIX, _SIX, label='a'), ax.legend(frameon=True), ax.text(
+        2, 2, 'note', bbox={'boxstyle': 'round', 'fc': 'w'})),
+    'contours': lambda ax: (ax.contour(np.outer(_SIX, _SIX)), ax.contourf(
+        np.outer(_SIX, _SIX), colors='none', hatches=['/', None])),
+    'colour bars': lambda ax: (ax.figure.colorbar(ax.imshow(np.eye(3)), extend='both', drawedges=True),
+                               ax.figure.colorbar(ax.contourf(np.outer(_SIX, _SIX)))),
+    'a grid with white cells': lambda ax: ax.pcolormesh(np.eye(3), cmap='Greys', edgecolors='k'),
+    'kinds of plot': lambda ax: (ax.pie([1, 2], wedgeprops={'width': .3}), ax.boxplot([_SIX]), ax.violinplot([_SIX]),
+                                 ax.boxplot([_SIX], patch_artist=True), ax.stackplot(_SIX, _SIX), ax.stem(_SIX, _SIX),
+                                 ax.quiver(_SIX, _SIX, _SIX, _SIX), ax.barbs(_SIX, _SIX, 9 * _SIX, _SIX), ax.hexbin(_SIX, _SIX),
+                                 ax.streamplot(_SIX, _SIX, np.ones((6, 6)), np.ones((6, 6)))),
+    'pandas': lambda ax: [pd.DataFrame({'a': _SIX, 'b': _SIX + 1}).plot(kind=kind, ax=ax) for kind in (
+        'line', 'bar', 'barh', 'hist', 'box', 'area')],
+    'the helpers': lambda ax: (
+        ft.shade(ax, 1, 2, 'crisis'), ft.pointrange(ax, _SIX, _SIX, _SIX - 1, _SIX + 1),
+        ft.band(ax, _SIX, _SIX - 1, _SIX + 1), ft.refline(ax, 1, 'one'), ft.key(ax, [('a', 'C0')]),
+        ft.label_points(ax, _SIX, _SIX, list('abcdef')), ft.binscatter(ax, _SIX, _SIX ** 2, bins=3),
+        ft.label_scatter(ax, _SIX, _SIX, list('abcdef'), fit=True), ft.label_area(
+            ax, ax.fill_between(_SIX, 0, .01), 'too thin for its name'))}
+
+
+@pytest.mark.parametrize('style', ['setup', 'matplotlib'])
+@pytest.mark.parametrize('draw', _NOT_MISSING.values(), ids=_NOT_MISSING)
+def test_what_is_drawn_or_meant_to_be_unseen_is_not_reported_missing(draw, style):
+    ft.setup()
+    with matplotlib.rc_context({} if style == 'setup' else {'patch.linewidth': 1}):
+        fig, ax = plt.subplots()
+        draw(ax)
+        assert 'mark/invisible' not in _kinds(fig)
+    plt.close(fig)
+
+
 # --- fits ---------------------------------------------------------------------
 
 @pytest.mark.parametrize('controls', ['year and its square', 'euros'])

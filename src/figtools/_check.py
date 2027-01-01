@@ -1,6 +1,7 @@
 """The check on a drawn figure: `collisions`."""
 
 import copy
+from collections import Counter
 from functools import cache
 from itertools import chain, combinations
 from typing import NamedTuple
@@ -16,16 +17,20 @@ from ._measure import (
     _away,
     _axis_texts,
     _crosses,
+    _falls_in,
     _holds,
     _joined,
     _letter_boxes,
     _margin_texts,
     _meets,
     _name,
+    _offsets,
+    _on_panel,
     _pad_box,
     _Panel,
     _plotted,
     _right_columns,
+    _shown_within,
     _text_blocks,
     _to_axes,
 )
@@ -302,6 +307,88 @@ def _bent_fits(ax):
                                 f'values given, drawn on a {scale} scale')
 
 
+def _vanished(artist, panel, n):
+    """Which of an artist's `n` marks show nothing though they were asked for
+    an outline: one in a colour that shows, with no width, around a fill that
+    does not show. Neither clear nor the panel's own colour shows, as the
+    white fill of a hollow dot."""
+    lw = np.atleast_1d(artist.get_linewidth())
+    edges, faces = (np.reshape(np.asarray(c, float), (-1, 4)) for c in (artist.get_edgecolor(), artist.get_facecolor()))
+    if (not artist.get_visible() or artist.get_hatch() or artist.get_path_effects() or lw.all()
+            or not len(edges)):
+        return np.zeros(n, bool)
+    if isinstance(artist, mpl.patches.FancyArrowPatch) and not np.any(artist._get_path_in_displaycoord()[1]):
+        faces = faces[:0]   # an arrow drawn as a line, whose fill colour is for nothing
+    under = next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
+                 panel.ax.figure.figure.get_facecolor())
+
+    def shows(colors):
+        seen = (colors[:, 3] > 0) & (np.abs(colors[:, :3] - under[:3]).max(axis=1) > 0.002)
+        return seen[np.arange(n) % len(seen)] if len(seen) else np.zeros(n, bool)
+    return shows(edges) & ~shows(faces) & (lw[np.arange(n) % len(lw)] == 0)
+
+
+def _invisible(panel):
+    """The marks that were asked for an outline and of which nothing shows
+    (`_vanished`).
+
+    Under `setup` a shape has an outline only where it is given a width
+    (`patch.linewidth` is 0), so hollow dots, hollow bars, a step histogram or
+    an arrow drawn as a line vanish without one, and leave a panel with its
+    axes and ticks. Passed over is what the code can have meant: a mark with
+    no colour for an outline, one that is clear, empty, hatched or out of
+    view, and lines and contours, whose width `setup` leaves alone."""
+    ax, lost = panel.ax, Counter()
+
+    def in_view(path, artist):
+        """Whether a shape has any extent, and some of it in view."""
+        pts = _on_panel(ax, artist, path.vertices)
+        pts = pts[np.isfinite(pts).all(axis=1)]
+        (x0, y0), (x1, y1) = _shown_within(artist, ax)
+        return len(pts) > 0 and np.ptp(pts, axis=0).min() > 1e-9 and Bbox.from_extents(x0, y0, x1, y1).overlaps(
+            Bbox([pts.min(axis=0), pts.max(axis=0)]))
+
+    bars = {id(r): c for c in ax.containers if isinstance(c, mpl.container.BarContainer) for r in c.patches}
+    # What `indicate_inset` draws is an artist of its own from matplotlib 3.10.
+    frames = [a.rectangle for a in ax.artists if hasattr(a, 'rectangle') and a.get_visible()]
+    for pa in [*ax.patches, *frames]:
+        arrow = isinstance(pa, mpl.patches.FancyArrowPatch)
+        if (_vanished(pa, panel, 1)[0] and pa.get_linestyle() not in ('None', 'none', ' ', '')
+                and (arrow or in_view(pa.get_path(), pa))):
+            lost['bar' if id(pa) in bars else 'arrow' if arrow else type(pa).__name__, _name(bars.get(id(pa), pa))] += 1
+    for coll in ax.collections:
+        # Faces coloured by a variable are the data, whatever colour they come to.
+        if (isinstance(coll, (mpl.collections.LineCollection, mpl.contour.ContourSet))
+                or (coll.get_array() is not None and coll.get_fill())):
+            continue
+        if isinstance(coll, mpl.collections.PathCollection):
+            off = _offsets(coll)
+            gone = _vanished(coll, panel, len(off))
+            if gone.any():
+                sizes = coll.get_sizes()
+                pts = panel.inv.transform(coll.get_offset_transform().transform(off))
+                gone &= _falls_in(pts, _shown_within(coll, ax)) & (np.resize(sizes, len(off)) > 0 if len(sizes) else True)
+                lost['marker', _name(coll)] += int(gone.sum())
+        elif isinstance(coll, mpl.collections.QuadMesh):
+            lost['grid of cells', _name(coll)] += int(_vanished(coll, panel, 1)[0])
+        else:
+            paths = coll.get_paths()
+            lost[type(coll).__name__, _name(coll)] += sum(
+                bool(in_view(paths[i], coll)) for i in np.flatnonzero(_vanished(coll, panel, len(paths))))
+    for (thing, name), n in lost.items():
+        if n:
+            yield 'mark/invisible', (f"nothing shows of {n} {thing}{'s' if n > 1 else ''}"
+                                     f"{'' if name == 'unlabelled' else f' {name!r}'}: no fill that shows, and an "
+                                     'outline of width 0; pass lw=1, or call set_linewidth(1) on it')
+    for t in ax.texts:
+        arrow = getattr(t, 'arrow_patch', None)
+        if (arrow is not None and t.get_visible() and t._check_xy(panel.renderer)
+                and _vanished(arrow, panel, 1)[0]):
+            whose = f'the arrow of {_words(t)!r}' if _words(t) else 'an arrow'
+            yield 'mark/invisible', (f'nothing shows of {whose}: no fill that shows, and a line of width 0; '
+                                     "pass 'lw': 1 in arrowprops")
+
+
 def _over_labels(labels, panel, pad):
     """Each label over another, or over what the y-axis writes."""
     for one, other in combinations(labels, 2):
@@ -415,7 +502,7 @@ def _over_shapes_and_markers(labels, panel, pad):
 def collisions(fig, pad=0.004):
     """Report labels that overlap another label, sit on a plotted line or
     marker, or cross the edge of a filled shape, any other text printed over
-    text, and text that runs off the figure.
+    text, text that runs off the figure, and marks of which nothing shows.
 
     Direct labelling fails silently: a label landing on a line, or on another
     label, still renders and still raises nothing, so it survives until
@@ -494,12 +581,23 @@ def collisions(fig, pad=0.004):
     other label over a name is a label/label collision, since it hides an
     observation.
 
+    A mark that was asked for an outline and is drawn with none is reported
+    as a 'mark/invisible': a patch, a collection or an arrow of a panel whose
+    edge colour shows, whose fill does not (there is none, or it is the
+    panel's own colour, as the white of a hollow dot), and whose line width is
+    0, which under `setup` it is unless given. Hollow dots and bars,
+    `histtype='step'`, `stairs`, `indicate_inset_zoom` and the '->' of an
+    annotation all vanish so. Pass `lw=1`, or `'lw': 1` in the `arrowprops`
+    of an annotation. Of an arrow whose head is filled, as '-|>', the head
+    shows, and it is not reported though its line is missing; nor is what has
+    no edge colour, or is clear, empty, hatched or out of view.
+
     Returns a list of (panel, kind, description) tuples, empty when clean.
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
     'label/outside', 'label/area' (the name of an area or of a shaded period
     that shows nowhere in the panel), 'label/place' (a line's name that
     `label_lines_inside` found no acceptable place for), 'text/text',
-    'text/edge' or 'fit/scale'.
+    'text/edge', 'fit/scale' or 'mark/invisible'.
     """
     with _measurable(fig):
         _draw_settled(fig)
@@ -512,7 +610,7 @@ def collisions(fig, pad=0.004):
         found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
         for n, panel in panels:
             labels = _labels(panel)
-            for report in (_bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
+            for report in (_invisible(panel), _bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
                            _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
                            _under_axes(labels, panel, pad)):
                 found += [(n, *problem) for problem in report]

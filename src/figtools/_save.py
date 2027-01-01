@@ -96,9 +96,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     figure's aspect ratio. The figure is re-rendered at that size, letting
     the deferred label placement re-solve for it, and written whole rather
     than cropped to its content, so figures built alike come out the same
-    size. `save` refuses a figure whose labels collide or whose text runs
-    off it at any of the sizes: a bad figure on disk outlives the session
-    that could have noticed it. It then writes none of the files, so those
+    size. `save` refuses a figure in which `collisions` finds anything at any
+    of the sizes, labels that collide, text that runs off it or marks that do
+    not show: a bad figure on disk outlives the session that could have
+    noticed it. It then writes none of the files, so those
     of an earlier call stay as they were, in step with one another and with
     their companion. The figure is restored to its on-screen size
     afterwards.
@@ -256,11 +257,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
             fig.set_size_inches(w, w * h0 / w0)
             hits = collisions(fig)  # draws first, so placement re-solves
             if hits:
-                what = '\n'.join(f'  panel {p} {kind:12} {msg}'
+                what = '\n'.join(f'  panel {p} {kind:14} {msg}'
                                  for p, kind, msg in hits)
-                raise RuntimeError(f'save: labels overlap or text runs off '
-                                   f'the figure at the {t} size, no file '
-                                   f'written:\n{what}')
+                raise RuntimeError(f'save: the figure fails the check at the {t} '
+                                   f'size, no file written:\n{what}')
             # The whole figure, not the tight box `setup` sets for other
             # saves: that box crops to the drawn content and pads it, so
             # each file would miss its target width by its own amount.
