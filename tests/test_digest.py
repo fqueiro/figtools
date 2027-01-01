@@ -1484,3 +1484,16 @@ def test_a_word_in_a_row_of_words_names_the_rule_it_stands_on():
     assert 'x = 0 "cutoff"' in text and 'note: cutoff' not in text
     assert 'note: control' in text and 'note: treated' in text
     plt.close(fig)
+
+
+@pytest.mark.parametrize('row', [['***', '**', 'n.s.', '***', '***'], ['Jan', 'Mar', 'May', 'Jul', 'Sep'],
+                                 ['**', 'n.s.', '*']], ids=['stars', 'months', 'three'])
+def test_a_word_that_is_one_of_many_or_a_result_names_no_rule(row):
+    fig, ax = plt.subplots()
+    ax.plot([-2, 2], [0, 1])
+    ax.axvline(0)
+    for i, word in enumerate(row):
+        ax.text(i - len(row) // 2, 1.02, word, transform=ax.get_xaxis_transform())
+    assert panel(fig)['rules'] == [{'axis': 'x', 'value': 0}]
+    assert len(panel(fig)['notes']) == len(row)
+    plt.close(fig)

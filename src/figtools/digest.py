@@ -1245,11 +1245,12 @@ def _name_rules(reading, beside):
 
     It may be there for another reason, as one of the sample sizes along an
     event study, of the estimates beside the rows of a plot, or of the values
-    that lines end at. So one that holds a figure, or is no word ('***'),
-    names nothing when two others at its level stand on nothing, or one that
+    that lines end at. So one that holds a figure, or is no word ('***',
+    'n.s.'), names nothing when two others at its level stand on nothing, or one that
     holds a figure too. Left as a note it is still in the digest, where a
     wrong name would take it out of its row. A word ('cutoff', between
-    'control' and 'treated') is the name of what it stands on.
+    'control' and 'treated') is the name of what it stands on, but not one
+    of a longer row, as of months or countries.
     In a span there is room for a row, so one placed by its transform names
     a span only when it is the only text there and no other at its level
     stands outside every span."""
@@ -1268,8 +1269,9 @@ def _name_rules(reading, beside):
         for t, on, within in texts:
             row = loose.get(t.level, ())
             figures = [bool(re.search(r'\d', text)) for text in row]
-            word = re.search(r'[^\W\d_]', t.text) and not re.search(r'\d', t.text)
-            if not word and (len(row) > 1 or any(figures)):
+            word = (re.search(r'[^\W\d_]', t.text) and not re.search(r'\d', t.text)
+                    and t.text.replace('.', '').strip('() ').lower() != 'ns')
+            if len(row) > 2 or (not word and (len(row) > 1 or any(figures))):
                 on = within = ()
             if t.note is not None:
                 within = [s for s in within if not row and 1 == sum(

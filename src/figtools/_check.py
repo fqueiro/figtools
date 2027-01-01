@@ -307,10 +307,6 @@ def _bent_fits(ax):
                                 f'values given, drawn on a {scale} scale')
 
 
-# A square around nothing, closed: a mark as small as a point has one.
-_SQUARE = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]])
-
-
 def _vanished(artist, panel, n):
     """Which of an artist's `n` marks show nothing though they were asked for
     an outline, one in a colour that shows but with no width: those with no
@@ -323,53 +319,75 @@ def _vanished(artist, panel, n):
         return np.zeros(n, bool), np.zeros(n, bool)
     if isinstance(artist, mpl.patches.FancyArrowPatch) and not np.any(artist._get_path_in_displaycoord()[1]):
         faces = faces[:0]   # an arrow drawn as a line, whose fill colour is for nothing
-    under = next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
-                 panel.ax.figure.figure.get_facecolor())
+    under = _behind(panel)
 
     def each(seen):
         return seen[np.arange(n) % len(seen)] if len(seen) else np.zeros(n, bool)
-    lost = each((edges[:, 3] > 0) & _unlike(edges, under)) & (lw[np.arange(n) % len(lw)] == 0)
+    lost = each(_unlike(edges, under)) & (lw[np.arange(n) % len(lw)] == 0)
     filled = each(faces[:, 3] > 0)
     return lost & ~filled, lost & filled & ~each(_unlike(faces, under))
 
 
-def _unlike(colors, under):
-    """Which of these colours are told from the colour `under` them."""
-    return np.abs(colors[:, :3] - under[:3]).max(axis=1) > 0.002
+def _unlike(colors, under, by=0.002):
+    """Which of these colours are told from the colour `under` them, seen
+    through them where they are transparent."""
+    return colors[:, 3] * np.abs(colors[:, :3] - under[:3]).max(axis=1) > by
 
 
-def _on_colour(panel, artist, paths):
-    """Which of `paths`, the outlines of an artist's marks in fractions of
-    the panel, lie on something coloured that is drawn below them: an image,
-    a grid of cells, a filled contour or another filled shape."""
-    ax, over = panel.ax, np.zeros(len(paths), bool)
-    white = ax.get_facecolor()
-    drawn = sorted((a for a in ax.get_children() if a.get_visible()), key=lambda a: a.get_zorder())
-    for other in drawn[:next((i for i, a in enumerate(drawn) if a is artist), 0)]:
-        if isinstance(other, mpl.image.AxesImage):
-            x0, x1, y0, y1 = other.get_extent()
-            grounds, tr = [mpl.path.Path.unit_rectangle().transformed(
-                mpl.transforms.Affine2D().scale(x1 - x0, y1 - y0).translate(x0, y0))], ax.transData
-        elif isinstance(other, mpl.collections.QuadMesh):
-            corners = other.get_coordinates()
-            edge = [corners[0], corners[1:, -1], corners[-1, -2::-1], corners[-2::-1, 0]]
-            grounds, tr = [mpl.path.Path(np.concatenate(edge))], other.get_transform()
-        elif isinstance(other, (mpl.patches.Patch, mpl.collections.PolyCollection, mpl.contour.ContourSet)):
-            if other is ax.patch or (isinstance(other, mpl.contour.ContourSet) and not other.filled):
-                continue
-            faces = np.reshape(np.asarray(other.get_facecolor(), float), (-1, 4))
-            grounds = [other.get_path()] if isinstance(other, mpl.patches.Patch) else other.get_paths()
-            seen = (faces[:, 3] > 0) & _unlike(faces, white)
-            grounds = [g for i, g in enumerate(grounds) if len(seen) and seen[i % len(seen)] and len(g.vertices)]
-            tr = other.get_transform()
-        else:
+def _behind(panel):
+    """The colour a panel's marks are drawn on."""
+    return next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
+                panel.ax.figure.figure.get_facecolor())
+
+
+def _coloured(panel):
+    """What a mark in the panel's own colour shows on, as outlines in
+    fractions of the panel: each image and grid of cells, and the filled
+    shapes and contour layers of a colour well apart from the panel's. A
+    fifth of the way to black is enough, as the grey of a bar; the tint of a
+    confidence band is not."""
+    for art in panel.ax.get_children():
+        if not art.get_visible() or art is panel.ax.patch:
             continue
-        for ground in grounds:
-            ground = panel.inv.transform_path(tr.transform_path(ground))
-            over |= [path.intersects_path(ground, filled=True) for path in paths]
-        if over.all():
-            break
-    return over
+        spread = isinstance(art, mpl.collections.Collection) and len(art.get_offsets()) > 1   # as the cells of `hexbin`
+        corners = None   # of what is taken whole, in pixels
+        if isinstance(art, (mpl.image.AxesImage, mpl.collections.QuadMesh)):
+            corners = art.get_window_extent(panel.renderer).get_points()
+        elif isinstance(art, mpl.collections.TriMesh):
+            corners = art.get_transform().transform(np.concatenate([p.vertices for p in art.get_paths()]))
+        elif spread and isinstance(art, mpl.collections.PolyCollection):
+            corners = art.get_offset_transform().transform(_offsets(art))
+        if corners is not None:
+            corners = panel.inv.transform(corners)
+            (x0, y0), (x1, y1) = np.nanmin(corners, axis=0), np.nanmax(corners, axis=0)
+            yield mpl.path.Path([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)])
+        elif not spread and isinstance(art, (mpl.patches.Patch, mpl.collections.PolyCollection,
+                                             mpl.collections.PatchCollection, mpl.contour.ContourSet)):
+            paths = [art.get_path()] if isinstance(art, mpl.patches.Patch) else art.get_paths()
+            seen = _unlike(np.reshape(np.asarray(art.get_facecolor(), float), (-1, 4)), _behind(panel), by=0.18)
+            for i, path in enumerate(paths):
+                if len(seen) and seen[i % len(seen)] and len(path.vertices) > 2:
+                    yield panel.inv.transform_path(art.get_transform().transform_path(path))
+
+
+def _on_colour(panel, boxes):
+    """Which marks in the panel's own colour show, given the box of each, one
+    (x0, y0, x1, y1) a row in fractions of the panel: those whose middle is on
+    something coloured, and those between two coloured things, as the middle
+    category of a stacked bar. One that only stands next to a coloured bar
+    has no edge on its other side."""
+    (x0, y0, x1, y1), e = boxes.T, 0.002
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    probes = np.concatenate([np.column_stack(p) for p in
+                             ((x, y), (x0 - e, y), (x1 + e, y), (x, y0 - e), (x, y1 + e))])
+    on = np.zeros(len(probes), bool)
+    for path in _coloured(panel):
+        box = path.get_extents()
+        near = np.flatnonzero(~on & (probes >= box.min).all(axis=1) & (probes <= box.max).all(axis=1))
+        if len(near):
+            on[near] = path.contains_points(probes[near])
+    middle, left, right, low, high = on.reshape(5, -1)
+    return middle | (left & right) | (low & high)
 
 
 def _invisible(panel):
@@ -392,16 +410,15 @@ def _invisible(panel):
         return len(pts) > 0 and np.ptp(pts, axis=0).min() > 1e-9 and Bbox.from_extents(x0, y0, x1, y1).overlaps(
             Bbox([pts.min(axis=0), pts.max(axis=0)]))
 
-    def on_panel(artist, paths):
-        """An artist's outlines in fractions of the panel."""
-        return [panel.inv.transform_path(artist.get_transform().transform_path(path)) for path in paths]
-
-    def gone(artist, outlines, n=1):
-        """Which of an artist's `n` marks show nothing where they lie, given
-        a function that returns their `outlines` in fractions of the panel."""
-        empty, white = _vanished(artist, panel, n)
+    def gone(artist, paths=None, points=None):
+        """Which of an artist's marks show nothing where they lie, given
+        their outlines or, for dots, where they are in the panel."""
+        empty, white = _vanished(artist, panel, len(paths if points is None else points))
         if white.any():
-            white = white & ~_on_colour(panel, artist, outlines())
+            boxes = (np.hstack([points, points]) if points is not None else np.array(
+                [panel.inv.transform_path(artist.get_transform().transform_path(path)).get_extents().extents
+                 for path in paths]))
+            white[white] = ~_on_colour(panel, boxes[white])
         return empty | white
 
     bars = {id(r): c for c in ax.containers if isinstance(c, mpl.container.BarContainer) for r in c.patches}
@@ -409,7 +426,7 @@ def _invisible(panel):
     frames = [a.rectangle for a in ax.artists if hasattr(a, 'rectangle') and a.get_visible()]
     for pa in [*ax.patches, *frames]:
         arrow = isinstance(pa, mpl.patches.FancyArrowPatch)
-        if (gone(pa, lambda: on_panel(pa, [pa.get_path()])).any() and pa.get_linestyle() not in ('None', 'none', ' ', '')
+        if (gone(pa, [pa.get_path()]).any() and pa.get_linestyle() not in ('None', 'none', ' ', '')
                 and (arrow or in_view(pa.get_path(), pa))):
             lost['bar' if id(pa) in bars else 'arrow' if arrow else type(pa).__name__, _name(bars.get(id(pa), pa))] += 1
     for coll in ax.collections:
@@ -420,7 +437,7 @@ def _invisible(panel):
         if isinstance(coll, mpl.collections.PathCollection):
             off = _offsets(coll)
             pts = panel.inv.transform(coll.get_offset_transform().transform(off))
-            lacking = gone(coll, lambda: [mpl.path.Path(p + 1e-3 * _SQUARE) for p in pts], n=len(off))
+            lacking = gone(coll, points=pts)
             if lacking.any():
                 sizes = coll.get_sizes()
                 lacking &= (_falls_in(pts, _shown_within(coll, ax))
@@ -431,7 +448,7 @@ def _invisible(panel):
         else:
             paths = coll.get_paths()
             lost[type(coll).__name__, _name(coll)] += sum(
-                bool(in_view(paths[i], coll)) for i in np.flatnonzero(gone(coll, lambda: on_panel(coll, paths), n=len(paths))))
+                bool(in_view(paths[i], coll)) for i in np.flatnonzero(gone(coll, paths)))
     for (thing, name), n in lost.items():
         if n:
             yield 'mark/invisible', (f"nothing shows of {n} {thing}{'s' if n > 1 else ''}"

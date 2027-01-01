@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import types
 import warnings
 from itertools import combinations, pairwise
@@ -3006,6 +3007,7 @@ def test_style_puts_back_the_digest_choice_as_it_found_it():
 # backend is the process's.
 _NOTEBOOK = '''
 import sys
+import time
 import matplotlib
 from IPython.core.interactiveshell import InteractiveShell
 from traitlets.config import Config
@@ -7077,9 +7079,15 @@ _ON = np.linspace(0, 1, 9)
     (lambda ax: ax.imshow(np.outer(_ON, _ON), extent=(0, 1, 0, 1)), 3),
     (lambda ax: ax.fill_between(_ON, 0, 1, color='.8'), 3),
     (lambda ax: ax.fill_between(_ON, 0, .5, color='.8'), 2),
+    (lambda ax: ax.hexbin(*np.random.default_rng(0).random((2, 3000)), gridsize=20), 3),
+    (lambda ax: ax.tripcolor(np.tile(_ON, 9), np.repeat(_ON, 9), np.arange(81.0), shading='gouraud'), 3),
+    (lambda ax: ax.add_collection(matplotlib.collections.PatchCollection(
+        [plt.Rectangle((x, 0), .5, 1) for x in (0, .5)], facecolor='C0')), 3),
     (lambda ax: ax.fill_between(_ON, 0, 1, color='w'), 0),
+    (lambda ax: ax.fill_between(_ON, 0, 1, color='C0', alpha=.15, lw=0), 0),
     (lambda ax: ax.plot(_ON, _ON), 0),
-    (lambda ax: None, 0)], ids=['contourf', 'cells', 'image', 'band', 'half a band', 'white', 'line', 'nothing'])
+    (lambda ax: None, 0)], ids=['contourf', 'cells', 'image', 'band', 'half a band', 'hexagons', 'smooth triangles', 'areas', 'white',
+         'pale band', 'line', 'nothing'])
 def test_white_marks_show_over_something_coloured(ground, shown):
     """Hollow dots that lost their outline are invisible on the panel, and
     plain to see on a map: the check said nothing of them showed there."""
@@ -7093,12 +7101,91 @@ def test_white_marks_show_over_something_coloured(ground, shown):
 
 
 def test_white_bars_show_on_or_between_coloured_ones():
+    """Not beside one: a hollow bar next to a filled one of its group, or on
+    top of it, has an edge on one side alone, and was passed for that."""
     ft.setup()
-    fig, (inside, between, alone) = plt.subplots(1, 3)
-    inside.barh(list('abc'), [10, 9, 8], color='.8')
-    inside.barh(list('abc'), [6, 7, 3], height=.3, color='white', edgecolor='k')
+    fig, axes = plt.subplots(2, 3)
+    inside, between, alone, grouped, on_top, next_in_line = axes.flat
+    x, hollow = np.arange(3), {'facecolor': 'white', 'edgecolor': 'C0'}
+    inside.bar(x, [10, 9, 8], color='.8')
+    inside.bar(x, [6, 7, 3], .3, **hollow)
     for left, width, color in zip((0, 3, 5), (3, 2, 4), ('C0', 'white', 'C1')):
-        between.barh(list('abc'), [width] * 3, left=left, color=color, edgecolor='.5')
-    alone.barh(list('abc'), [6, 7, 3], color='white', edgecolor='k')
-    assert [panel for panel, kind, _ in ft.collisions(fig) if kind == 'mark/invisible'] == [2]
+        between.barh(x, [width] * 3, left=left, color=color, edgecolor='.5')
+    alone.bar(x, [6, 7, 3], **hollow)
+    grouped.bar(x - .2, [3, 4, 5], .4)
+    grouped.bar(x + .2, [2, 4, 6], .4, **hollow)
+    on_top.bar(x, [3, 4, 5])
+    on_top.bar(x, [2, 4, 6], bottom=[3, 4, 5], **hollow)
+    next_in_line.bar(x, [3, 4, 5], 1)
+    next_in_line.bar(x + 3, [2, 4, 6], 1, **hollow)
+    lost = {panel: text for panel, kind, text in ft.collisions(fig) if kind == 'mark/invisible'}
+    assert sorted(lost) == [2, 3, 4, 5]
+    assert all('of 3 bars' in text for text in lost.values())
     plt.close(fig)
+
+
+def test_many_white_points_on_a_map_are_checked_in_a_moment():
+    """Each was compared with each layer of the contours: 106 seconds."""
+    ft.setup()
+    g, r = np.linspace(0, 1, 200), np.random.default_rng(0)
+    fig, ax = plt.subplots()
+    ax.contourf(g, g, np.sin(9 * g[:, None]) * np.cos(7 * g))
+    ax.scatter(*r.random((2, 20_000)), c='white', edgecolors='k', s=4)
+    start = time.perf_counter()
+    assert [f for f in ft.collisions(fig) if f[1] == 'mark/invisible'] == []
+    assert time.perf_counter() - start < 20
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('width', [4.1, 5.9, 6.4])
+def test_names_without_room_at_any_width_are_an_error_at_each(width):
+    """The room was measured as it is now and the name as it wraps on the
+    slide, so at the two larger widths this one was printed over the '80'."""
+    ft.setup()
+    x = np.arange(3)
+    fig, ax = plt.subplots(figsize=(width, 0.6 * width))
+    ax.bar(x, [1, .7, 1], color='.85')
+    ax.twinx().plot(x, [54, 80, 69], color='.5')
+    ax.plot(x, [1.36, 1.28, 1.3], label='Produto interno bruto')
+    with pytest.raises(ValueError, match='writes in the right margin'):
+        ft.label_lines(ax)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('beside', [
+    lambda ax: ax.text(2, 3.3, '3.0', ha='center'),
+    lambda ax: ax.axhline(3.6, ls=':'),
+    lambda ax: ax.plot([0, 1, 2], [3, 3.4, 3.5], label='net')], ids=['value', 'rule', 'another line'])
+def test_a_name_over_a_wide_bar_goes_past_it_where_anything_is_in_the_way(beside):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.5))
+    ax.bar([0, 1, 2], [3, 3, 3], color='.85')
+    ax.plot([0, 1, 2], [3.2, 3.3, 3.6], label='GDP')
+    beside(ax)
+    ax.set_ylim(0, 5)
+    edge = ax.containers[0][2]
+    for name in ft.label_lines(ax):
+        fig.canvas.draw()
+        assert _text_box(name, fig).x0 > edge.get_window_extent().x1
+    plt.close(fig)
+
+
+def test_names_in_one_colour_stay_by_their_lines_in_a_crowded_margin():
+    """The half line that tells two of them apart took a third away from its
+    line, far enough to need a leader."""
+    ft.setup()
+    names = ['Euro area', 'United States', 'Portugal, excluding tourism', 'Spain', 'Rest of the world', 'Italy']
+    styles = ['-', '--', ':', '-.', (0, (1, 3)), (0, (6, 1, 1, 1))]
+    far = []
+    for colors in (['k'] * 6, [f'C{i}' for i in range(6)]):
+        fig, ax = plt.subplots(figsize=(5.9, 3.4))
+        ends = np.array([3.0, 3.1, 3.2, 3.3, 3.45, 3.5])
+        for name, end, style, color in zip(names, ends, styles, colors):
+            ax.plot([0, 1], [0, end], color=color, ls=style, label=name)
+        texts = ft.label_lines(ax, wrap=.13)
+        assert [f for f in ft.collisions(fig) if f[1] == 'label/label'] == []
+        boxes = [_text_box(t, fig) for t in texts]
+        at = ax.transData.transform(np.column_stack([np.ones(6), ends]))[:, 1]
+        far.append(max(abs((b.y0 + b.y1) / 2 - y) / b.height for b, y in zip(boxes, at)))
+        plt.close(fig)
+    assert far[0] <= max(far[1] + 0.5, 1.5) + 0.05
