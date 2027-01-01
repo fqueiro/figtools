@@ -13,6 +13,7 @@ from ._engine import _defer, _may_move, _set_lim, _whole_figure
 from ._measure import (
     _box,
     _densify,
+    _has_place,
     _hits,
     _meets,
     _Panel,
@@ -20,6 +21,8 @@ from ._measure import (
     _to_axes,
     _to_data,
     _touched,
+    _x_at,
+    _x_frac,
 )
 from ._style import GREY, _Drawn, _merged, _text_size
 
@@ -122,6 +125,30 @@ def _rule_side(renderer, ax, ann, axis, raise_top):
     else:
         ann.xyann = (off, 0)
         ann.set_ha('left' if usual else 'right')
+    return True
+
+
+def _over_band(renderer, ax, ann, x0, x1):
+    """Centre the name of a period shaded from `x0` to `x1` on what shows of
+    it, as near as it can stand without hanging over the panel's side; return
+    whether it moved.
+
+    The middle of the whole period is no place for its name once a limit cuts
+    the period short: it may lie in the margin, or in the next panel. Nor is
+    it the middle as drawn on a log axis.
+    """
+    # A value with no place on the axis, as 0 on a log one, lies below all
+    # that have.
+    left, right = sorted(_x_frac(ax, x if _has_place(ax.xaxis, x) else min(ax.get_xlim())) for x in (x0, x1))
+    # Nothing shows of a period out of view: its name waits inside the panel,
+    # marked for `collisions` to report.
+    ann._figtools_unplaced = left >= 1 or right <= 0
+    half = _box(ann, renderer, ax.transAxes.inverted()).width / 2 + 0.002
+    middle = (min(max(left, 0), 1) + min(max(right, 0), 1)) / 2
+    middle = min(max(middle, half), 1 - half) if half < 0.5 else 0.5
+    if abs(_x_frac(ax, ann.xy[0]) - middle) < 1e-4:
+        return False
+    ann.xy = (_x_at(ax, middle), ann.xy[1])
     return True
 
 
@@ -259,8 +286,11 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
     The name sits at the top of the band, or at the highest point down the
     band that the data leaves free when `where` is 'auto'; where the data
     leaves none, the top of the panel rises to make room while the y-axis
-    autoscales, and a top set by hand stays. Keywords pass to `ax.axvspan`
-    and override the defaults.
+    autoscales, and a top set by hand stays. Across, it sits in the middle of
+    what shows of the band, or beside the panel's edge when the middle is too
+    near it for the whole name; the name of a band that is out of view is
+    reported by `collisions`. Keywords pass to `ax.axvspan` and override the
+    defaults.
 
     Returns the span, followed by its label when there is one.
     """
@@ -284,6 +314,7 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
                       color=GREY['text'], fontsize=fontsize,
                       ha='center', va='top')
     span._figtools_named = ann   # its name in the digest
+    _defer(ax, partial(_over_band, ax=ax, ann=ann, x0=left, x1=right))
     if auto:
         # A band label reads as a heading for the band, so it stays near the
         # top of it: a small slide to clear the data, and headroom rather than

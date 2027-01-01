@@ -438,8 +438,8 @@ def collisions(fig, pad=0.004):
 
     Returns a list of (panel, kind, description) tuples, empty when clean.
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
-    'label/outside', 'label/area' (an area's name that found no spot, its
-    area showing nowhere in the panel), 'label/place' (a line's name that
+    'label/outside', 'label/area' (the name of an area or of a shaded period
+    that shows nowhere in the panel), 'label/place' (a line's name that
     `label_lines_inside` found no acceptable place for), 'text/text',
     'text/edge' or 'fit/scale'.
     """

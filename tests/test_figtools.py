@@ -4266,6 +4266,91 @@ def test_room_for_a_label_over_dense_data_is_what_the_label_takes(name, tmp_path
         plt.close(fig)
 
 
+def _over(ax, label, *band):
+    """The sides of a label, and the middle of what shows of a band, in
+    fractions of the panel width."""
+    box = _measure._box(label, ax.figure.canvas.get_renderer(), ax.transAxes.inverted())
+    shown = np.clip([_measure._x_frac(ax, x) for x in band], 0, 1)
+    return box.x0, box.x1, shown.mean()
+
+
+@pytest.mark.parametrize('invert', [False, True])
+@pytest.mark.parametrize('where', ['auto', 0.5])
+@pytest.mark.parametrize('first', [True, False], ids=['shaded first', 'shaded last'])
+def test_a_shaded_periods_name_stands_over_what_shows_of_the_period(invert, where, first):
+    """At the middle of the whole period, a forecast shaded to 2030 was named
+    in the margin, among the names of the series."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    x = np.arange(2000, 2021)
+    if invert:   # the panel then ends on the right at 2000, and the period shows whole
+        ax.invert_xaxis()
+    ax.plot(x, 1 + 0.02 * (x - 2000), label='share')
+    if first:
+        _, name = ft.shade(ax, 2015, 2030, 'forecast', where=where)
+    (end,) = ft.label_lines(ax)
+    if not first:
+        _, name = ft.shade(ax, 2015, 2030, 'forecast', where=where)
+    for width in (5.9, 4.1, 5.9):
+        fig.set_size_inches(width, width * 0.6)
+        assert ft.collisions(fig) == []
+        left, right, middle = _over(ax, name, 2015, 2030)
+        assert 0 <= left and right <= 1 and (left + right) / 2 == pytest.approx(middle, abs=2e-3)
+        assert end.get_position()[1] == pytest.approx(1 if invert else 1.4, abs=0.01)   # nothing in its way
+        fig.canvas.draw()
+        assert _over(ax, name, 2015, 2030)[:2] == pytest.approx((left, right), abs=1e-4)
+    plt.close(fig)
+
+
+def test_a_shaded_periods_name_follows_limits_scales_and_units():
+    days = [dt.date(y, 1, 1) for y in range(2000, 2021)]
+    for x, band, change in (
+            (np.arange(2000, 2021), (1990, 2005), lambda ax: ax.set_xlim(2000, 2020)),
+            (np.arange(2000, 2021), (1900, 2100), lambda ax: ax.set_xlim(2000, 2020)),
+            (days, (days[12], dt.date(2040, 1, 1)), lambda ax: ax.set_xlim(days[0], days[-1])),
+            ([f'c{i}' for i in range(21)], ('c2', 'c15'), lambda ax: ax.set_xlim(10, 20)),
+            (np.geomspace(1, 1000, 21), (6.5, 155), lambda ax: ax.set_xscale('log')),
+            (np.geomspace(1, 1000, 21), (0, 20), lambda ax: (ax.set_xscale('log'), ax.set_xlim(1, 1000))),
+            (np.geomspace(1, 1000, 21), (-1, 20), lambda ax: (ax.set_xscale('log', nonpositive='mask'),
+                                                              ax.set_xlim(1, 1000)))):
+        ft.setup()
+        fig, ax = plt.subplots()
+        ax.plot(x, np.linspace(1, 1.1, 21))
+        _, name = ft.shade(ax, *band, 'crisis')
+        change(ax)
+        fig.canvas.draw()
+        assert {'label/area', 'label/line'}.isdisjoint(_kinds(fig))
+        at = [float(np.ravel(ax.convert_xunits(v))[0]) for v in band]
+        if at[0] <= 0 and ax.get_xscale() == 'log':
+            at[0] = 1
+        left, right, middle = _over(ax, name, *at)
+        assert (left + right) / 2 == pytest.approx(middle, abs=2e-3)
+        plt.close(fig)
+
+
+def test_a_shaded_periods_name_keeps_inside_the_panel_or_is_reported():
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    ax.plot([2000, 2020], [1, 2])
+    ax.set_xlim(2000, 2020)
+    _, name = ft.shade(ax, 2019, 2020, 'pandemic')
+    assert ft.collisions(fig) == []
+    left, right, _ = _over(ax, name, 2019, 2020)
+    assert right == pytest.approx(1, abs=0.003) and left > 0.8
+    plt.close(fig)
+    for band, side in (((1985, 1995), 0), ((2025, 2030), 1)):
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        ax.plot([2000, 2020], [1, 1.1])
+        ax.set_xlim(2000, 2020)
+        _, name = ft.shade(ax, *band, 'gone')
+        (_, kind, says), = ft.collisions(fig)
+        assert kind == 'label/area' and "'gone'" in says and 'nothing of which shows' in says
+        assert _over(ax, name, *band)[side] == pytest.approx(side, abs=0.003)
+        ax.set_xlim(1980, 2035)   # in view, it is named like any other
+        assert ft.collisions(fig) == []
+        plt.close(fig)
+
+
 def test_names_inside_get_their_room_back_from_a_later_series():
     ft.setup()
     x = np.arange(2000, 2021)
