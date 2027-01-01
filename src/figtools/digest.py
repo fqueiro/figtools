@@ -69,11 +69,13 @@ labels by hand, a series is written by those names when each of its positions
 there has one, and otherwise by its positions throughout, as bars beside each
 other at every category are. The line `x ticks: 0 "North", 1 "Centre"`
 (`xticks` in the dict, as pairs, and so for y) then says which name stands
-where. It is there when something on the axis is by position, when the panel
-holds an image, whose rows and columns the names are of, and when the names
-are numbers other than the positions, as the percent of a share, where one
-series by position puts the whole axis by position. It is left out where the
-labels only write the positions out.
+where. It is there when something on the axis is by position, when bars run
+along it, whose lengths are always written as numbers, when the panel holds an
+image, whose rows and columns the names are of, and when the names are numbers
+other than the positions, as the percent of a share, where one series by
+position puts the whole axis by position. It is left out where the labels only
+write the positions out, as is a tick that stands past the panel's edge and
+past everything plotted.
 
 Rules and spans are told from series by their transform: along one axis they
 stand at a value, and along the other they cross the panel. So strokes and
@@ -83,7 +85,8 @@ stands at a height of the panel, such as a rug or a line drawn by hand as a
 key, has no value there, and is among what was not digested. A rule or a span
 is named by the label `refline` or `shade` wrote, else by the `label=` it was
 drawn with, else by a text written beside it by hand: on the rule, or alone
-in the span.
+in the span, and not one of a row of texts, as the sample sizes along an
+event study are.
 
 The axes are the panels, numbered in the order the figure holds them. One
 laid over another is "a second axis over panel 1" (`twin_of`), and the insets
@@ -853,8 +856,10 @@ class _Reading:
         than the positions, one series by position puts every entry by
         position, for the same reason. Return the ticks to list, by axis, for
         the reader to go from one to the other: where something is by
-        position, where the names are such numbers, and under an image, whose
-        rows and columns they name."""
+        position, as the length of a bar always is, where the names are such
+        numbers, and under an image, whose rows and columns they name. Left
+        out is a tick past the panel's edge and past everything plotted,
+        where pandas puts some, under whatever name its count comes to."""
         entries = [*self.series, *self.rules, *self.shades, *self.points]
         held = [list(_unsettled(entry)) for entry in entries]
         unnamed = [{s.axis for s in spots if s.name is None} for spots in held]
@@ -865,8 +870,18 @@ class _Reading:
         grid = self.images or any(isinstance(c, (mpl.collections.QuadMesh, mpl.collections.PolyQuadMesh))
                                   and c.get_visible() for c in self.ax.collections)
         listed = set().union(*unnamed) | {s.axis for spots in held for s in spots if self.names[s.axis].renumbered}
-        return {f'{a}ticks': [[_num(at), label] for at, label in names.ticks]
-                for a, names in self.names.items() if not names.plain and (grid or a in listed)}
+        listed |= {'x' if s['orientation'] == 'horizontal' else 'y' for s in self.series if s['kind'] == 'bars'}
+        ticks = {}
+        for a, names in self.names.items():
+            if names.plain or not (grid or a in listed):
+                continue
+            reach = [*getattr(self.ax, f'{a}axis').get_view_interval(), *(s.at for spots in held for s in spots
+                                                                          if s.axis == a)]
+            shown = [[_num(at), label] for at, label in names.ticks
+                     if grid or min(reach) - names.slack <= at <= max(reach) + names.slack]
+            if shown:
+                ticks[f'{a}ticks'] = shown
+        return ticks
 
     def found(self):
         """The ticks to list and the lists that hold anything, by their names
@@ -1102,13 +1117,13 @@ def _plotted_at(v, convert):
 
 
 class _Beside(NamedTuple):
-    """A text at a value of one axis and a fraction of the other. One placed
-    by its transform has that fraction, `level`, and its entry among the
-    notes, `note`, which it loses on naming something."""
+    """A text at a value of one axis and a fraction of the other, its `level`.
+    One placed by its transform has its entry among the notes, `note`, which
+    it loses on naming something."""
 
     value: float
     text: str
-    level: float | None = None
+    level: float
     note: dict | None = None
 
 
@@ -1153,9 +1168,9 @@ def _read_texts(reading):
             if xc == 'data':
                 reading.pin(txt, t.xy, color)
             elif isinstance(xc, tuple) and tuple(xc) == ('axes fraction', 'data'):
-                beside['y'].append(_Beside(_plotted_at(y, ax.convert_yunits), txt))
+                beside['y'].append(_Beside(_plotted_at(y, ax.convert_yunits), txt, x))
             elif isinstance(xc, tuple) and tuple(xc) == ('data', 'axes fraction'):
-                beside['x'].append(_Beside(_plotted_at(x, ax.convert_xunits), txt))
+                beside['x'].append(_Beside(_plotted_at(x, ax.convert_xunits), txt, y))
             elif isinstance(xc, mpl.transforms.Transform):
                 note(txt, xc, t.xy, color)
             else:
@@ -1224,10 +1239,14 @@ def _name_rules(reading, beside):
     as `_read_texts` returns them: each names the unnamed rule it stands on,
     or the unnamed span it stands in, and is otherwise a note.
 
-    A text placed by its transform may be there for another reason, such as
-    the sample sizes along the foot of a panel or a column of values beside
-    its rows. It names a span when it is the only text there and no other at
-    its level stands outside every span."""
+    It may be there for another reason, as one of the sample sizes along an
+    event study, of the estimates beside the rows of a plot, or of the values
+    that lines end at. So it names nothing when others at its level stand on
+    nothing: two of them, or one when both hold a figure. Left as a note it
+    is still in the digest, where a wrong name would take it out of its row.
+    In a span there is room for a row, so one placed by its transform names
+    a span only when it is the only text there and no other at its level
+    stands outside every span."""
     def near(a, b):
         return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
 
@@ -1236,10 +1255,16 @@ def _name_rules(reading, beside):
         texts = [(t, [r for r in reading.rules if r['axis'] == axis and near(r['_raw'], t.value)],
                   [s for s in reading.shades if s['axis'] == axis
                    and s['_lo'] - 1e-9 <= t.value <= s['_hi'] + 1e-9]) for t in beside[axis]]
-        rows = {t.level for t, on, within in texts if not on and not within}
+        loose = {}   # the texts at each level that stand on nothing
         for t, on, within in texts:
+            if not on and not within:
+                loose.setdefault(t.level, []).append(t.text)
+        for t, on, within in texts:
+            row = loose.get(t.level, ())
+            if len(row) > 1 or (row and all(re.search(r'\d', text) for text in (t.text, *row))):
+                on = within = ()
             if t.note is not None:
-                within = [s for s in within if t.level not in rows and 1 == sum(
+                within = [s for s in within if not row and 1 == sum(
                     not others and any(w is s for w in spans) for _, others, spans in texts)]
             target = next((entry for entry in (*on, *within) if 'label' not in entry), None)
             if target is not None:

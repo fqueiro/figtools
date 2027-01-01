@@ -141,6 +141,60 @@ def test_a_series_is_by_the_names_on_the_ticks_or_by_its_positions(draw, ticks, 
     assert rows(text, 1) == table
 
 
+@pytest.mark.parametrize('scale', ['plain', 'inverted'])
+def test_only_the_ticks_a_panel_shows_are_listed(scale):
+    """pandas puts ticks past both ends of a line over named rows, and names
+    each by counting from the end: the third last name stood at -2."""
+    def draw(ax):
+        pd.DataFrame({'exports': range(12)}, [str(y) for y in range(2000, 2012)]).plot(ax=ax, legend=False)
+        if scale == 'inverted':
+            ax.invert_xaxis()
+    assert ('\nx ticks: 0 "2000", 2 "2002", 4 "2004", 6 "2006", 8 "2008", 10 "2010"\n') in one_text(draw)
+
+
+def test_a_tick_at_the_edge_of_the_panel_or_by_what_was_cut_off_is_listed():
+    def edge(ax):
+        ax.plot([.4, .9], [1, 2])
+        ax.set_xticks([0, .1 + .2, .9, 2], ['none', 'some', 'most', 'past the end'])
+        ax.set_xlim(.3, .9)
+    assert '\nx ticks: 0.3 "some", 0.9 "most"\n' in one_text(edge)
+
+    def cut(ax):
+        grouped(ax)
+        ax.set_xlim(-.5, 1.5)
+    assert '\nx ticks: 0 "North", 1 "Centre, inland", 2 "South"\n' in one_text(cut)
+
+    def heatmap(ax):
+        ax.imshow([[1, .2], [.2, 1]])
+        ax.set_xticks([0, 1], ['wage', 'age'])
+        ax.set_xlim(-.5, .5)
+    assert '\nx ticks: 0 "wage", 1 "age"\n' in one_text(heatmap)
+
+
+@pytest.mark.parametrize(('draw', 'ticks'), [
+    (lambda ax: (ax.bar(['North', 'South'], [.31, .5]), ax.set_yticks([0, .25, .5], ['0', '25', '50'])),
+     'y ticks: 0 "0", 0.25 "25", 0.5 "50"'),
+    (lambda ax: (ax.barh(['North', 'South'], [.31, .5]), ax.set_xticks([0, .25, .5], ['0%', '25%', '50%'])),
+     'x ticks: 0 "0%", 0.25 "25%", 0.5 "50%"'),
+    # a population pyramid, whose men are drawn to the left
+    (lambda ax: (ax.barh([0, 1], [-2, -1]), ax.barh([0, 1], [2, 1]), ax.set_xticks([-2, 0, 2], ['2', '0', '2'])),
+     'x ticks: -2 "2", 0 "0", 2 "2"'),
+    (lambda ax: (ax.bar(['a', 'b'], [1, 1000], log=True), ax.set_yticks([1, 1000], ['one', 'thousand'])),
+     'y ticks: 1 "one", 1000 "thousand"')])
+def test_bars_along_ticks_with_other_names_come_with_those_ticks(draw, ticks):
+    """A bar's length is written as the number it is, 0.5 and not the 50 of
+    its tick, and nothing said that the two are the same."""
+    text = one_text(draw)
+    assert f'\n{ticks}\n' in text and text.count(' ticks: ') == 1
+
+
+def test_bars_along_ticks_that_write_the_positions_out_come_without_them():
+    def draw(ax):
+        ax.bar(['a', 'b'], [1000, 2500])
+        ax.set_yticks([0, 1000, 2000], ['0', '1,000', '2,000'])
+    assert ' ticks: ' not in one_text(draw)
+
+
 def test_a_whole_axis_is_by_position_where_percent_stand_for_shares():
     """The second series and the rule stand on named ticks alone: by their
     names, 100 would be the height that is 1 in the first."""
@@ -808,6 +862,53 @@ def test_a_table_written_along_a_panel_names_no_span():
     assert '\nshaded: y from 0.5 to 1.5\nshaded: x from 1 to 2\n' in text
     assert [line.split(' (')[0] for line in text.splitlines() if line.startswith('note')] == [
         'note: 0.5', 'note: 1.5', 'note: 2.5', 'note: boom', 'note: n = 40']
+
+
+@pytest.mark.parametrize('coords', ['transform', 'pair'])
+def test_a_row_of_texts_names_no_rule(coords):
+    """The sample sizes along an event study, dated or not, of which one
+    stands on the rule at the treatment; a column of estimates beside its
+    rows; and the values two lines end at, one of them on the zero rule."""
+    def written(ax, x, y, text, along):
+        by = ax.get_xaxis_transform() if along == 'x' else ax.get_yaxis_transform()
+        if coords == 'transform':
+            ax.text(x, y, text, transform=by, color=B)
+        else:
+            ax.annotate(text, (x, y), (0, 5), textcoords='offset points', color=B,
+                        xycoords=('data', 'axes fraction') if along == 'x' else ('axes fraction', 'data'))
+
+    def study(ax):
+        ft.pointrange(ax, range(-3, 4), [0] * 7, [-1] * 7, [1] * 7)
+        ft.refline(ax, 0, axis='x')
+        for x in range(-3, 4):
+            written(ax, x, .94, 250 + x, 'x')
+
+    def dated(ax):
+        days = pd.date_range('2015-01-01', periods=3, freq='YS')
+        ax.plot(days, [1, 2, 3])
+        ax.axvline(days[1])
+        for day, n in zip(days, (249, 250, 251)):
+            written(ax, day, .95, f'n={n}', 'x')
+
+    def column(ax):
+        ft.dotplot(ax, ['a', 'b', 'c'], [1, 2, 3])
+        ax.axhline(1, color='.9')
+        for row in range(3):
+            written(ax, .98, row, f'0.{249 + row}', 'y')
+
+    def ends(ax):
+        ax.plot([1, 2], [1, 0])
+        ax.plot([1, 2], [0, 2])
+        ft.refline(ax, 0)
+        written(ax, 1.01, 0, 'A 250', 'y')
+        written(ax, 1.01, 2, 'B 2.0', 'y')
+
+    for draw in (study, dated, column, ends):
+        text = one_text(draw)
+        assert '250' in text and '"250' not in text and '250"' not in text
+        notes = [line for line in text.splitlines() if line.startswith('note')]
+        assert any('250' in note for note in notes)
+        assert len(notes) == {study: 7, ends: 2}.get(draw, 3)
 
 
 def test_rules_periods_and_notes_at_dates_and_categories_are_read(tmp_path):
