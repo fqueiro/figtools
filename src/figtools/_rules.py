@@ -214,17 +214,21 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
         below = [w for b in names if free(w := here + b.y0 - 0.007 - box.y1) and place(w).y0 > 0.6]
         order = [*order, *sorted(below)[-1:]]
 
-    def first(marks, pad):
+    def first(marks, pad, shapes=panel.shapes):
         """The first place where the label is clear, `pad` around it."""
         for w in order:
             cand = place(w)
             # a rule's label stays inside the panel along its rule
             lo, hi = (cand.x0, cand.x1) if axis == 'y' else (cand.y0, cand.y1)
-            if not (rule and (lo < 0 or hi > 1)) and not _hits(cand, others, marks, panel.curves, pad, panel.shapes):
+            if not (rule and (lo < 0 or hi > 1)) and not _hits(cand, others, marks, panel.curves, pad, shapes):
                 return w
         return None
 
-    w = first(dots, 0.006)
+    # The name of a level rule stands within a shaded period or outside it
+    # where it can, rather than across its edge.
+    w = first(dots, 0.006, panel.bounded) if rule and axis == 'y' else None
+    if w is None:
+        w = first(dots, 0.006)
     if w is None:
         # The data fills the panel wherever this label could go. Make room at
         # the top rather than printing the label over a line: at most twice

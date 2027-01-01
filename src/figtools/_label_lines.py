@@ -35,6 +35,7 @@ from ._measure import (
     _x_at,
     _x_frac,
 )
+from ._save import TARGET_WIDTHS
 from ._style import _Drawn, _text_size
 
 
@@ -86,6 +87,16 @@ def _spread(ys, gap, lo=0.0, hi=1.0):
     return res
 
 
+def _one_to_the_eye(a, b, tall, high):
+    """The room two neighbouring labels, `tall` and `high`, need besides their
+    own: half a line where they share a colour and one of them is on several
+    lines, since 'Leaders' right above 'Ireland, / corrected' reads as one
+    label of three lines."""
+    lines = [len(t.get_text().split('\n')) for t in (a, b)]
+    same = mpl.colors.same_color(a.get_color(), b.get_color())
+    return 0.5 * max(tall / lines[0], high / lines[1]) if same and max(lines) > 1 else 0.0
+
+
 def _starts(at, near, side, extra, white):
     """Where the labels start, in fractions of the panel width: `_LABEL_GAP`
     past where they belong, `at`, and farther for the sake of markers.
@@ -113,37 +124,50 @@ def _starts(at, near, side, extra, white):
     return [max(s for s, other in zip(starts, at) if abs(other - here) < 1e-6) for here in at]
 
 
-def _past_bars(panel, at, side):
-    """Where the labels of lines that end `at` belong, in fractions of the
-    panel width: there, or at the outer edge of the last bar for a line that
-    ends at that bar.
+def _past_bars(panel, ends, sizes, side):
+    """Where the labels of lines that end at `ends` belong, in fractions of
+    the panel width: there, or at the outer edge of the last bar for lines
+    that end on that bar or in the group it is of.
 
     The panel holds the whole of the last bar (`_end_panel`), while the line
     ends in the middle of it: a label beside that point would be printed
-    across the bar's edge, or start in the panel and hang over its edge. A
-    line ends at the bar when it ends within half the way to the one before,
-    as a line through the middle of each group of bars does.
+    across the bar's edge, or start in the panel and hang over its edge. In a
+    wide bar it may have room beside its line, above the bar or within the
+    panel: where all of them do, given their `sizes`, they stay.
     """
     def turned(u):   # so that the side labelled is the one the fractions grow to
         return u if side == 'right' else 1 - u
 
-    last = []   # of each set of bars: its outer edge, half the way to the next, its middle
+    at, last, boxes = [u for u, _ in ends], [], []   # last: the edges of the last bar of each set
     for ax in panel.axes:
         for bars in ax.containers:
             if not isinstance(bars, mpl.container.BarContainer) or bars.orientation != 'vertical':
                 continue
-            x = np.array([b.get_bbox().intervalx for b in bars if b.axes is ax and b.get_visible()], float)
-            pts = np.column_stack([x.ravel(), np.zeros(x.size)])
-            x = turned(panel.inv.transform(ax.get_xaxis_transform().transform(pts))[:, 0]).reshape(-1, 2)
-            x = np.sort(x[np.isfinite(x).all(axis=1) & (x.min(axis=1) < 1)], axis=1)   # those in view
+            corners = [b.get_bbox().get_points() for b in bars if b.axes is ax and b.get_visible()]
+            x, y = panel.inv.transform(ax.transData.transform(np.reshape(corners, (-1, 2)))).reshape(-1, 2, 2).transpose(2, 0, 1)
+            x = np.sort(turned(x), axis=1)
+            seen = np.isfinite(x).all(axis=1) & (x[:, 0] < 1)
+            x, y = x[seen], np.sort(y[seen], axis=1)
             if len(x):
+                boxes += [Bbox.from_extents(x0, y0, x1, y1) for (x0, x1), (y0, y1) in zip(x, y)]
                 x = x[np.argsort(x.sum(axis=1))]
-                middle = x.mean(axis=1)
-                last.append((min(x[-1, 1], 1.0), max([np.ptp(x[-1]), *np.diff(middle[-2:])]) / 2, middle[-1]))
+                last.append((min(x[-1, 1], 1.0), x[-1, 0],
+                             max([np.ptp(x[-1]), *np.diff(x.mean(axis=1)[-2:])]) / 2))
     if not last:
         return at
-    edge, reach, middle = max(last)
-    return [turned(max(turned(u), edge)) if abs(turned(u) - middle) <= reach + 1e-6 else u for u in at]
+    edge, inner, reach = max(last)
+    inner = min(x0 for x1, x0, _ in last if (x0 + x1) / 2 > (edge + inner) / 2 - reach)
+    on = [i for i, u in enumerate(at) if inner - 1e-6 <= turned(u) < edge]
+
+    def roomy(i):
+        """Whether the label stands clear beside its line's end."""
+        (_, y), (w, h), x0 = ends[i], sizes[i], turned(at[i]) + _LABEL_GAP
+        box = Bbox.from_bounds(x0, y - h / 2, w, h)
+        return x0 + w <= 1 and not any(box.overlaps(b) for b in boxes)
+    if not all(map(roomy, on)):
+        for i in on:
+            at[i] = turned(edge)
+    return at
 
 
 def _refuse_rule(ax, line):
@@ -195,15 +219,6 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
     panel_size = ax.get_window_extent().size / (ax.figure.dpi / 72)   # in points
     drawn, middles = panel.marker_boxes(size=0)
     anchors = _to_axes(ax, ends)
-    # The gap between a line's end and its label is measured on screen, so
-    # where the label stands in the data follows the limits.
-    at = _past_bars(panel, [a[0] for a in anchors], side) if x is None else [_x_frac(ax, x)] * len(anchors)
-    near = [drawn[~_away(middles, a)] for a in anchors]
-    for ann, start in zip(anns, _starts(at, near, side, extra, white=2 / panel_size[0])):
-        px, py = ann.get_position()
-        if abs(_x_frac(ax, px) - start) > 1e-6:
-            ann.set_position((_x_at(ax, start), py))
-            moved = True
     # Wrapping first, from each label's original text, because it changes
     # the boxes everything below is measured from; it depends on the figure
     # width, so the paper and slide renders each get their own answer.
@@ -215,6 +230,16 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
             if text != ann.get_text():
                 ann.set_text(text)
                 rewrapped = True
+    # The gap between a line's end and its label is measured on screen, so
+    # where the label stands in the data follows the limits.
+    at = (_past_bars(panel, [(float(u), float(v)) for u, v in anchors], [panel.box(a).size for a in anns], side)
+          if x is None else [_x_frac(ax, x)] * len(anchors))
+    near = [drawn[~_away(middles, a)] for a in anchors]
+    for ann, start in zip(anns, _starts(at, near, side, extra, white=2 / panel_size[0])):
+        px, py = ann.get_position()
+        if abs(_x_frac(ax, px) - start) > 1e-6:
+            ann.set_position((_x_at(ax, start), py))
+            moved = True
     boxes = [panel.box(a) for a in anns]
     heights = [b.height for b in boxes]
 
@@ -248,9 +273,12 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
     # covers it at text sizes near the default, 0.007 more at small ones.
     at_edge.sort(key=lambda i: want[i])
     halves = [heights[i] / 2 for i in at_edge]
-    spread = _spread([want[i] for i in at_edge],
-                     [max(gap or 0.0, 1.15 * (a + b), a + b + 0.007) for a, b in pairwise(halves)],
-                     lo=halves[0] + 0.012, hi=1 - halves[-1] - 0.012)
+    lo, hi = halves[0] + 0.012, 1 - halves[-1] - 0.012
+    gaps = np.array([max(gap or 0.0, 1.15 * (a + b), a + b + 0.007) for a, b in pairwise(halves)])
+    apart = np.array([_one_to_the_eye(anns[i], anns[j], heights[i], heights[j]) for i, j in pairwise(at_edge)])
+    if apart.any():   # as far as the panel has the room
+        gaps += apart * np.clip((hi - lo - gaps.sum()) / apart.sum(), 0, 1)
+    spread = _spread([want[i] for i in at_edge], gaps, lo=lo, hi=hi)
     for i, f in zip(at_edge, spread):
         want[i] = f
 
@@ -558,15 +586,20 @@ def _among_numbers(ax, texts, ends, x, fontsize, wrap):
         return []
     fig = ax.figure.figure
     renderer = fig._get_renderer()
-    at = (_past_bars(_Panel(ax, renderer), [_x_frac(ax, end[0]) for end in ends], 'right') if x is None
-          else [_x_frac(ax, x)] * len(ends))
-    white, spans = renderer.points_to_pixels(3), []
-    for u, text in zip(at, texts):
+    white, sizes = renderer.points_to_pixels(3), []
+    for text in texts:
         label = mpl.text.Text(0, 0, text, fontsize=fontsize, figure=fig)
         if wrap is not None:
-            label.set_text(_wrapped(renderer, label, label.get_text(), wrap * fig.bbox.width))
+            # As they wrap in the narrowest figure `save` writes.
+            width = min(fig.bbox.width, min(TARGET_WIDTHS.values()) * fig.dpi)
+            label.set_text(_wrapped(renderer, label, label.get_text(), wrap * width))
+        sizes.append(label.get_window_extent(renderer).size)
+    at = (_past_bars(_Panel(ax, renderer), [(float(u), float(v)) for u, v in _to_axes(ax, ends)],
+                     [s / ax.bbox.size for s in sizes], 'right') if x is None else [_x_frac(ax, x)] * len(ends))
+    spans = []
+    for u, (width, _) in zip(at, sizes):
         start = ax.bbox.x1 + 1.2 * (u + _LABEL_GAP - 1) * ax.bbox.width
-        spans.append((start - white, start + label.get_window_extent(renderer).width + white))
+        spans.append((start - white, start + width + white))
     return [t for written, x0, x1 in columns if any(a < x1 and b > x0 for a, b in spans) for t in written]
 
 

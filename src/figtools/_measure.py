@@ -499,6 +499,12 @@ class _Panel:
                 for path in ([a.get_path()] if isinstance(a, mpl.patches.Patch) else a.get_paths())]
 
     @cached_property
+    def bounded(self):
+        """The filled shapes and the shaded spans, for what would rather not
+        sit across the edge of either."""
+        return self.shapes + [_Shape('span', True, path) for path in self.spans]
+
+    @cached_property
     def layers(self):
         """The layers of the filled contours (`contourf`), as shapes.
 

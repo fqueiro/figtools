@@ -11,7 +11,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.transforms import Bbox
 
-from ._engine import _draw_settled, _measurable, _renderer
+from ._engine import _layouts, _measurable, _renderer
 from ._measure import (
     _and_insets,
     _away,
@@ -307,25 +307,69 @@ def _bent_fits(ax):
                                 f'values given, drawn on a {scale} scale')
 
 
+# A square around nothing, closed: a mark as small as a point has one.
+_SQUARE = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]])
+
+
 def _vanished(artist, panel, n):
     """Which of an artist's `n` marks show nothing though they were asked for
-    an outline: one in a colour that shows, with no width, around a fill that
-    does not show. Neither clear nor the panel's own colour shows, as the
-    white fill of a hollow dot."""
+    an outline, one in a colour that shows but with no width: those with no
+    fill, and those filled with the panel's own colour, as a hollow dot is
+    with white, which show only over something coloured."""
     lw = np.atleast_1d(artist.get_linewidth())
     edges, faces = (np.reshape(np.asarray(c, float), (-1, 4)) for c in (artist.get_edgecolor(), artist.get_facecolor()))
     if (not artist.get_visible() or artist.get_hatch() or artist.get_path_effects() or lw.all()
             or not len(edges)):
-        return np.zeros(n, bool)
+        return np.zeros(n, bool), np.zeros(n, bool)
     if isinstance(artist, mpl.patches.FancyArrowPatch) and not np.any(artist._get_path_in_displaycoord()[1]):
         faces = faces[:0]   # an arrow drawn as a line, whose fill colour is for nothing
     under = next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
                  panel.ax.figure.figure.get_facecolor())
 
-    def shows(colors):
-        seen = (colors[:, 3] > 0) & (np.abs(colors[:, :3] - under[:3]).max(axis=1) > 0.002)
+    def each(seen):
         return seen[np.arange(n) % len(seen)] if len(seen) else np.zeros(n, bool)
-    return shows(edges) & ~shows(faces) & (lw[np.arange(n) % len(lw)] == 0)
+    lost = each((edges[:, 3] > 0) & _unlike(edges, under)) & (lw[np.arange(n) % len(lw)] == 0)
+    filled = each(faces[:, 3] > 0)
+    return lost & ~filled, lost & filled & ~each(_unlike(faces, under))
+
+
+def _unlike(colors, under):
+    """Which of these colours are told from the colour `under` them."""
+    return np.abs(colors[:, :3] - under[:3]).max(axis=1) > 0.002
+
+
+def _on_colour(panel, artist, paths):
+    """Which of `paths`, the outlines of an artist's marks in fractions of
+    the panel, lie on something coloured that is drawn below them: an image,
+    a grid of cells, a filled contour or another filled shape."""
+    ax, over = panel.ax, np.zeros(len(paths), bool)
+    white = ax.get_facecolor()
+    drawn = sorted((a for a in ax.get_children() if a.get_visible()), key=lambda a: a.get_zorder())
+    for other in drawn[:next((i for i, a in enumerate(drawn) if a is artist), 0)]:
+        if isinstance(other, mpl.image.AxesImage):
+            x0, x1, y0, y1 = other.get_extent()
+            grounds, tr = [mpl.path.Path.unit_rectangle().transformed(
+                mpl.transforms.Affine2D().scale(x1 - x0, y1 - y0).translate(x0, y0))], ax.transData
+        elif isinstance(other, mpl.collections.QuadMesh):
+            corners = other.get_coordinates()
+            edge = [corners[0], corners[1:, -1], corners[-1, -2::-1], corners[-2::-1, 0]]
+            grounds, tr = [mpl.path.Path(np.concatenate(edge))], other.get_transform()
+        elif isinstance(other, (mpl.patches.Patch, mpl.collections.PolyCollection, mpl.contour.ContourSet)):
+            if other is ax.patch or (isinstance(other, mpl.contour.ContourSet) and not other.filled):
+                continue
+            faces = np.reshape(np.asarray(other.get_facecolor(), float), (-1, 4))
+            grounds = [other.get_path()] if isinstance(other, mpl.patches.Patch) else other.get_paths()
+            seen = (faces[:, 3] > 0) & _unlike(faces, white)
+            grounds = [g for i, g in enumerate(grounds) if len(seen) and seen[i % len(seen)] and len(g.vertices)]
+            tr = other.get_transform()
+        else:
+            continue
+        for ground in grounds:
+            ground = panel.inv.transform_path(tr.transform_path(ground))
+            over |= [path.intersects_path(ground, filled=True) for path in paths]
+        if over.all():
+            break
+    return over
 
 
 def _invisible(panel):
@@ -348,12 +392,24 @@ def _invisible(panel):
         return len(pts) > 0 and np.ptp(pts, axis=0).min() > 1e-9 and Bbox.from_extents(x0, y0, x1, y1).overlaps(
             Bbox([pts.min(axis=0), pts.max(axis=0)]))
 
+    def on_panel(artist, paths):
+        """An artist's outlines in fractions of the panel."""
+        return [panel.inv.transform_path(artist.get_transform().transform_path(path)) for path in paths]
+
+    def gone(artist, outlines, n=1):
+        """Which of an artist's `n` marks show nothing where they lie, given
+        a function that returns their `outlines` in fractions of the panel."""
+        empty, white = _vanished(artist, panel, n)
+        if white.any():
+            white = white & ~_on_colour(panel, artist, outlines())
+        return empty | white
+
     bars = {id(r): c for c in ax.containers if isinstance(c, mpl.container.BarContainer) for r in c.patches}
     # What `indicate_inset` draws is an artist of its own from matplotlib 3.10.
     frames = [a.rectangle for a in ax.artists if hasattr(a, 'rectangle') and a.get_visible()]
     for pa in [*ax.patches, *frames]:
         arrow = isinstance(pa, mpl.patches.FancyArrowPatch)
-        if (_vanished(pa, panel, 1)[0] and pa.get_linestyle() not in ('None', 'none', ' ', '')
+        if (gone(pa, lambda: on_panel(pa, [pa.get_path()])).any() and pa.get_linestyle() not in ('None', 'none', ' ', '')
                 and (arrow or in_view(pa.get_path(), pa))):
             lost['bar' if id(pa) in bars else 'arrow' if arrow else type(pa).__name__, _name(bars.get(id(pa), pa))] += 1
     for coll in ax.collections:
@@ -363,18 +419,19 @@ def _invisible(panel):
             continue
         if isinstance(coll, mpl.collections.PathCollection):
             off = _offsets(coll)
-            gone = _vanished(coll, panel, len(off))
-            if gone.any():
+            pts = panel.inv.transform(coll.get_offset_transform().transform(off))
+            lacking = gone(coll, lambda: [mpl.path.Path(p + 1e-3 * _SQUARE) for p in pts], n=len(off))
+            if lacking.any():
                 sizes = coll.get_sizes()
-                pts = panel.inv.transform(coll.get_offset_transform().transform(off))
-                gone &= _falls_in(pts, _shown_within(coll, ax)) & (np.resize(sizes, len(off)) > 0 if len(sizes) else True)
-                lost['marker', _name(coll)] += int(gone.sum())
+                lacking &= (_falls_in(pts, _shown_within(coll, ax))
+                            & (np.resize(sizes, len(off)) > 0 if len(sizes) else True))
+                lost['marker', _name(coll)] += int(lacking.sum())
         elif isinstance(coll, mpl.collections.QuadMesh):
-            lost['grid of cells', _name(coll)] += int(_vanished(coll, panel, 1)[0])
+            lost['grid of cells', _name(coll)] += int(_vanished(coll, panel, 1)[0][0])
         else:
             paths = coll.get_paths()
             lost[type(coll).__name__, _name(coll)] += sum(
-                bool(in_view(paths[i], coll)) for i in np.flatnonzero(_vanished(coll, panel, len(paths))))
+                bool(in_view(paths[i], coll)) for i in np.flatnonzero(gone(coll, lambda: on_panel(coll, paths), n=len(paths))))
     for (thing, name), n in lost.items():
         if n:
             yield 'mark/invisible', (f"nothing shows of {n} {thing}{'s' if n > 1 else ''}"
@@ -383,7 +440,7 @@ def _invisible(panel):
     for t in ax.texts:
         arrow = getattr(t, 'arrow_patch', None)
         if (arrow is not None and t.get_visible() and t._check_xy(panel.renderer)
-                and _vanished(arrow, panel, 1)[0]):
+                and any(v[0] for v in _vanished(arrow, panel, 1))):
             whose = f'the arrow of {_words(t)!r}' if _words(t) else 'an arrow'
             yield 'mark/invisible', (f'nothing shows of {whose}: no fill that shows, and a line of width 0; '
                                      "pass 'lw': 1 in arrowprops")
@@ -584,8 +641,8 @@ def collisions(fig, pad=0.004):
     A mark that was asked for an outline and is drawn with none is reported
     as a 'mark/invisible': a patch, a collection or an arrow of a panel whose
     edge colour shows, whose fill does not (there is none, or it is the
-    panel's own colour, as the white of a hollow dot), and whose line width is
-    0, which under `setup` it is unless given. Hollow dots and bars,
+    panel's own colour, as the white of a hollow dot, with nothing coloured
+    below it), and whose line width is 0, which under `setup` it is unless given. Hollow dots and bars,
     `histtype='step'`, `stairs`, `indicate_inset_zoom` and the '->' of an
     annotation all vanish so. Pass `lw=1`, or `'lw': 1` in the `arrowprops`
     of an annotation. Of an arrow whose head is filled, as '-|>', the head
@@ -600,18 +657,25 @@ def collisions(fig, pad=0.004):
     'text/edge', 'fit/scale' or 'mark/invisible'.
     """
     with _measurable(fig):
-        _draw_settled(fig)
-        r = _renderer(fig)
-        if r is None:
-            raise RuntimeError(f'collisions: the window of this figure ({type(fig.canvas).__name__}) '
-                               "has no renderer to measure text with; choose matplotlib's backend "
-                               "for images, matplotlib.use('agg'), before drawing it")
-        panels = [(n, _Panel(a, r)) for n, ax in enumerate(fig.axes) for a in _and_insets([ax])]
-        found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
-        for n, panel in panels:
-            labels = _labels(panel)
-            for report in (_invisible(panel), _bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
-                           _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
-                           _under_axes(labels, panel, pad)):
-                found += [(n, *problem) for problem in report]
+        for _ in _layouts(fig):
+            r = _renderer(fig)
+            if r is None:
+                raise RuntimeError(f'collisions: the window of this figure ({type(fig.canvas).__name__}) '
+                                   "has no renderer to measure text with; choose matplotlib's backend "
+                                   "for images, matplotlib.use('agg'), before drawing it")
+            if not (found := _problems(fig, r, pad)):
+                break
         return found
+
+
+def _problems(fig, r, pad):
+    """What `collisions` reports of the figure as it was last drawn."""
+    panels = [(n, _Panel(a, r)) for n, ax in enumerate(fig.axes) for a in _and_insets([ax])]
+    found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
+    for n, panel in panels:
+        labels = _labels(panel)
+        for report in (_invisible(panel), _bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
+                       _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
+                       _under_axes(labels, panel, pad)):
+            found += [(n, *problem) for problem in report]
+    return found

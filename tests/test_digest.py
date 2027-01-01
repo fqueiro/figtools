@@ -1469,3 +1469,18 @@ def test_the_module_run_as_a_command_says_it_is_none():
     run = subprocess.run([sys.executable, '-m', 'figtools.digest', 'post-render'],
                          capture_output=True, text=True, check=False)
     assert run.returncode == 1 and run.stderr.count('\n') == 1 and 'not a command' in run.stderr
+
+
+def test_a_word_in_a_row_of_words_names_the_rule_it_stands_on():
+    """'control', 'cutoff', 'treated' along a discontinuity: a note would not
+    say which of them the rule is."""
+    fig, ax = plt.subplots()
+    ax.scatter([-1, 1], [0, 1])
+    ax.axvline(0)
+    ax.axvspan(.4, .6)
+    for x, word in ((-.5, 'control'), (0, 'cutoff'), (.8, 'treated')):
+        ax.text(x, 1.02, word, transform=ax.get_xaxis_transform())
+    text = companion(fig)
+    assert 'x = 0 "cutoff"' in text and 'note: cutoff' not in text
+    assert 'note: control' in text and 'note: treated' in text
+    plt.close(fig)

@@ -15,7 +15,7 @@ from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.layout_engine import PlaceHolderLayoutEngine
 
-# Figures `save` is writing or `_draw_settled` is measuring, whose labels stay
+# Figures `save` is writing or `_layouts` is measuring, whose labels stay
 # where they are (`_on_draw`). Kept beside the figures, off them, so the
 # fingerprint never sees it.
 _writing = weakref.WeakSet()
@@ -181,40 +181,42 @@ def _draw_quietly(fig):
         _quiet.discard(fig)
 
 
-def _draw_settled(fig):
-    """Draw `fig`, again until its layout stands still, without warnings.
+def _layouts(fig):
+    """Draw `fig` without warnings, and again for as long as that moves its
+    panels or their labels, pausing after each draw for the caller to measure.
 
     Constrained layout measures what stands around the panels as the last
     draw left it. Where that depends on the panel's own size, as beside one
     with an equal aspect (a heatmap, a map, a 3D panel), each draw brings it
     nearer, in up to nine: read after the first, a row's name ran off the
-    figure that the file showed whole. Now and then it swings between two
-    layouts for good, and then either will do, as `save` holds the one it
-    checked.
+    figure that the file showed whole. Elsewhere the first is the good one
+    and the row's name creeps off the edge, or the layout swings for good. Any
+    will do, as `save` holds the one that passed.
 
-    The draws in between only measure: nothing is rendered, which for a large
+    Every other draw only measures: nothing is rendered, which for a large
     scatter takes most of the time, and no label placed."""
     _draw_quietly(fig)
+    yield
     renderer = _renderer(fig)
-    if renderer is None:
-        return
 
-    def boxes():
-        return np.array([ax.get_position().extents for ax in fig.axes])
+    def places():
+        """Where the panels and their texts are, in pixels."""
+        return np.array([box.extents for ax in fig.axes
+                         for box in (ax.bbox, *(t.get_window_extent(renderer) for t in ax.texts if t.get_visible()))])
 
     for _ in range(6):
-        before = boxes()
+        before = places()
         _writing.add(fig)
         try:
             with renderer._draw_disabled():
                 fig.draw(renderer)
         finally:
             _writing.discard(fig)
-        if np.abs(boxes() - before).max(initial=0) < 5e-4:
-            return
         _draw_quietly(fig)
-        if np.abs(boxes() - before).max(initial=0) < 5e-4:
+        after = places()
+        if after.shape == before.shape and not np.nanmax(np.abs(after - before), initial=0) > 0.1:
             return
+        yield
 
 
 def _warn_astray(fig):

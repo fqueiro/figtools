@@ -4943,7 +4943,7 @@ def _side_by_side(ax):
 
 
 def _one_call_each(ax):
-    for name, height in zip('abc', (3, 5, 4)):
+    for name, height in zip('abc', (5, 5, 4)):
         ax.bar(name, height, color='0.85')
     return list('abc'), [4, 4.5, 3.5]
 
@@ -5360,7 +5360,7 @@ def _panel_boxes(fig):
 @pytest.mark.parametrize('draw', [
     lambda: _heatmap(['Primary', 'Secondary', 'Post-secondary', 'Tertiary']),
     lambda: _heatmap(['Bottom', '2nd', '3rd', '4th', 'Top']), _surface], ids=['rows', 'longer first', '3D'])
-def test_the_check_reads_the_layout_once_it_stands_still(draw, tmp_path):
+def test_the_check_waits_for_a_layout_that_shows_every_name(draw, tmp_path):
     """Constrained layout takes several draws beside a panel with an equal
     aspect: after the first, the name of a row ran off the figure, and it was
     refused for that, though the file would have shown it whole."""
@@ -5369,9 +5369,6 @@ def test_the_check_reads_the_layout_once_it_stands_still(draw, tmp_path):
         fig = draw()
         fig.set_size_inches(width, width * 0.75)
         assert ft.collisions(fig) == []
-        boxes = _panel_boxes(fig)
-        fig.canvas.draw()
-        np.testing.assert_allclose(_panel_boxes(fig), boxes, atol=1e-3)
         plt.close(fig)
     fig = draw()
     ft.save(fig, tmp_path / 'f')
@@ -6964,3 +6961,144 @@ def test_the_readme_is_read_where_every_python_keeps_it(monkeypatch, capsysbinar
 def test_the_version_is_the_installed_package_version():
     assert ft.__version__ == importlib.metadata.version('figtools')
     assert '__version__' in ft.__all__
+
+
+def _panel_of_rows(seed=0):
+    """A heatmap whose layout takes the longest row name off the figure as it
+    settles, in steps of half a point."""
+    names = ['Mining', 'Agriculture', 'Finance', 'Education', 'Accommodation and food', 'Electricity, gas', 'Manufacturing']
+    fig, ax = plt.subplots()
+    im = ax.imshow(np.random.default_rng(seed).uniform(0, 1, (6, 7)), cmap='Blues')
+    ax.grid(False)
+    ax.set_xticks(range(7), names, rotation=45, ha='right')
+    ax.set_yticks(range(6), names[:6])
+    fig.colorbar(im, ax=ax, shrink=.7)
+    return fig
+
+
+def test_the_first_layout_that_passes_is_the_one_written(tmp_path):
+    """Waiting for the last layout refused a figure whose first was whole."""
+    ft.setup()
+    fig = _panel_of_rows()
+    ft.save(fig, tmp_path / 'f', targets=('paper',))
+    assert (tmp_path / 'f.pdf').exists()
+    plt.close(fig)
+
+
+def test_names_that_settle_at_the_second_draw_pass_at_the_first_check():
+    """The panel stands still and the rule's name does not: the check found
+    it over the period's, and passed the same figure when asked again."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.1, 1.71))
+    ax.scatter(np.arange(1995, 2020), np.random.default_rng(2).uniform(0, 1, 25), s=180)
+    ft.shade(ax, 2008, 2012, 'Crisis')
+    ft.refline(ax, 2006, 'Reform', axis='x')
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('end', [2009, 2010, 2011, 2013])
+def test_a_line_with_room_beside_it_in_a_wide_bar_keeps_its_name(end):
+    """One that stops before the last bar, or well above it, was named at the
+    bar's far edge, up to 98 points away."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 4.4))
+    ax.bar([1985, 1995, 2005, 2015], [3, 3, 2, 1], width=9, color='.85')
+    years = np.arange(1981, end + 1)
+    ax.plot(years, np.linspace(4, 2.2, len(years)), label='Growth')
+    name, = ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    gap = _text_box(name, fig).x0 - ax.transData.transform((end, 2.2))[0]
+    assert 4 < gap * 72 / fig.dpi < 12
+    plt.close(fig)
+
+
+def test_names_that_have_room_once_they_wrap_are_no_error(tmp_path):
+    """In the figure as it is made the longer name stands on one line, and
+    reached the numbers of the second axis; in the paper it wraps."""
+    ft.setup()
+    x = np.arange(2000, 2021)
+    fig, ax = plt.subplots()
+    ax.plot(x, np.linspace(0, 3, 21), label='Real wages')
+    ax.plot(x, np.linspace(0, 6, 21), label='Unit labour costs')
+    ax.twinx().plot(x, np.linspace(9, 4, 21), color='.7')
+    ax.set_xlim(2000, 2025)
+    ft.label_lines(ax)
+    ft.save(fig, tmp_path / 'f', targets=('paper',))
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('drawn_by', ['axvspan', 'fill_between'])
+def test_keys_and_rule_names_keep_off_the_edges_of_a_period_where_they_can(drawn_by):
+    ft.setup()
+    x = np.arange(2000, 2021)
+    fig, axes = plt.subplots(2, 1, figsize=(5.9, 6))
+    for ax in axes:
+        for a, b in ((2001, 2002), (2008, 2010)):
+            if drawn_by == 'axvspan':
+                ax.axvspan(a, b, color='.9', lw=0)
+            else:
+                ax.fill_between([a, b], 0, 1, transform=ax.get_xaxis_transform(), color='.9', lw=0)
+        ax.scatter(x, 5 + np.sin(x), s=20)
+        ax.set_ylim(3, 8)
+    ft.key(axes[0], [('Recessions', '.5')])
+    ft.refline(axes[1], 7, 'NAIRU')
+    assert ft.collisions(fig) == []
+    for ax in axes:
+        box = _text_box(ax.texts[0], fig)
+        for year in (2001, 2002, 2008, 2010):
+            assert not box.x0 < ax.transData.transform((year, 5))[0] < box.x1
+    plt.close(fig)
+
+
+def test_two_names_in_one_colour_are_told_apart_where_one_wraps():
+    """'Leaders' right above 'Ireland, / corrected' read as one label of three
+    lines. Names in two colours keep the spacing they had."""
+    ft.setup()
+    gaps = []
+    for colors in (['C0', 'C0'], ['C0', 'C1']):
+        fig, ax = plt.subplots(figsize=(5.9, 4))
+        for y, name, color, style in zip((5.0, 5.1), ('Ireland, as corrected', 'Leaders'), colors, ('--', '-')):
+            ax.plot([0, 1], [0, y], color=color, ls=style, label=name)
+        low, high = ft.label_lines(ax, wrap=.12)
+        assert ft.collisions(fig) == []
+        low, high = _text_box(low, fig), _text_box(high, fig)
+        gaps.append((high.y0 - low.y1) / high.height)
+        plt.close(fig)
+    assert gaps[1] < 0.35 and gaps[0] - gaps[1] > 0.35
+
+
+_ON = np.linspace(0, 1, 9)
+
+
+@pytest.mark.parametrize('ground, shown', [
+    (lambda ax: ax.contourf(_ON, _ON, np.outer(_ON, _ON)), 3),
+    (lambda ax: ax.pcolormesh(_ON, _ON, np.outer(_ON, _ON)), 3),
+    (lambda ax: ax.imshow(np.outer(_ON, _ON), extent=(0, 1, 0, 1)), 3),
+    (lambda ax: ax.fill_between(_ON, 0, 1, color='.8'), 3),
+    (lambda ax: ax.fill_between(_ON, 0, .5, color='.8'), 2),
+    (lambda ax: ax.fill_between(_ON, 0, 1, color='w'), 0),
+    (lambda ax: ax.plot(_ON, _ON), 0),
+    (lambda ax: None, 0)], ids=['contourf', 'cells', 'image', 'band', 'half a band', 'white', 'line', 'nothing'])
+def test_white_marks_show_over_something_coloured(ground, shown):
+    """Hollow dots that lost their outline are invisible on the panel, and
+    plain to see on a map: the check said nothing of them showed there."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    ground(ax)
+    ax.scatter([.2, .5, .8], [.3, .7, .4], c='white', edgecolors='k', s=30)
+    lost = [text for _, kind, text in ft.collisions(fig) if kind == 'mark/invisible']
+    assert len(lost) == (shown < 3) and all(f'nothing shows of {3 - shown} marker' in text for text in lost)
+    plt.close(fig)
+
+
+def test_white_bars_show_on_or_between_coloured_ones():
+    ft.setup()
+    fig, (inside, between, alone) = plt.subplots(1, 3)
+    inside.barh(list('abc'), [10, 9, 8], color='.8')
+    inside.barh(list('abc'), [6, 7, 3], height=.3, color='white', edgecolor='k')
+    for left, width, color in zip((0, 3, 5), (3, 2, 4), ('C0', 'white', 'C1')):
+        between.barh(list('abc'), [width] * 3, left=left, color=color, edgecolor='.5')
+    alone.barh(list('abc'), [6, 7, 3], color='white', edgecolor='k')
+    assert [panel for panel, kind, _ in ft.collisions(fig) if kind == 'mark/invisible'] == [2]
+    plt.close(fig)

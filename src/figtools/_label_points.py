@@ -217,15 +217,17 @@ def _place_key(renderer, ax, anns, lineheight, order, fixed):
         top = y0 if va == 'top' else y0 + max(b.height for b in boxes)
         return [Bbox.from_bounds(x0 if ha == 'left' else x0 - w, top - h, w, h)]
 
-    # The first corner that leaves the whole block white around it and no rule
-    # across it: a key parked across one reads as clutter, where a short label
-    # may cross it. Where there is none, as between error bars, one where no
+    # The first corner that leaves the whole block white around it, with no
+    # rule and no edge of a shaded period across it: a key parked across one
+    # reads as clutter, where a short label may cross it. Where there is none, as between error bars, one where no
     # entry touches what `collisions` measures, the rules last of all.
     (apart, _), (drawn, _) = panel.marker_boxes(), panel.marker_boxes(size=0)
-    for parts, marks, curves, pad in ((block, apart, panel.curves + panel.rules, 0.006),
-                                      (entries, drawn, panel.curves + panel.rules, 0.0045),
-                                      (entries, drawn, panel.curves, 0.0045)):
-        clear = [loc for loc in order if not any(_hits(b, others, marks, curves, pad, panel.shapes)
+    lines = panel.curves + panel.rules
+    for parts, marks, curves, pad, shapes in ((block, apart, lines, 0.006, panel.bounded),
+                                              (block, apart, lines, 0.006, panel.shapes),
+                                              (entries, drawn, lines, 0.0045, panel.shapes),
+                                              (entries, drawn, panel.curves, 0.0045, panel.shapes)):
+        clear = [loc for loc in order if not any(_hits(b, others, marks, curves, pad, shapes)
                                                  for b in parts(loc))]
         if clear:
             break
