@@ -204,21 +204,32 @@ def _place_key(renderer, ax, anns, lineheight, order, fixed):
         lineheight = max(1.15 * tall, tall + 0.007)
     w = max(b.width for b in boxes)
     h = lineheight * (len(anns) - 1) + max(b.height for b in boxes)
-    # A key parked across a rule reads as clutter, where a short label may
-    # cross one.
-    curves = panel.curves + panel.rules
-    others, (dots, _) = panel.taken(fixed), panel.marker_boxes()
+    others = panel.taken(fixed)
 
-    for loc in order:
+    def entries(loc):
         ha, va, x0, y0, step = _corner(loc, lineheight, len(anns))
-        left = x0 if ha == 'left' else x0 - w
+        return [Bbox.from_bounds(x0 if ha == 'left' else x0 - b.width,
+                                 y0 + i * step - (b.height if va == 'top' else 0), b.width, b.height)
+                for i, b in enumerate(boxes)]
+
+    def block(loc):
+        ha, va, x0, y0, _ = _corner(loc, lineheight, len(anns))
         top = y0 if va == 'top' else y0 + max(b.height for b in boxes)
-        if not _hits(Bbox.from_bounds(left, top - h, w, h), others, dots, curves,
-                     shapes=panel.shapes):
+        return [Bbox.from_bounds(x0 if ha == 'left' else x0 - w, top - h, w, h)]
+
+    # The first corner that leaves the whole block white around it and no rule
+    # across it: a key parked across one reads as clutter, where a short label
+    # may cross it. Where there is none, as between error bars, one where no
+    # entry touches what `collisions` measures, the rules last of all.
+    (apart, _), (drawn, _) = panel.marker_boxes(), panel.marker_boxes(size=0)
+    for parts, marks, curves, pad in ((block, apart, panel.curves + panel.rules, 0.006),
+                                      (entries, drawn, panel.curves + panel.rules, 0.0045),
+                                      (entries, drawn, panel.curves, 0.0045)):
+        clear = [loc for loc in order if not any(_hits(b, others, marks, curves, pad, panel.shapes)
+                                                 for b in parts(loc))]
+        if clear:
             break
-    else:
-        loc = order[0]
-        ha, va, x0, y0, step = _corner(loc, lineheight, len(anns))
+    ha, va, x0, y0, step = _corner(clear[0] if clear else order[0], lineheight, len(anns))
 
     moved = False
     for i, ann in enumerate(anns):
@@ -244,7 +255,8 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     lines, collection strokes (dot-plot stems, dumbbell connectors,
     pointrange intervals), markers, the edges of filled shapes (bars,
     arrows, bands), and reference rules, which a short direct label may sit
-    across but a key block may not. The line step is
+    across but a key block may not. Where no corner has white to spare, it is
+    the first in which the key touches none of them. The line step is
     measured from the drawn entries, so it tracks the font and panel size;
     `lineheight` (axes fraction per entry) overrides it.
 

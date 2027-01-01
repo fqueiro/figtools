@@ -208,15 +208,19 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
         names = panel.boxes(t for t in fixed if getattr(t, 'xycoords', None) == ('data', 'axes fraction'))
         below = [w for b in names if free(w := here + b.y0 - 0.007 - box.y1) and place(w).y0 > 0.6]
         order = [*order, *sorted(below)[-1:]]
-    for w in order:
-        cand = place(w)
-        # a rule's label stays inside the panel along its rule
-        lo, hi = (cand.x0, cand.x1) if axis == 'y' else (cand.y0, cand.y1)
-        if rule and (lo < 0 or hi > 1):
-            continue
-        if not _hits(cand, others, dots, panel.curves, shapes=panel.shapes):
-            break
-    else:
+
+    def first(marks, pad):
+        """The first place where the label is clear, `pad` around it."""
+        for w in order:
+            cand = place(w)
+            # a rule's label stays inside the panel along its rule
+            lo, hi = (cand.x0, cand.x1) if axis == 'y' else (cand.y0, cand.y1)
+            if not (rule and (lo < 0 or hi > 1)) and not _hits(cand, others, marks, panel.curves, pad, panel.shapes):
+                return w
+        return None
+
+    w = first(dots, 0.006)
+    if w is None:
         # The data fills the panel wherever this label could go. Make room at
         # the top rather than printing the label over a line: at most twice
         # at each figure size, the second time for what the layout, which
@@ -236,8 +240,12 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
             if times < 2 and _headroom(panel, box, want):
                 grown[size] = (times + 1, ax.get_ylim()[1])
                 return True
-        # Where no room can be made, rather over the data than over a name.
-        w = best if grow and best is not None else order[0]
+        # Where no room can be made, one where it touches nothing `collisions`
+        # measures, as between error bars; or else rather over the data than
+        # over a name.
+        w = first(panel.marker_boxes(size=0)[0], 0.0045)
+        if w is None:
+            w = best if grow and best is not None else order[0]
     if grows and box.y1 > 0.985:
         # A rule at the top of the data (parity above a deficit) leaves its
         # label no room above the line: it would hover over the panel's edge,

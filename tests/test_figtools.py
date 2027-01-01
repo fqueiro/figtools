@@ -1281,6 +1281,71 @@ def test_a_label_may_cross_a_shaded_span():
     plt.close(fig)
 
 
+def test_key_between_error_bars_takes_a_corner_that_passes():
+    """No corner leaves it the distance it should keep from the caps. It went
+    to the first, over the data, and the figure was refused, though in
+    another corner it touched nothing."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    r = np.random.default_rng(4)
+    for level in (5, 8):
+        ax.errorbar(np.arange(11), level + np.cumsum(r.normal(0, 0.3, 11)), yerr=0.5, fmt='o-', capsize=2)
+    ft.key(ax, [('Treated', ft.PALETTE[0]), ('Control', ft.PALETTE[1])])
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.75)
+        assert ft.collisions(fig) == []
+        before = _where(fig)
+        fig.canvas.draw()
+        np.testing.assert_allclose(_where(fig), before, atol=0.5)
+    plt.close(fig)
+
+
+def _extent_and_white(ax, labels):
+    """Where a stack of labels begins and ends, in data units, and how far
+    from it the middle of a small dot stands two points off it."""
+    boxes = ax.transData.inverted().transform(np.vstack([_text_box(t, ax.figure).get_points() for t in labels]))
+    return boxes.min(axis=0), boxes.max(axis=0), 2.5 / (ax.bbox.size / ax.figure.dpi * 72)
+
+
+@pytest.mark.parametrize('ruled', [False, True])
+def test_key_with_no_white_to_spare_keeps_off_dots_first_and_rules_next(ruled):
+    fig, ax = _unit_panel()
+    names = ft.key(ax, [('a', 'C0'), ('longer', 'C1')])
+    fig.canvas.draw()
+    (_, foot), (_, head), (_, white) = _extent_and_white(ax, names)
+    x = np.linspace(0.01, 0.99, 30)
+    for y in (foot - white, 0.05 + head - foot + white):   # below it in the upper corners, above it in the lower
+        ax.plot(x, 0 * x + y, 'ko', ms=1, mew=0)
+    ax.plot([0.05], [0.9], 'ko')   # and on it in the first
+    if ruled:
+        ax.axvline(0.9)
+        ax.plot([0.95], [0.9], 'ko')
+    fig.canvas.draw()
+    assert ft.collisions(fig) == []
+    corner = {False: ('right', 'top'), True: ('left', 'bottom')}[ruled]
+    assert (names[0].get_ha(), names[0].get_va()) == corner
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('axis', ['y', 'x'])
+def test_a_rules_name_with_no_white_to_spare_takes_a_place_that_passes(axis):
+    fig, ax = _unit_panel()   # its limits by hand, so that no room is made for the name
+    _, name = ft.refline(ax, 0.5, 'the average', axis=axis)
+    fig.canvas.draw()
+    _, far, white = _extent_and_white(ax, [name])
+    far = far + white
+    along = np.linspace(0.01, 0.99, 60)
+    if axis == 'y':   # dots two points above the name all along the rule, and one on it at the start
+        ax.plot(along, 0 * along + far[1], 'ko', ms=1, mew=0)
+        ax.plot([0.05], [(0.5 + far[1]) / 2], 'ko')
+    else:
+        ax.plot(0 * along + far[0], along, 'ko', ms=1, mew=0)
+        ax.plot([(0.5 + far[0]) / 2], [0.95], 'ko')
+    assert ft.collisions(fig) == []
+    assert ax.axis() == (0, 1, 0, 1)
+    plt.close(fig)
+
+
 def test_key_moves_to_a_corner_the_bars_leave_free():
     """The corner search dodges filled shapes as the check measures them:
     the tall bar fills the upper left, so the key goes upper right."""
