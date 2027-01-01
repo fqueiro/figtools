@@ -1,6 +1,7 @@
 """Names at the ends of the lines, in the margin: `label_lines`."""
 
 from functools import partial
+from itertools import pairwise
 
 import matplotlib as mpl
 import numpy as np
@@ -38,22 +39,26 @@ def _spread(ys, gap, lo=0.0, hi=1.0):
     """Separate labels stacked too close, moving each as little as possible.
 
     Returns positions in the input order that keep the vertical order of the
-    series, sit at least `gap` apart, and stay inside [lo, hi]. A label with
+    series, sit at least `gap` apart, one for all or one for each two
+    neighbours from the lowest up, and stay inside [lo, hi]. A label with
     clear space around it does not move at all: the crowded runs are found
-    by pooling adjacent violators (isotonic regression on the slack
-    y - k*gap), and each run spreads centred on its own members. The
-    alternative, pushing collisions apart and re-centring the whole block,
-    would drag every label in the margin off its line whenever a cluster
-    anywhere in the panel needed spreading, sprouting leaders on labels
-    whose own space is not contested.
+    by pooling adjacent violators (isotonic regression on the slack, what is
+    left of each height less the gaps below it), and each run spreads
+    centred on its own members. The alternative, pushing collisions apart
+    and re-centring the whole block, would drag every label in the margin
+    off its line whenever a cluster anywhere in the panel needed spreading,
+    sprouting leaders on labels whose own space is not contested.
     """
     ys = list(ys)
     if len(ys) == 1:
         return [min(hi, max(lo, ys[0]))]
     order = sorted(range(len(ys)), key=lambda i: ys[i])
-    # Fall back to an even split when the labels cannot all fit at `gap`.
-    gap = min(gap, (hi - lo) / (len(ys) - 1))
-    z = [ys[i] - k * gap for k, i in enumerate(order)]
+    gaps = np.broadcast_to(np.asarray(gap, float), len(ys) - 1)
+    # When the labels cannot all fit, every gap shrinks alike.
+    if gaps.sum() > (room := max(hi - lo, 0.0)):
+        gaps = gaps * (room / gaps.sum())
+    below = np.append(0.0, np.cumsum(gaps))   # the gaps under each
+    z = [ys[i] - below[k] for k, i in enumerate(order)]
     blocks = []   # [sum, count] per run, fitted means kept increasing
     for v in z:
         blocks.append([v, 1])
@@ -63,18 +68,18 @@ def _spread(ys, gap, lo=0.0, hi=1.0):
             blocks[-1][0] += s
             blocks[-1][1] += n
     fit = [s / n for s, n in blocks for _ in range(n)]
-    out = [f + k * gap for k, f in enumerate(fit)]
-    # Slide back inside the panel from each end; the gap cap above means the
-    # ladder fits, so neither pass can undo the other.
+    out = [f + b for f, b in zip(fit, below)]
+    # Slide back inside the panel from each end; the gaps now fit it, so
+    # neither pass can undo the other.
     out[0] = max(out[0], lo)
     for k in range(1, len(out)):
-        out[k] = max(out[k], out[k - 1] + gap)
+        out[k] = max(out[k], out[k - 1] + gaps[k - 1])
     out[-1] = min(out[-1], hi)
     for k in range(len(out) - 2, -1, -1):
-        out[k] = min(out[k], out[k + 1] - gap)
+        out[k] = min(out[k], out[k + 1] - gaps[k])
     res = list(ys)
     for k, i in enumerate(order):
-        res[i] = out[k]
+        res[i] = float(out[k])
     return res
 
 
@@ -164,20 +169,19 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
         xmin = min(xf)
         at_edge = [i for i, v in enumerate(xf) if v <= xmin + 0.1]
 
-    # The separation that actually clears is the height of the labels
-    # themselves, which is measurable; `gap` only raises that floor. Deriving
-    # it beats hand-tuning per figure, and is the only way two-line labels get
-    # the room they need without starving single-line ones.
-    tall = max(heights[i] for i in at_edge)
-    inset = tall / 2 + 0.012
-    # The separation must cover what the ladder's floor below demands (a
-    # label height plus the collision pad), or the spread's own rungs trip
-    # the floor and every label bumps a full dodge step, double-spacing the
-    # ladder: 1.15*tall covers it at text sizes near the default,
-    # tall + 0.007 keeps it covered at small ones.
+    # The separation that actually clears two labels is the height of half of
+    # each, which is measurable; `gap` only raises that floor. Deriving it
+    # beats hand-tuning per figure, and taking it pair by pair gives a label
+    # of three lines the room it needs without setting the others apart.
+    # It must cover what the ladder's floor below demands (the two halves plus
+    # the collision pad), or the spread's own rungs trip the floor and every
+    # label bumps a full dodge step, double-spacing the ladder: 1.15 times
+    # covers it at text sizes near the default, 0.007 more at small ones.
+    at_edge.sort(key=lambda i: want[i])
+    halves = [heights[i] / 2 for i in at_edge]
     spread = _spread([want[i] for i in at_edge],
-                     max(gap or 0.0, tall * 1.15, tall + 0.007),
-                     lo=inset, hi=1 - inset)
+                     [max(gap or 0.0, 1.15 * (a + b), a + b + 0.007) for a, b in pairwise(halves)],
+                     lo=halves[0] + 0.012, hi=1 - halves[-1] - 0.012)
     for i, f in zip(at_edge, spread):
         want[i] = f
 
@@ -491,14 +495,17 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     its label is a fixed share of the panel width on screen, on a log axis as
     on a linear one, or what it takes to clear the marker there.
 
-    Labels are spread apart by their own measured height and moved clear of
-    anything they would otherwise sit on: another label, a reference-line or
-    shaded-band annotation, or a plotted line. The margin labels always read
-    top-to-bottom in the order the lines end, so the ladder itself carries
-    the pairing; a label moved clearly off its own line (beyond one and a
-    half times its height) gets a hairline leader back to it. A series whose
-    end the axes limits clip off is an error: its anchor sits outside the
-    panel, and the figure's limits are what need fixing.
+    Labels are spread apart by the measured heights of each two neighbours,
+    so one on three lines sets none but those beside it apart, and moved
+    clear of anything they would otherwise sit on: another label, a
+    reference-line or shaded-band annotation, or a plotted line. The margin
+    labels always read top-to-bottom in the order the lines end, so the
+    ladder itself carries the pairing; a label moved clearly off its own line
+    (beyond one and a half times its height) gets a hairline leader back to
+    it.
+
+    A series whose end the axes limits clip off is an error: its anchor sits
+    outside the panel, and the figure's limits are what need fixing.
 
     A label wider than `wrap` of the figure width would take that width from
     the panel, so it is broken at spaces into the fewest lines (up to three)

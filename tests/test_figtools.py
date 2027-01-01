@@ -105,6 +105,38 @@ def test_spread_leaves_a_label_with_clear_space_on_its_anchor():
     assert all(b - a >= 0.052 - 1e-9 for a, b in pairwise(sorted(out)))
 
 
+@pytest.mark.parametrize('ys, hi, expected', [
+    ([0.5, 0.52, 0.9], 1, [0.46, 0.56, 0.9]),       # only the crowded pair moves, by its own gap
+    ([0.5, 0.52, 0.53], 1, [0.35, 0.45, 0.75]),     # and the third by the next
+    ([0.9, 0.95, 0.99], 1, [0.6, 0.7, 1]),          # pressed against the top
+    ([0.09, 0.1, 0.11], 0.2, [0, 0.05, 0.2])])      # no room: both gaps shrink alike
+def test_spread_takes_a_gap_for_each_two_neighbours(ys, hi, expected):
+    assert _label_lines._spread(ys, [0.1, 0.3], lo=0, hi=hi) == pytest.approx(expected)
+    turned = _label_lines._spread(ys[::-1], [0.1, 0.3], lo=0, hi=hi)
+    assert turned[::-1] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('size', [(5.9, 3.6), (4.1, 2.5)])
+@pytest.mark.parametrize('invert', [False, True])
+def test_a_name_on_three_lines_sets_no_others_apart(size, invert):
+    """Labels keep apart by their own heights, two by two: by the tallest of
+    all, one long name far below sent four short ones off their lines."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=size)
+    ends = {'North': 1.0, 'South': 0.93, 'East': 0.86, 'West': 0.79, 'Labour productivity per hour worked': 0.1}
+    for name, end in ends.items():
+        ax.plot([2000, 2020], [0.5, end], label=name)
+    if invert:
+        ax.invert_yaxis()
+    *short, long = ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    assert long.get_text().count('\n') == 2
+    for name in short:
+        (_, label), (_, line) = _measure._to_axes(ax, [name.get_position(), name.xy])
+        assert abs(label - line) < 0.02 and not name.arrow_patch.get_visible()
+    plt.close(fig)
+
+
 def _labels(ax):
     return {t.get_text() for t in ax.texts}
 
