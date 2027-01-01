@@ -80,31 +80,94 @@ def _text_size():
                            f'(tick label size is {size!r})') from None
 
 
+def _whole(a):
+    """Whether each value of `a` is a whole number, but for the rounding left
+    by the sums that place a bar. Near 0 none is allowed: a value is small
+    there, not rounded."""
+    return np.isclose(a, np.round(a), rtol=1e-11, atol=0)
+
+
+def _bar_numbers(calls):
+    """The numbers the bars of each call of `bar` stand for, from their edges
+    along the axis they stand on, a (left, right) pair per call.
+
+    That is the middle of a bar, or an edge where the edges are whole and the
+    middles are not: a histogram's bins, bars drawn with `align='edge'`. Bars
+    of several calls side by side stand for the number they are grouped at,
+    though few of them, or none, stand on it: each call steps by whole
+    numbers, and they differ in how far off them they stand. Calls that do
+    not differ in it are no group, as bars at the middle of each class of
+    five, 2.5 and 7.5, stacked.
+    """
+    middles = [(left + right) / 2 for left, right in calls]
+    offs = [m[0] % 1 if len(m) > 1 and _whole(m - m[0]).all() else None for m in middles]
+    steps = [off for off in offs if off is not None]
+    grouped = len(steps) > 1 and np.ptp(steps) > 1e-6
+    for (left, right), middle, off in zip(calls, middles, offs, strict=True):
+        whole = next((v for v in (middle, left, right) if _whole(v).all()), None)
+        if whole is not None:
+            yield np.round(whole)
+        else:
+            yield np.round(middle) if grouped and off is not None else middle
+
+
 def _axis_data(axis):
-    """Every value plotted against `axis`, artist by artist.
+    """Every value plotted against `axis`, artist by artist, in each of the
+    axes that share it, which show one set of ticks.
 
     Only artists drawn in data coordinates count. The rules from
     `axhline`/`axvline` are drawn in a blended transform (see `_data_lines`)
-    and shaded bands are patches, so furniture at 2020.5 is not evidence
-    that the axis carries halves. Lines and collections are what this reads;
-    an axes built from anything else (bars, histograms) returns nothing and
-    is left alone.
+    and shaded bands are loose patches, so furniture at 2020.5 is not evidence
+    that the axis carries halves. Read are the lines, the collections, the
+    names of `label_scatter` and the bars: their base and end along the one
+    axis, and along the other the numbers they stand for (`_bar_numbers`),
+    which also places what is drawn on a bar, such as its error bar. An
+    outline (`fill`, a step histogram) counts when it is whole, and may be
+    furniture when it is not. An axes built from anything else says nothing.
     """
-    ax = axis.axes
     i = 0 if axis.axis_name == 'x' else 1
-    out = []
-    for ln in ax.lines:
-        if ln.get_transform() is ax.transData:
-            out.append(ln.get_xdata(orig=False) if i == 0
-                       else ln.get_ydata(orig=False))
-    for coll in ax.collections:
-        if coll.get_offset_transform() is ax.transData:
-            off = np.ma.getdata(coll.get_offsets())
-            if np.ndim(off) == 2 and len(off):
-                out.append(off[:, i])
-        if coll.get_transform() is ax.transData:
-            out += [p.vertices[:, i] for p in coll.get_paths() if len(p.vertices)]
-    return out
+    shared = axis.axes.get_shared_x_axes() if i == 0 else axis.axes.get_shared_y_axes()
+    sharing = shared.get_siblings(axis.axes)
+    standing = []   # in any of them, as bars may be grouped across twin axes
+    for c in [c for ax in sharing for c in ax.containers]:
+        # A bar drawn on 3D axes is no rectangle, and has no edges to read.
+        bars = [r for r in c if isinstance(r, mpl.patches.Rectangle)]
+        if not isinstance(c, mpl.container.BarContainer) or not bars:
+            continue
+        start, length = np.array([(r.get_x(), r.get_width()) if i == 0 else
+                                  (r.get_y(), r.get_height()) for r in bars], float).T
+        if c.orientation == ('vertical', 'horizontal')[i]:
+            drawn = np.isfinite(start + length)
+            if drawn.any():
+                standing.append((start[drawn], (start + length)[drawn]))
+        else:
+            yield start
+            yield start + length
+    yield from _bar_numbers(standing)
+    on_bars = np.round([m for a, b in standing for m in (a + b) / 2], 6)
+
+    def off_bars(v):
+        return v[~np.isin(np.round(v, 6), on_bars)] if len(on_bars) else v
+
+    for ax in sharing:
+        for ln in ax.lines:
+            if ln.get_transform() is ax.transData:
+                xy = ln.get_xdata(orig=False), ln.get_ydata(orig=False)
+                yield off_bars(np.asarray(xy[i], float))
+        for coll in ax.collections:
+            if coll.get_offset_transform() is ax.transData:
+                off = np.ma.filled(np.ma.asarray(coll.get_offsets(), float), np.nan)
+                if off.ndim == 2 and len(off):
+                    yield off_bars(off[:, i])
+            if coll.get_transform() is ax.transData:
+                for p in coll.get_paths():
+                    if len(p.vertices):
+                        yield off_bars(p.vertices[:, i])
+        yield np.array([t.xy[i] for t in ax.texts if getattr(t, '_figtools_mark', False)], float)
+        for pa in ax.patches:
+            if (type(pa) is mpl.patches.Polygon and pa.get_data_transform() is ax.transData
+                    and _all_whole([pa.get_xy()[:, i]])):
+                yield pa.get_xy()[:, i]
 
 
 def _all_whole(arrays):
@@ -112,7 +175,7 @@ def _all_whole(arrays):
     least one to judge by."""
     seen = False
     for a in arrays:
-        a = np.asarray(np.ma.getdata(a), float).ravel()
+        a = np.asarray(a, float)
         a = a[np.isfinite(a)]
         if not a.size:
             continue

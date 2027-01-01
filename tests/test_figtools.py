@@ -1721,15 +1721,141 @@ def test_fractional_data_keeps_its_fractional_ticks():
 
 
 def test_an_axes_with_nothing_readable_is_left_alone():
-    """Bars are patches, which `_axis_data` does not read; with nothing to
-    judge by the default ticks stand."""
+    """Circles drawn by hand are patches `_axis_data` does not read; with
+    nothing to judge by the default ticks stand."""
     ft.setup()
     fig, ax = plt.subplots()
-    ax.bar(np.arange(2008, 2024), np.linspace(20, 45, 16))
+    for year in range(2008, 2024):
+        ax.add_patch(matplotlib.patches.Circle((year, 30), 0.4))
     ax.set_xlim(*YEARS)
     ax.xaxis.get_major_locator().set_params(nbins=NBINS)
     ticks = ax.get_xticks()
     assert not np.array_equal(ticks, np.round(ticks)), ticks
+    plt.close(fig)
+
+
+def _grouped(ax, yr, width, at, **kw):
+    """Calls of `bar` side by side over each of the years, one per offset."""
+    for k, off in enumerate(at):
+        ax.bar(yr + off, np.linspace(1.5, 4.5, len(yr)) + k, width, **kw)
+
+
+_BARS = {
+    'bars': lambda ax, yr: ax.bar(yr, yr % 5 + 0.5),
+    'bars from the year on': lambda ax, yr: ax.bar(yr, yr % 5 + 0.5, align='edge'),
+    'stacked': lambda ax, yr: (ax.bar(yr, yr % 3 + 1.5), ax.bar(yr, yr % 2 + 1, bottom=yr % 3 + 1.5)),
+    'two a year': lambda ax, yr: _grouped(ax, yr, 0.4, (-0.2, 0.2)),
+    'three a year with error bars': lambda ax, yr: _grouped(ax, yr, 0.25, (-0.27, 0, 0.27), yerr=0.3),
+    'three from the year on': lambda ax, yr: _grouped(ax, yr, 0.25, (0, 0.25, 0.5)),
+    'two a year, one with years missing': lambda ax, yr: (
+        ax.bar(yr - 0.2, yr % 5 + 0.5, 0.4), ax.bar(yr[3:9:2] + 0.2, [2, 3, 4], 0.4)),
+    'two a year on two axes': lambda ax, yr: (
+        ax.bar(yr - 0.2, yr % 5 + 0.5, 0.35), ax.twinx().bar(yr + 0.2, yr % 3 + 0.5, 0.35)),
+    'a histogram': lambda ax, yr: ax.hist(np.repeat(yr, 3), bins=np.arange(2008, 2025)),
+    'a histogram of two': lambda ax, yr: ax.hist([yr, yr[:9]], bins=np.arange(2008, 2025)),
+    'a histogram in outline': lambda ax, yr: ax.hist(yr, bins=np.arange(2008, 2025), histtype='step'),
+    'names': lambda ax, yr: ft.label_scatter(ax, yr[::3], yr[::3] % 5 + 0.5, list('abcdef')),
+}
+
+
+@pytest.mark.parametrize('limits', [False, True])
+@pytest.mark.parametrize('kind', _BARS)
+def test_bars_over_years_get_whole_years_for_ticks(kind, limits):
+    """At the width of a slide matplotlib's steps label sixteen bars 2007.5,
+    2010.0, 2012.5, years no bar stands on."""
+    ft.setup()
+    yr = np.arange(2008, 2024)
+    fig, ax = plt.subplots(figsize=(4.1, 3.1))
+    if limits:
+        ax.set_xlim(2007.4, 2024.1)
+    _BARS[kind](ax, yr)
+    bare = matplotlib.ticker.AutoLocator()
+    bare.set_axis(ax.xaxis)
+    for width in (4.1, 5.9, 4.1):
+        fig.set_size_inches(width, 3.1)
+        fig.canvas.draw()
+        assert np.array_equal(ax.get_xticks(), np.round(ax.get_xticks()))
+    if kind != 'names':
+        assert not np.array_equal(bare(), np.round(bare()))   # the case is one
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax: ax.bar(['a', 'b', 'c'], [1, 2, 3]),
+    lambda ax: (ax.bar([0, 1, 2], [1, 2, 1]), ax.bar([0, 1, 2], [1, 0, 2], bottom=[1, 2, 1])),
+    lambda ax: ax.bar(np.array(['2020', '2021'], 'datetime64[Y]').astype('datetime64[D]'), [1, 3], 90),
+    lambda ax: ax.hist([1, 1, 2, 2, 2, 3], bins=3),
+    lambda ax: ax.hist([1, 1, 2, 2, 2, 3], bins=3, histtype='step'),
+])
+def test_counts_shown_as_bars_get_whole_ticks(draw):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.1, 3.1))
+    draw(ax)
+    fig.canvas.draw()
+    assert [t for t in ax.get_yticks() if t <= 3] == [0, 1, 2, 3]
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax: ax.bar(range(3), [0.2, 0.55, 0.8]),
+    lambda ax: (ax.bar(range(3), [0.2, 0.5, 0.9]), ax.bar(range(3), [0.8, 0.5, 0.1], bottom=[0.2, 0.5, 0.9])),
+    lambda ax: ax.hist(np.linspace(-1, 1, 40) ** 3, density=True),
+    lambda ax: ft.label_scatter(ax, [0.2, 0.5], [0.3, 0.6], ['PT', 'ES']),
+])
+def test_shares_beside_a_line_from_0_to_1_keep_ticks_between_them(draw):
+    """The line alone is whole numbers, and would leave only 0 and 1."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.1, 3.1))
+    draw(ax)
+    ft.refcurve(ax, [0, 1], [0, 1])
+    fig.canvas.draw()
+    assert sum(0 < t < 1 for t in ax.get_yticks()) >= 3
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('where, step', [(np.arange(0.5, 4, 0.5), 0.4), (np.arange(2.5, 20, 5), 4)])
+def test_bars_that_stand_between_whole_numbers_keep_their_ticks(where, step):
+    """Bars at 2.5, 7.5, 12.5, the middle of each class of five, may be
+    labelled there, and bars at 0.5, 1.0, 1.5 too, stacked as well."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 4))
+    ax.bar(where, where + 1, step)
+    ax.bar(where, where, step, bottom=where + 1)
+    fig.canvas.draw()
+    ticks = ax.get_xticks()
+    assert not np.array_equal(ticks, np.round(ticks)), ticks
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('shares_first', [True, False])
+def test_panels_sharing_an_axis_take_ticks_that_suit_them_all(shares_first):
+    ft.setup()
+    fig, axs = ft.panels(2, sharey=True)
+    for ax, y in zip(axs, ([0.2, 0.55, 0.8], [0, 1, 0]) if shares_first else ([0, 1, 0], [0.2, 0.55, 0.8])):
+        ax.plot(range(3), y)
+    fig.canvas.draw()
+    assert all(sum(0 < t < 1 for t in ax.get_yticks()) >= 3 for ax in axs)
+    plt.close(fig)
+
+
+def test_bars_with_nothing_to_read_leave_the_ticks_alone():
+    """Bars on 3D axes have no edges, and a call may draw none."""
+    ft.setup()
+    fig = plt.figure()
+    fig.add_subplot(121, projection='3d').bar([1, 2, 3], [1, 2, 3])
+    ax = fig.add_subplot(122)
+    ax.bar([], [])
+    ax.bar([1, 2], [np.nan, np.nan])
+    fig.canvas.draw()
+    plt.close(fig)
+
+
+def test_a_value_hidden_by_a_mask_does_not_decide_the_ticks():
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(4.1, 3.1))
+    ax.scatter(range(4), np.ma.masked_equal([1, 2.5, 2, 3], 2.5))
+    fig.canvas.draw()
+    assert np.array_equal(ax.get_yticks(), np.round(ax.get_yticks()))
     plt.close(fig)
 
 
