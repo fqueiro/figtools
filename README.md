@@ -117,7 +117,7 @@ Where the bars, points or intervals of one series differ in colour, the series e
 
 ### Confidential data
 
-The companion holds every plotted point, raw observations of a scatter included, so anyone who has it can read them back, and a repository that tracks it publishes them. A binned or aggregated figure holds only the aggregates it plots. The digest is on by default. Turn it off for every figure with `ft.setup(digest=False)`, or with `ft.set_digest(False)` if you use another style; for those of a block with `with ft.style(digest=False):`; or for one with `ft.save(fig, path, digest=False)`. The companion then keeps its source, creation and file lines and a line saying the digest is off. A figure drawn while it is off, or drawn on then, is saved without its values wherever that happens, also after the block or another `setup()` and from an earlier cell of a notebook, unless `save` is told `digest=True`. The last choice made holds, and a plain `setup()` turns the digest on, so with figtools' style say it there.
+The companion holds every plotted point, raw observations of a scatter included, so anyone who has it can read them back, and a repository that tracks it publishes them. A binned or aggregated figure holds only the aggregates it plots. The digest is on by default. Turn it off for every figure with `ft.setup(digest=False)`, or with `ft.set_digest(False)` if you use another style; for those of a block with `with ft.style(digest=False):`; or for one with `ft.save(fig, path, digest=False)`. The companion then keeps its source, creation and file lines and a line saying the digest is off. A figure drawn while it is off, or drawn on then, is saved without its values wherever that happens, also after the block, or once the digest is on again, and from an earlier cell of a notebook, unless `save` is told `digest=True`. The choice holds until another is made: a plain `setup()`, as in a cell run again, keeps it, and `ft.setup(digest=True)` or `ft.set_digest(True)` turns the digest on.
 
 That keeps the values out of the companion, and not out of the figure. A PDF draws each point at its exact position, as any vector file does, and a short program reads the observations of a scatter back from it, whoever drew it. For observations that must not be published, plot means of bins (`binscatter`), pass `rasterized=True` to the scatter, or publish the PNG alone.
 
@@ -218,9 +218,9 @@ The choices below hold under any style. A figure that departs from one still dra
 
 | Name | What it is |
 |---|---|
-| `setup(base=11, digest=True)` | Applies figtools' own style to the whole process. Call it once, before any figure; the rest works without it. |
+| `setup(base=11, digest=None)` | Applies figtools' own style to the whole process. Call it once, before any figure; the rest works without it. `digest=False` keeps the plotted values out of the companions, `digest=True` puts them back, and without it the digest stays on or off as it was. |
 | `style(base=11, digest=None)` | The same as `setup` inside a `with` block, undone on leaving. Without `digest=` the digest stays on or off as it was. |
-| `set_digest(on)` | `set_digest(False)` keeps the plotted values out of the companions, under any style, as `setup(digest=False)` does with figtools' own. |
+| `set_digest(on)` | `set_digest(False)` keeps the plotted values out of the companions, under any style, as `setup(digest=False)` does with figtools' own; `set_digest(True)` puts them back. |
 | `label_lines(ax, texts=None, side='right')` | Names each line at its end, in its colour, in the margin, or writes `texts` there, such as the last values; `side='left'` does so at the lines' starts. Call it once per side, after every series. |
 | `label_lines_inside(ax, at=None)` | Names each line in the plot, beside the line, every name at the same distance; `at={'North': 2004}` places one by hand. For figures whose margin holds the lines' end values, or whose line ends crowd. |
 | `label_points(ax, x, y, labels)` | Names some points of a scatter, each label moved clear of the others, of the points and of the lines. |

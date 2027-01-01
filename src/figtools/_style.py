@@ -55,8 +55,8 @@ PALETTE = ['#0077BB', '#CC3311', '#009988', '#EE7733',
 BASE_SIZE = 11.0
 
 
-# Whether companions hold their figure's digest: the choice the last `setup`
-# or `set_digest` made, which `save` follows unless told otherwise.
+# Whether companions hold their figure's digest: the last choice made, by
+# `setup` or `set_digest`, which `save` follows unless told otherwise.
 _digest_on = True
 
 
@@ -159,12 +159,12 @@ def set_digest(on):
     It is the choice `setup(digest=...)` makes, without the style, and as
     strict: a figure created while the digest is off, or given anything then,
     is saved without its values also after it is turned on again. `setup` says
-    what goes unseen. The last call decides, of `set_digest` and `setup`
-    alike, and `setup()` turns the digest on unless it is told otherwise, so
-    a document that takes the style passes `digest=False` to `setup` instead.
-    `save(..., digest=...)` decides for one figure. Either keeps the values
-    out of the companion alone: the PDF still draws each point at its exact
-    place.
+    what goes unseen. The digest is on until a choice is made, and the last
+    one made holds, by `set_digest` or by `setup(digest=...)`: a `setup()`
+    that says nothing of the digest keeps it. So the values come back by
+    `set_digest(True)` or `setup(digest=True)` alone. `save(..., digest=...)`
+    decides for one figure. Either keeps the values out of the companion
+    alone: the PDF still draws each point at its exact place.
     """
     if not isinstance(on, bool):
         raise TypeError(f'set_digest: on must be True or False, not {on!r}')
@@ -436,7 +436,7 @@ def _start_inline_backend():
         shell.enable_matplotlib('inline')
 
 
-def setup(base=BASE_SIZE, digest=True):
+def setup(base=BASE_SIZE, digest=None):
     """Apply the package's own style, inspired by Kieran Healy's *Data
     Visualization*. Call once per document, before any figure.
 
@@ -468,12 +468,17 @@ def setup(base=BASE_SIZE, digest=True):
     holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
     scatter included, so pass `digest=False` before creating figures of
-    confidential data (`set_digest(False)` under another style). A figure created while it is off is saved without its
-    values, also after a later `setup` or outside the `style` block that drew
-    it, and so is one created before and given anything then: a series, in an
-    inset too, other data for a line, a title, a name on a tick. It may be
-    closed by then, as a notebook closes each figure it has shown. A figure
-    left alone keeps its values, though it was drawn or saved meanwhile.
+    confidential data (`set_digest(False)` under another style). Left out,
+    it stays as it was: on, unless it was turned off before, here or by
+    `set_digest`, so that running `setup()` again, as in a later cell of a
+    notebook, writes no confidential values. `digest=True` turns it on again.
+
+    A figure created while it is off is saved without its values, also once
+    it is on again or outside the `style` block that drew it, and so is one
+    created before and given anything then: a series, in an inset too, other
+    data for a line, a title, a name on a tick. It may be closed by then, as
+    a notebook closes each figure it has shown. A figure left alone keeps its
+    values, though it was drawn or saved meanwhile.
     `save(..., digest=...)` decides for one figure, and `digest=False` is
     needed there for what goes unseen: data read while the digest is off and
     plotted later, a figure drawn by another process in which it was on, and
@@ -498,9 +503,10 @@ def setup(base=BASE_SIZE, digest=True):
     `plt.style.use('dark_background')` or a panel coloured by hand; for
     figures on a dark ground leave the style out.
     """
-    if not isinstance(digest, bool):
-        raise TypeError(f'setup: digest must be True or False, not {digest!r}')
-    _turn_digest(digest)
+    if digest is not None:
+        if not isinstance(digest, bool):
+            raise TypeError(f'setup: digest must be True, False or None, which keeps it as it is, not {digest!r}')
+        _turn_digest(digest)
     _start_inline_backend()
     # Whole-number ticks on whole-number data (see `_WholeNumberLocator`).
     # There is no rcParam for the default locator, so the rule travels on
@@ -618,10 +624,11 @@ def style(base=BASE_SIZE, digest=None):
     values it leaves out. `setup` says what goes unseen, such as a figure
     made by `matplotlib.figure.Figure()` that is pickled in the block and
     opened after it. Left out, `digest` stays as it is where the block opens,
-    so that a block that only changes the size of the type writes no
-    confidential values; `digest=True` turns it on within the block. Draw and
-    save the figures inside the block: settings read only when a figure is
-    saved, such as the resolution of saved images, revert on leaving.
+    as with `setup`, so that a block that only changes the size of the type
+    writes no confidential values; `digest=True` turns it on within the
+    block. Draw and save the figures inside the block: settings read only
+    when a figure is saved, such as the resolution of saved images, revert on
+    leaving.
     """
     # matplotlib has no public way to read which class a scale name maps to,
     # and re-registering that class is the only way to put it back.
@@ -630,7 +637,7 @@ def style(base=BASE_SIZE, digest=None):
     _start_inline_backend()   # before the rc context, which would undo it
     try:
         with mpl.rc_context():
-            setup(base, choice if digest is None else digest)
+            setup(base, digest)
             yield
     finally:
         # The digest first: should putting the scale back raise, the choice

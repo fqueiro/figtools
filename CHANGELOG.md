@@ -4,7 +4,11 @@ Each release lists first the changes that alter how a figure is drawn, so that a
 
 ## 0.15.1 (unreleased)
 
-The style is optional. The helpers raised without `setup()`; they, `collisions` and `save` now work under whatever matplotlib style is in force, and `setup()` and `style()` are there for figtools' own. Figures drawn with either are the same to the pixel, and there is nothing to migrate.
+The style is optional. The helpers raised without `setup()`; they, `collisions` and `save` now work under whatever matplotlib style is in force, and `setup()` and `style()` are there for figtools' own. Figures drawn with either are the same to the pixel. One change, of when a companion holds the plotted values, may ask for a line of a project that turns them off and on again.
+
+### Changes that alter the companions
+
+- A plain `setup()` keeps the digest on or off as it was, where it used to turn it on: after `setup(digest=False)` or `set_digest(False)`, a second `setup()`, as in a notebook cell run again, leaves confidential values out. Nothing changes for a project that never turned the digest off. One that relied on a plain `setup()` to turn it on again writes `ft.setup(digest=True)` there; without it, the companions of the figures drawn after say that the digest is off.
 
 ### Without `setup()`
 

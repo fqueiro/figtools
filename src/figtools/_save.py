@@ -146,11 +146,11 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     figure shows as a diff, while the PDFs are ignored. `digest` decides
     whether the companion holds the digest: None follows the choice made for
     all figures, on unless `set_digest(False)` or `setup(digest=False)`
-    turned it off, and leaves the values out as well when the figure was
-    drawn while it was off; True or False decides for this figure alone.
-    Without it the companion holds the source line and says
-    the digest is off. The PDF still draws every point at its exact place:
-    `setup` says what to do with confidential observations.
+    turned it off and neither turned it on since, and leaves the values out
+    as well when the figure was drawn while it was off; True or False decides
+    for this figure alone. Without it the companion holds the source line and
+    says the digest is off. The PDF still draws every point at its exact
+    place: `setup` says what to do with confidential observations.
 
     The companion covers the files of the last call alone. A slide version
     drawn apart, with a larger base, therefore takes a path of its own

@@ -880,18 +880,50 @@ def test_the_digest_is_turned_off_without_the_style(tmp_path):
         assert _holds_values(fig, tmp_path / 'fig')
 
 
-def test_the_last_choice_of_the_digest_holds(tmp_path):
-    ft.set_digest(False)
-    with ft.style():
-        assert not _holds_values(_line(), tmp_path / 'fig')
-    with ft.style(digest=True):
-        assert _holds_values(_line(), tmp_path / 'fig')
-    assert not _holds_values(_line(), tmp_path / 'fig')
+TURN_OFF = {'set_digest': lambda: ft.set_digest(False), 'setup': lambda: ft.setup(digest=False)}
+TURN_ON = {'set_digest': lambda: ft.set_digest(True), 'setup': lambda: ft.setup(digest=True)}
+
+
+@pytest.mark.parametrize('on', TURN_ON.values(), ids=TURN_ON)
+@pytest.mark.parametrize('off', TURN_OFF.values(), ids=TURN_OFF)
+def test_the_last_choice_of_the_digest_holds_past_a_plain_setup(off, on, tmp_path):
+    def holds(fig=None):
+        return _holds_values(fig or _line(), tmp_path / 'fig')
+
     ft.setup()
-    assert _holds_values(_line(), tmp_path / 'fig')
-    ft.setup(digest=False)
-    ft.set_digest(True)
-    assert _holds_values(_line(), tmp_path / 'fig')
+    assert holds()   # no choice made: it is on
+    off()
+    made_off = _line()
+    ft.setup()
+    assert not holds() and not holds(made_off)
+    ft.setup(base=14)
+    with ft.style():
+        ft.setup()
+        assert not holds()
+    with ft.style(digest=True):
+        ft.setup()
+        assert holds() and not holds(made_off)
+    assert not holds()
+    ft.setup()
+    assert not holds()
+    on()
+    assert holds() and not holds(made_off)   # the figure it was off for stays without
+    ft.setup()
+    assert holds()
+    with ft.style(digest=False):
+        ft.setup()
+        assert not holds()
+    assert holds()
+
+
+def test_a_choice_of_the_digest_before_the_style_holds(tmp_path):
+    """Made before `setup` is first run, in either order of the two."""
+    ft.set_digest(False)
+    ft.setup()
+    assert not _holds_values(_line(), tmp_path / 'fig')
+    ft.setup(digest=True)
+    ft.set_digest(False)
+    assert not _holds_values(_line(), tmp_path / 'fig')
 
 
 @pytest.mark.parametrize('wrong', [None, 0, 'off'])

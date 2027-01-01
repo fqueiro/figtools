@@ -62,6 +62,14 @@ from figtools import (
 LO, HI = 0.02, 0.98
 
 
+@pytest.fixture(autouse=True)
+def _digest_on_again():
+    """A test that turns the digest off turns it off for that test alone,
+    since `setup()` in the next keeps it as it is."""
+    yield
+    ft.set_digest(True)
+
+
 @pytest.mark.parametrize('ys', [
     [0.065, 0.078, 0.060, 0.063],   # four series finishing almost together
     [0.1, 0.4, 0.7],                # already far enough apart
@@ -2128,12 +2136,12 @@ def test_setup_without_the_digest_reaches_save(tmp_path):
         assert _carries_digest(on)
         plt.close(fig)
     finally:
-        ft.setup()
+        ft.setup(digest=True)
 
 
 def test_a_figure_drawn_with_the_digest_off_keeps_its_values_out(tmp_path):
-    """Saved after the `style` block that drew it, or after another `setup`,
-    it had its values written: confidential ones, as that is what the
+    """Saved after the `style` block that drew it, or once the digest is on
+    again, it had its values written: confidential ones, as that is what the
     digest is turned off for."""
     def kept(fig, **kw):
         path, = ft.save(fig, tmp_path / 'fig', targets=('paper',), **kw)
@@ -2158,7 +2166,7 @@ def test_a_figure_drawn_with_the_digest_off_keeps_its_values_out(tmp_path):
         with ft.style(base=14):
             slide = _small_figure()
             assert not kept(slide)
-        ft.setup()
+        ft.setup(digest=True)
         with ft.style(base=14):
             assert kept(_small_figure())
         assert [kept(f) for f in (inside, larger, between, slide, drawn_on, reused)] == [False] * 6
@@ -3005,12 +3013,13 @@ def test_style_puts_back_the_digest_choice_as_it_found_it():
             with ft.style(base=14):
                 assert _style._digest_on
         assert not _style._digest_on
-        ft.setup()
+        ft.setup(digest=True)
         with ft.style(digest=False):
+            ft.setup()   # which keeps the block's choice, in the block alone
             assert not _style._digest_on
         assert _style._digest_on
     finally:
-        ft.setup()
+        ft.setup(digest=True)
 
 
 # A notebook kernel's shell with the inline backend named and not started, as
@@ -3089,6 +3098,44 @@ def test_a_figure_a_notebook_has_shown_keeps_out_what_is_added_with_the_digest_o
     assert '77' not in texts[0]
 
 
+def test_a_notebook_that_runs_setup_again_keeps_the_digest_off(tmp_path):
+    """Turned off in one cell, it stays off in every later one whose `setup()`
+    says nothing of it, and the figure drawn then stays without its values
+    once it is on again."""
+    _in_a_notebook(f'''
+        import io, contextlib
+        def cell(code):
+            with contextlib.redirect_stdout(io.StringIO()):   # the figure's own text
+                ip.run_cell(textwrap.dedent(code)).raise_error()
+        import textwrap
+        cell("""
+            import matplotlib.pyplot as plt, figtools as ft
+            def draw(name, save=True):
+                fig, ax = plt.subplots(); ax.plot([1, 2, 3], [77, 1, 2])
+                if save: ft.save(fig, {tmp_path.as_posix()!r} + '/' + name, targets=('paper',))
+                return fig
+            ft.setup(digest=False)
+            first = draw('first', save=False)
+            """)
+        cell("""
+            ft.setup()
+            draw('second')
+            """)
+        cell("""
+            ft.setup(base=13)
+            ft.save(first, {(tmp_path / 'first').as_posix()!r}, targets=('paper',))
+            """)
+        cell("""
+            ft.setup(digest=True)
+            draw('asked')
+            ft.save(first, {(tmp_path / 'first again').as_posix()!r}, targets=('paper',))
+            """)
+        ''')
+    texts = {name: _without_lines(tmp_path / f'{name}.digest.txt')
+             for name in ('first', 'second', 'asked', 'first again')}
+    assert [name for name, text in texts.items() if '77' in text] == ['asked']
+
+
 def test_setup_leaves_how_a_notebook_displays_figures_alone():
     _in_a_notebook('''
         import matplotlib_inline.backend_inline   # starts the backend
@@ -3154,7 +3201,7 @@ def test_style_puts_back_the_digest_before_the_scale(monkeypatch):
         assert not _style._digest_on
     finally:
         monkeypatch.undo()
-        ft.setup()
+        ft.setup(digest=True)
 
 
 # --- naming an area in place ------------------------------------------------------
