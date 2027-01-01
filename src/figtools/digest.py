@@ -222,13 +222,13 @@ class _Spot(NamedTuple):
     name: str | None
 
 
-def _spots(v):
-    """The spots among the values of an entry, at any depth."""
+def _unsettled(v):
+    """The `_Spot`s among the values of an entry, at any depth."""
     if isinstance(v, _Spot):
         yield v
     elif isinstance(v, (list, dict)):
         for w in v.values() if isinstance(v, dict) else v:
-            yield from _spots(w)
+            yield from _unsettled(w)
 
 
 def _settled(v, by_position):
@@ -828,7 +828,7 @@ class _Reading:
         position, where the names are such numbers, and under an image, whose
         rows and columns they name."""
         entries = [*self.series, *self.rules, *self.shades, *self.points]
-        held = [list(_spots(entry)) for entry in entries]
+        held = [list(_unsettled(entry)) for entry in entries]
         unnamed = [{s.axis for s in spots if s.name is None} for spots in held]
         in_series = set().union(*unnamed[:len(self.series)])
         for entry, by_position in zip(entries, unnamed, strict=True):
@@ -861,7 +861,9 @@ def _by_data(transform, ax):
 
     Shifted from there by some points, or by some units of the data, as
     series are set apart, it counts as where it was, which is what its values
-    say. Turned or stretched it does not: the axes then show other values.
+    say, and so it does when it was given in other units that a projection
+    turns into the axes' own, such as the longitudes and latitudes of a map.
+    Turned or stretched it does not: the axes then show other values.
 
     The transforms are told by what they are made of. Matplotlib's own test,
     `contains_branch_seperately`, compares them by their numbers too, and on
@@ -874,10 +876,17 @@ def _by_data(transform, ax):
     if isinstance(transform, mpl.transforms.BlendedGenericTransform):
         return _by_data(transform._x, ax)[0], _by_data(transform._y, ax)[1]
     if isinstance(transform, mpl.transforms.CompositeGenericTransform):
-        for rest, part in ((transform._a, transform._b), (transform._b, transform._a)):
-            if part.is_affine and np.array_equal(part.get_matrix()[:2, :2], np.eye(2)):
-                return _by_data(rest, ax)
+        first, then = transform._a, transform._b
+        if _is_shift(then):
+            return _by_data(first, ax)
+        if _is_shift(first) or not first.is_affine:
+            return _by_data(then, ax)
     return False, False
+
+
+def _is_shift(transform):
+    """Does a transform move everything alike, and no more?"""
+    return transform.is_affine and np.array_equal(transform.get_matrix()[:2, :2], np.eye(2))
 
 
 def _read_containers(reading):
@@ -973,9 +982,11 @@ def _read_across(reading, coll, by, what):
     `get_xaxis_transform()`, are the rules and spans that `axvline` and
     `axvspan` would draw. Anything else stands at a height of the panel,
     which is no value, and is remarked on."""
+    if isinstance(coll, mpl.collections.PathCollection) and not len(coll.get_offsets()):
+        return
     j = by.index(True) if any(by) else 0
     axis, read = 'xy'[j], (reading.X, reading.Y)[j]
-    left = False
+    left = not any(by) and len(coll.get_paths()) > 0
     for path in coll.get_paths() if any(by) else ():
         v = np.asarray(path.vertices, float)
         v = v[np.isfinite(v).all(axis=1)]
@@ -994,7 +1005,7 @@ def _read_across(reading, coll, by, what):
                                    **reading.named(coll)})
         else:
             left = True
-    if left or not any(by):
+    if left:
         reading.missing.append(f'{what}{_quoted(_area_name(coll, None))} drawn outside data coordinates')
 
 
@@ -1150,7 +1161,7 @@ def _read_boxes(reading):
             reading.notes += lines
 
 
-def _labels(entries):
+def _carried(entries):
     """The labels that entries of the digest carry, as a legend shows them."""
     return {' '.join(e['label'].split()) for e in entries if e.get('label')}
 
@@ -1177,7 +1188,7 @@ def _read_legend(reading):
     """
     leg = reading.ax.get_legend()
     if leg is not None and leg.get_visible():
-        reading.notes += _legend_notes(leg, _labels(reading.series) | reading.in_legend)
+        reading.notes += _legend_notes(leg, _carried(reading.series) | reading.in_legend)
 
 
 def _name_rules(reading, beside):
@@ -1234,7 +1245,7 @@ def _name_bands(reading):
         if s['kind'] == 'band' and s['label'] is None:
             around = s['_around']
             same = {t['label'] for t in reading.series if t['kind'] in ('line', 'points')
-                    and t.get('label') and t.get('color') == s.get('color')}
+                    and t.get('label') and t.get('color') == s.get('color') is not None}
             name = around['label'] if around else same.pop() if len(same) == 1 else None
             if name:
                 s['label'] = f'band: {name}'
@@ -1291,7 +1302,7 @@ def _figure_notes(fig, panels):
     title and shared axis labels say, which have a place of their own, and
     the legend entries that are names in its panels."""
     own = {id(getattr(fig, name, None)) for name in ('_suptitle', '_supxlabel', '_supylabel')}
-    carried = _labels(e for p in panels for kind in ('series', 'rules', 'shades') for e in p.get(kind, ()))
+    carried = _carried(e for p in panels for kind in ('series', 'rules', 'shades') for e in p.get(kind, ()))
     notes, figures = [], [fig]
     for f in figures:
         figures += [sub for sub in f.subfigs if sub.get_visible()]

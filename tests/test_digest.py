@@ -24,6 +24,7 @@ from matplotlib.offsetbox import AnchoredText, AnnotationBbox, TextArea
 from matplotlib.transforms import (
     Affine2D,
     ScaledTranslation,
+    Transform,
     blended_transform_factory,
     offset_copy,
 )
@@ -637,6 +638,13 @@ def test_a_band_is_named_after_the_line_it_was_drawn_around():
         'men', 'women', 'band: men', 'band: women', None]
 
 
+def test_a_band_with_no_colour_is_not_named_after_points_of_several():
+    fig, ax = plt.subplots()
+    ax.scatter([1, 2], [1, 2], color=[A, B], label='firms')
+    ax.fill_between([1, 2], 0, 1, facecolor='none', hatch='//')
+    assert [s['label'] for s in panel(fig)['series']] == ['firms', None]
+
+
 def test_a_rule_and_the_period_it_stands_in_keep_their_own_names():
     """Told by where the label stands, the rule's name went to the period,
     whose own was lost."""
@@ -728,6 +736,22 @@ def test_a_series_moved_apart_from_another_keeps_its_values():
     assert [rows(text, k)[1:] for k in (1, 2, 3, 4)] == [
         ['0\t3', '1\t3'], ['0\t3', '1\t4'], ['0\t2\t3', '1\t2\t3'], ['0\t3', '1\t4']]
     assert text.endswith('\nreference line: y = 3 "three"\nreference line: y = 5\n')
+
+
+def test_points_given_in_the_units_of_a_projection_keep_them():
+    """As those a map takes in degrees, with a transform to the units of its
+    axes before the axes' own."""
+    class Projection(Transform):
+        input_dims = output_dims = 2
+
+        def transform_non_affine(self, values):
+            return np.radians(values) * [1, 2]
+
+    def draw(ax):
+        ax.scatter([-9, -8], [38, 41], transform=Projection() + ax.transData)
+        ax.scatter([], [], transform=ax.transAxes)   # nothing to remark on
+    text = one_text(draw)
+    assert rows(text, 1) == ['x\ty', '-9\t38', '-8\t41'] and 'not digested' not in text
 
 
 def test_a_rule_or_a_span_takes_the_label_it_was_drawn_with():
