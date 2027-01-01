@@ -40,6 +40,14 @@ unlabelled series drawn in its colour, marked "named by the key": an entry
 of `key`, a line of a key packed from offset boxes, a legend entry. Other
 notes, such as a panel letter, name no series. Values keep six significant
 digits.
+
+Where the bars, points, intervals or error bars of one series differ in
+colour, the series has no colour of its own, so no key entry names it, and
+ends in a column with each one's: `colour`, as `#0077bb`, or `none` for one
+left hollow. Of a scatter coloured by a variable, the column holds that
+variable, under `colour value`. In the dict of `describe` they are the lists
+`colors` and `color_values`, where `color` is None. A marker size that varies
+is remarked on and not listed.
 """
 
 import math
@@ -71,6 +79,11 @@ def _num(f):
     if abs(f) < 1e15 and f == round(f):
         return round(f)
     return float(f'{f:.6g}')
+
+
+def _value(v):
+    """A number as the digest holds it, None when it is missing."""
+    return None if v is None or not np.isfinite(v) else _num(float(v))
 
 
 def _period_name(axis, converter):
@@ -185,9 +198,46 @@ def _any_color(c):
     return _color(tuple(a)) if a.ndim == 1 else _first_color(a)
 
 
+def _cycled(items, n):
+    """One of `items` for each of `n` things drawn, going round them when
+    there are fewer, as matplotlib does with the colours of a collection;
+    None for each when there are none."""
+    items = list(items)
+    return [items[i % len(items)] if items else None for i in range(n)]
+
+
+def _coloring(colors, values=None):
+    """The entries of a series that say its colour, from the colours of its
+    items, as RGBA: the one `color` they share, or None and the list of each
+    one's own in `colors`, 'none' for one left hollow.
+
+    When matplotlib takes the colours from a variable (`values`, one per
+    item), `color_values` lists that variable instead: the colours are worked
+    out as the figure is drawn, and until then are those of no value.
+    """
+    if values is not None:
+        return {'color': None, 'color_values': [_value(v) for v in values]}
+    shown = [None if c is None else _color(c) for c in colors]
+    if len(set(shown)) < 2:
+        return {'color': shown[0] if shown else None}
+    return {'color': None, 'colors': ['none' if c is not None and c[3] == 0 else h
+                                      for c, h in zip(colors, shown, strict=True)]}
+
+
+def _mapped(artist, n):
+    """The values an artist takes the colours of its `n` items from, NaN for
+    a missing one; None when they are given as colours."""
+    values = artist.get_array()
+    if values is None:
+        return None
+    return _cycled(np.ma.filled(np.ma.asarray(values, float), np.nan).ravel(), n)
+
+
 def _handle_color(h):
     """The colour a legend entry's handle is drawn in; None when it has none
-    to read."""
+    to read, or takes it from a variable."""
+    if isinstance(h, mpl.collections.Collection) and h.get_array() is not None:
+        return None
     for get in ('get_color', 'get_facecolor'):
         c = _any_color(getattr(h, get)()) if hasattr(h, get) else None
         if c:
@@ -289,7 +339,7 @@ def _errorbar_series(c, X, Y, missing):
         # Bars without their points: each bar's position and range are
         # all the figure shows. With both a vertical and a horizontal
         # one the point is known.
-        s |= {'color': _first_color(bars[0].get_colors()) if bars else None,
+        s |= {**_coloring(_cycled(bars[0].get_colors(), len(bars[0].get_paths())) if bars else []),
               'note': 'error bars drawn without their points'}
     for coll in bars:
         _error_bars(s, coll, X, Y, xd, yd, missing)
@@ -304,7 +354,7 @@ def _bar_series(c, X, Y):
     if not rects:
         return []
     horizontal = getattr(c, 'orientation', 'vertical') == 'horizontal'
-    s = {'kind': 'bars', 'label': _label(c), 'color': _color(rects[0].get_facecolor()),
+    s = {'kind': 'bars', 'label': _label(c), **_coloring([r.get_facecolor() for r in rects]),
          'orientation': 'horizontal' if horizontal else 'vertical'}
     if horizontal:
         s['category'] = [Y(r.get_y() + r.get_height() / 2) for r in rects]
@@ -322,7 +372,7 @@ def _bar_series(c, X, Y):
 def _loose_bar_series(rects, X):
     """The rectangles of a panel that no call of `bar` drew, all as one
     series of vertical bars."""
-    s = {'kind': 'bars', 'label': None, 'color': _color(rects[0].get_facecolor()),
+    s = {'kind': 'bars', 'label': None, **_coloring([r.get_facecolor() for r in rects]),
          'orientation': 'vertical',
          'category': [X(r.get_x() + r.get_width() / 2) for r in rects],
          'value': [_num(float(r.get_height())) for r in rects],
@@ -335,27 +385,20 @@ def _loose_bar_series(rects, X):
 
 def _point_series(coll, X, Y):
     """The points of one `scatter` as a series, in the colour of their faces,
-    or of their edges when they are hollow. A colour or a size that varies
-    by point is remarked on and not listed."""
+    or of their edges when all are hollow. A size that varies by point is
+    remarked on and not listed."""
     off = _offsets(coll)
     if len(off) == 0:
         return []
-    faces = np.atleast_2d(np.asarray(coll.get_facecolors()))
-    colors = {_color(c) for c in faces} if faces.size else set()
-    if not colors or colors == {None}:
-        edges = np.atleast_2d(np.asarray(coll.get_edgecolors()))
-        colors = {_color(c) for c in edges} if edges.size else set()
+    colors = coll.get_facecolors()
+    if not any(c[3] for c in colors):
+        colors = coll.get_edgecolors()
     s = {'kind': 'points', 'label': _label(coll),
-         'color': colors.pop() if len(colors) == 1 else None,
+         **_coloring(_cycled(colors, len(off)), _mapped(coll, len(off))),
          'x': [X(v) for v in off[:, 0]], 'y': [Y(v) for v in off[:, 1]]}
-    remarks = []
-    if len(colors) > 1:
-        remarks.append('colour varies by point; not digested')
     sizes = np.asarray(coll.get_sizes(), float)
     if len(sizes) > 1 and np.ptp(sizes) > 0:
-        remarks.append('marker size varies by point; not digested')
-    if remarks:
-        s['note'] = '; '.join(remarks)
+        s['note'] = 'marker size varies by point; not digested'
     return [s]
 
 
@@ -878,6 +921,9 @@ _COLUMNS = {'line': _LINE_COLUMNS, 'points': _LINE_COLUMNS, 'errorbar': _LINE_CO
             'bars': (('category', 'category'), ('value', 'value'), ('base', 'base')),
             'intervals': (('at', 'at'), ('lo', 'from'), ('hi', 'to')),
             'contour': (('x', 'x'), ('y', 'y')), 'region': (('x', 'x'), ('y', 'y'))}
+# The last columns of a series whose items differ in colour. They have a row
+# per item, those of `segments` after the others.
+_COLOR_COLUMNS = (('colors', 'colour'), ('color_values', 'colour value'))
 
 
 def _series_name(s, series):
@@ -904,14 +950,16 @@ def _series_text(s, j, series):
     lines = [f'series {j}: {_plain(_series_name(s, series))} ({", ".join(bits)})']
     if s.get('note'):
         lines.append(f'note: {s["note"]}')
-    cols = [(key, head) for key, head in _COLUMNS.get(s['kind'], ()) if key in s]
+    cols = [(head, s[key]) for key, head in _COLUMNS.get(s['kind'], ()) if key in s]
+    own = [(head, s[key]) for key, head in _COLOR_COLUMNS if key in s]
+    n = len(cols[0][1]) if cols else 0
     if cols:
-        lines.append('\t'.join(head for _, head in cols))
-        lines += ['\t'.join(_plain(s[key][i]) for key, _ in cols)
-                  for i in range(len(s[cols[0][0]]))]
+        lines.append('\t'.join(head for head, _ in cols + own))
+        lines += ['\t'.join(_plain(v[i]) for _, v in cols + own) for i in range(n)]
     if s.get('segments'):
-        lines.append('x0\ty0\tx1\ty1')
-        lines += ['\t'.join(_plain(v) for v in seg) for seg in s['segments']]
+        lines.append('\t'.join(['x0', 'y0', 'x1', 'y1', *(head for head, _ in own)]))
+        lines += ['\t'.join(_plain(v) for v in [*ends, *(c[n + i] for _, c in own)])
+                  for i, ends in enumerate(s['segments'])]
     return lines
 
 

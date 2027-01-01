@@ -39,6 +39,28 @@ def companion(fig):
     return digest.companion('fig', None, [('fig.pdf', 5.9, 4.0)], digest.describe(fig))
 
 
+def one_text(draw):
+    """The companion's text for the figure `draw(ax)` makes, once it is found
+    the same in two runs, and read before and after the figure is drawn and
+    drawn again at the size of a slide."""
+    fig, ax = plt.subplots()
+    draw(ax)
+    text = companion(fig)
+    again, ax = plt.subplots()
+    draw(ax)
+    again.canvas.draw()
+    assert companion(again) == text
+    again.set_size_inches(4.1, 3)
+    again.canvas.draw()
+    assert companion(again) == text
+    return text
+
+
+def rows(text, series):
+    """The lines of one series of a companion, under its heading."""
+    return text.split(f'\nseries {series}: ', 1)[1].split('\n\n')[0].splitlines()[1:]
+
+
 def test_lines_rules_and_shades_are_read_with_their_labels():
     fig, ax = plt.subplots()
     years = list(range(1990, 1995))
@@ -244,6 +266,80 @@ def test_key_entries_that_share_a_colour_name_no_series():
     assert [s['label'] for s in pa['series']] == [None, None]
     assert [n['text'] for n in pa['notes']] == ['WCDE, solid', 'census rounds, dashed']
     assert [s['label'] for s in pb['series']] == ['other countries'] * 2
+
+
+A, B = ft.PALETTE[0].lower(), ft.PALETTE[1].lower()
+
+
+@pytest.mark.parametrize(('draw', 'kind', 'table'), [
+    (lambda ax: ax.bar(['a', 'b', 'c'], [1, 2, 3], color=[A, B, A]), 'bars, vertical',
+     ['category\tvalue\tcolour', f'a\t1\t{A}', f'b\t2\t{B}', f'c\t3\t{A}']),
+    (lambda ax: ax.bar(['a', 'b'], [1, 2], color=[A, 'none'], edgecolor=A), 'bars, vertical',
+     ['category\tvalue\tcolour', f'a\t1\t{A}', 'b\t2\tnone']),
+    (lambda ax: ax.scatter([1, 2, 3], [4, 5, 6], color=[A, B, A]), 'points',
+     ['x\ty\tcolour', f'1\t4\t{A}', f'2\t5\t{B}', f'3\t6\t{A}']),
+    # hollow where insignificant, as coefficients are drawn
+    (lambda ax: ax.scatter([1, 2], [4, 5], facecolors=[A, 'none'], edgecolors=A), 'points',
+     ['x\ty\tcolour', f'1\t4\t{A}', '2\t5\tnone']),
+    (lambda ax: ax.scatter([1, 2], [4, 5], facecolors='none', edgecolors=[A, B]), 'points',
+     ['x\ty\tcolour', f'1\t4\t{A}', f'2\t5\t{B}']),
+    (lambda ax: ax.errorbar([1, 2], [4, 5], yerr=1, fmt='none', ecolor=[A, B]), 'errorbar',
+     ['note: error bars drawn without their points', 'x\tlo\thi\tcolour', f'1\t3\t5\t{A}', f'2\t4\t6\t{B}'])])
+def test_items_of_one_series_that_differ_in_colour_are_listed_with_their_own(draw, kind, table):
+    """The whole series was given the first one's colour, and the name of the
+    key's entry in it."""
+    def drawn(ax):
+        draw(ax)
+        ft.key(ax, [('manufacturing', A), ('services', B)])
+    text = one_text(drawn)
+    assert f'\nseries 1: unlabelled {kind.split(",")[0]} 1 ({kind})\n' in text
+    assert rows(text, 1) == table
+    assert f'note: manufacturing ({A})\nnote: services ({B})' in text
+
+
+def test_a_scatter_coloured_by_a_variable_is_listed_with_it(tmp_path):
+    """Until a figure is drawn such a scatter has the colour of any other, so
+    the first `save` gave it a key entry's name and the second did not."""
+    def draw(ax):
+        ax.scatter([1, 2, 3], [4, 5, 6], c=[.1, .5, 1234567.8])
+        ax.scatter([1, 2], [4, 5], c=[0, 0], s=[10, 20], label='firms')
+        ft.key(ax, [('Portugal', A)])
+    text = one_text(draw)
+    assert rows(text, 1) == ['x\ty\tcolour value', '1\t4\t0.1', '2\t5\t0.5', '3\t6\t1.23457e+06']
+    assert '\nseries 1: unlabelled points 1 (points)\n' in text
+    assert rows(text, 2)[0] == 'note: marker size varies by point; not digested'
+    fig, ax = plt.subplots()
+    draw(ax)
+    saved = []
+    for _ in range(2):
+        ft.save(fig, tmp_path / 'f')
+        saved.append((tmp_path / 'f.digest.txt').read_bytes())
+    assert saved[0] == saved[1]
+
+
+def test_one_colour_for_all_items_is_the_colour_of_the_series():
+    """However it is given: as one, as one per item, as a repeated one, or as
+    that of the edges of hollow points."""
+    fig, ax = plt.subplots()
+    ax.scatter([1, 2], [1, 2], color=[A, A])
+    ax.scatter([1, 2, 3], [1, 2, 3], facecolors=['none'] * 3, edgecolors=A)
+    ax.scatter([1, 2], [1, 2], facecolors=[A, A], edgecolors=['k', 'w'])
+    ax.bar([1, 2], [1, 2], color=[A, A])
+    ax.bar([1, 2], [1, 2], color=A, alpha=0.3)
+    ax.errorbar([1, 2], [1, 2], yerr=1, fmt='none', ecolor=A)
+    series = panel(fig)['series']
+    assert {s['color'] for s in series} == {A}
+    assert not any('colors' in s or 'color_values' in s for s in series)
+
+
+def test_the_legend_entry_of_a_scatter_coloured_by_a_variable_has_no_colour():
+    def draw(ax):
+        ax.scatter([1, 2], [1, 2], c=[1, 2])
+        ax.plot([1, 2], [1, 2], color=A)
+        ax.legend(['firms', 'fit'])
+    text = one_text(draw)
+    assert f'\nnote: firms\nnote: fit ({A})\n' in text
+    assert f'\nseries 1: fit (line, named by the key, {A})\n' in text
 
 
 def test_a_band_is_named_after_the_line_it_was_drawn_around():
