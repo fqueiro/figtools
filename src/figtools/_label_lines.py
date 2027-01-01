@@ -42,7 +42,7 @@ def _spread(ys, gap, lo=0.0, hi=1.0):
     """
     ys = list(ys)
     if len(ys) == 1:
-        return ys
+        return [min(hi, max(lo, ys[0]))]
     order = sorted(range(len(ys)), key=lambda i: ys[i])
     # Fall back to an even split when the labels cannot all fit at `gap`.
     gap = min(gap, (hi - lo) / (len(ys) - 1))

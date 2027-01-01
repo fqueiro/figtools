@@ -8,6 +8,7 @@ A review of the package found figures that came out wrong without an error: data
 
 ### Changes that alter figures
 
+- When just one line ends at the margin, `label_lines` now keeps its label inside the panel even if the line ends very near the top or bottom.
 - The files show the labels where the check passed them. Labels at the ends of lines, on rules and shaded periods, beside points and in a key were placed again while each file was written, and text measures a little differently in the PDF's renderer and at a PNG's resolution, so a label near its wrapping width could break otherwise there and move those around it, over a line or off the page.
 - `label_lines` ends the panel where the data end, not where the last labelled line does: a scatter, a band, a bar or an unlabelled line that runs further is no longer cut off. Panels sharing the x-axis end at the data of the longest, whichever is labelled first. The limits of an equal aspect stay. A point at 0 on a log axis, which is not drawn, no longer moves the end.
 - An axis goes on autoscaling after a helper has made room on it. A rule's or a shaded period's label, or names inside the panel, used to fix the limits, so a taller series drawn next, or in the next panel of a shared axis, was cut off. As in matplotlib alone, ticks that widen an axis past the data therefore go after everything plotted, shaded periods included.
