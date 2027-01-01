@@ -654,12 +654,20 @@ def test_contexts_leave_the_note_of_creation_armed(tmp_path):
         assert 'created: ' in _saved(fig, tmp_path / f'fig{i}')
 
 
-def test_an_error_in_the_note_stops_no_figure(monkeypatch, tmp_path):
-    """Which may have nothing to do with the package."""
+@pytest.mark.parametrize(('note', 'what'), [('_note_creation', 'where in the code this figure was created'),
+                                            ('_note_layout', "whether this figure was made with layout='none'")])
+def test_an_error_in_a_note_is_said_and_stops_no_figure(note, what, monkeypatch, tmp_path):
+    """Which may have nothing to do with the package. The other note is
+    still taken, and the warning points at the line that made the figure."""
     def broken(fig, frame):
         raise OSError('no such place')
-    monkeypatch.setattr(_style, '_note_creation', broken)
-    assert 'created: ' not in _saved(plt.figure(), tmp_path / 'fig')
+    monkeypatch.setattr(_style, note, broken)
+    with pytest.warns(UserWarning) as said:
+        fig = plt.figure()
+    (warning,) = said
+    assert str(warning.message).startswith(f'figtools could not note {what} (OSError: no such place), so ')
+    assert warning.filename == __file__
+    assert ('created: ' in _saved(fig, tmp_path / 'fig')) == (note == '_note_layout')
 
 
 def _alone(code):

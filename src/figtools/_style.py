@@ -69,18 +69,24 @@ _CREATION_HOOK = f'{__name__}:_on_creation'
 def _on_creation(fig):
     """Take note of a figure pyplot is creating: where in the code, for its
     companion's `created:` line, whether it is to have no layout engine, and
-    that the digest is off, if it is."""
+    that the digest is off, if it is. A note that cannot be taken is left
+    out with a warning that says which, why and what follows from it."""
     if not _digest_on:
         _keep_values_out(fig)
-    # Run for every figure of the process, most of which may have nothing to
-    # do with the package, so an error here must not stop one from being
-    # drawn. What could not be noted is left out: a figure with no note of
-    # where it was created has no `created:` line, as `save` says.
     frame = sys._getframe(1)
-    with contextlib.suppress(Exception):
-        _note_layout(fig, frame)
-    with contextlib.suppress(Exception):
-        _note_creation(fig, frame)
+    for take, what, then in (
+            (_note_layout, "whether this figure was made with layout='none'",
+             'a label helper or save may turn constrained layout on for it'),
+            (_note_creation, 'where in the code this figure was created',
+             'its companion will have no created: line')):
+        # Run for every figure of the process, most of which may have nothing
+        # to do with the package, so an error here must not stop one from
+        # being drawn, whatever it is.
+        try:
+            take(fig, frame)
+        except Exception as e:  # noqa: BLE001
+            warnings.warn(f'figtools could not note {what} ({type(e).__name__}: {e}), so {then}; '
+                          'the figure is drawn as it would be', stacklevel=3)
 
 
 def _arm_creation_hook():

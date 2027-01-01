@@ -21,8 +21,10 @@ list pyplot calls with every figure it creates (`figure.hooks` in the
 rcParams, and in the defaults they are reset to), which notes the line of
 code that created the figure. No figure looks any different for it, and the
 note is written nowhere but in the companion of a figure given to `save`.
-Code that puts a list of its own in `figure.hooks` takes the hook away, and
-`setup()` puts it back; without it a companion has no `created:` line.
+Should the hook fail, the figure is drawn all the same, and a warning names
+the package, what it could not note and the error. Code that puts a list of
+its own in `figure.hooks` takes the hook away, and `setup()` puts it back;
+without it a companion has no `created:` line.
 
 `python -m figtools` prints a guide to its use, and `python -m figtools
 readme` the reasons behind it.

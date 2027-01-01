@@ -11,7 +11,7 @@ The style is optional. The helpers raised without `setup()`; they, `collisions` 
 - The helpers take the size of the tick labels, given as a number or as a word such as `'medium'`. Their greys are set against the panel's background, lighter than it on a dark one, and a dot plot, a binned scatter or the names of `label_scatter` take the first colour of the style's cycle. A dot plot keeps the style's grid to the axis of its values, and adds none where the style has none.
 - A reference rule is drawn over the grid line at its value, which would hide it, and the names of `label_lines` stand clear of a frame and its tick marks.
 - `label_lines`, `label_last`, `dotplot`, `panels` and `save` turn on matplotlib's constrained layout for the figure they are given when no layout was chosen for it. One that was chosen stays: `layout='none'` or `'tight'`, an axes box placed by hand, margins set with `subplots_adjust`.
-- The companion has its `created:` line. Importing figtools, rather than `setup()`, now adds the hook that notes where each figure is created, and `plt.rcdefaults()`, `plt.style.use('default')` and the like leave it in place. No figure looks different for it.
+- The companion has its `created:` line. Importing figtools, rather than `setup()`, now adds the hook that notes where each figure is created, and `plt.rcdefaults()`, `plt.style.use('default')` and the like leave it in place. No figure looks different for it, and an error in the hook stops none: a warning says what could not be noted, and why.
 - `set_digest(False)`, new, turns the digest off for confidential data without taking the style, and is as strict as `setup(digest=False)`.
 - The ticks at whole numbers and the shapes without an outline remain `setup()`'s alone.
 
