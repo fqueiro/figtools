@@ -112,16 +112,24 @@ def test_the_readme_quick_start_runs_as_written(tmp_path):
     # The first python block of the README is the quick start. It runs in a
     # process of its own, since `setup` changes matplotlib for the whole
     # process, from an empty folder, where its `save` writes the two files
-    # the README says it writes.
-    fence = re.search(r'^```python\n(.*?)^```', README.read_text(encoding='utf-8'),
-                      re.MULTILINE | re.DOTALL)
-    assert fence, 'README.md has no python code block'
-    run = subprocess.run([sys.executable, '-c', fence.group(1)], cwd=tmp_path,
+    # the README says it writes, and beside them the companion the README
+    # shows, in which `...` stands for lines left out.
+    text = README.read_text(encoding='utf-8')
+    code, companion = (re.search(rf'^```{kind}\n(.*?)^```', text, re.MULTILINE | re.DOTALL)
+                       for kind in ('python', 'text'))
+    assert code and companion, 'README.md has no quick start or no companion'
+    (tmp_path / 'employment.py').write_text(code.group(1), encoding='utf-8')
+    run = subprocess.run([sys.executable, 'employment.py'], cwd=tmp_path,
                          env={**os.environ, 'MPLBACKEND': 'Agg'},
                          capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
     written = sorted(p.name for p in tmp_path.glob('*.pdf'))
     assert written == ['employment.pdf', 'employment_slides.pdf']
+    written, at = (tmp_path / 'employment.digest.txt').read_text(encoding='utf-8'), 0
+    for part in companion.group(1).split('...\n'):
+        assert part in written[at:]
+        at = written.index(part, at) + len(part)
+    assert at == len(written)
 
 
 def _module(*args):

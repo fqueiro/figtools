@@ -1,12 +1,12 @@
 [project]
 name = "figtools"
 version = "0.14.0"
-description = "Matplotlib figure style inspired by Kieran Healy's Data Visualization: direct labels placed clear of each other and of the data, a measured overlap check, export at each destination's physical size, and a machine-readable digest of every figure's data"
+description = "Matplotlib style for research figures that lead back to their data and code: beside each figure, a text file with the values it plots and where in the code it was made. With direct labels that keep clear of the data, a check that refuses overlapping text, and export at the size of the paper and the slide"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Francisco Queiró" }]
-keywords = ["matplotlib", "figures", "direct labels", "data visualization", "research"]
+keywords = ["matplotlib", "figures", "reproducible research", "provenance", "direct labels", "data visualization", "research"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Framework :: Matplotlib",
