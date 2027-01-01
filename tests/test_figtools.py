@@ -3361,6 +3361,26 @@ def test_beside_a_line_with_a_band_the_distance_is_to_the_band():
     plt.close(fig)
 
 
+def test_lines_behind_the_named_ones_cost_no_measuring_each(monkeypatch):
+    """A name keeps off all of them alike, so one distance to the nearest
+    does; each measured apart, a hundred made every draw take two seconds.
+    One with a band, which stands for the line, is measured with it."""
+    plain, calls, places = _label_inside._distances, [], []
+    monkeypatch.setattr(_label_inside, '_distances', lambda *a: calls.append(a) or plain(*a))
+    for grey in (1, 40):
+        fig, ax, x = _lines(North=30 + YEAR * 0.1, South=10 - YEAR * 0.1)
+        for k in range(grey):
+            ax.plot(x, 20 + np.sin(YEAR / 3) * (k + 1) / grey, color='0.8', lw=0.6)
+        ax.plot(x, YEAR * 0 + 40, color='0.5')
+        ax.fill_between(x, 38.5, 41.5, color='0.5', alpha=0.3, lw=0)
+        names = ft.label_lines_inside(ax)
+        calls.clear()
+        assert ft.collisions(fig) == []
+        places.append([len(calls), *(t.get_position() for t in names)])
+        plt.close(fig)
+    assert places[0] == places[1]
+
+
 def test_a_name_stands_beside_what_its_line_draws_not_across_a_gap():
     """Between two stretches parted by missing values nothing is drawn, so a
     name there would name nothing."""

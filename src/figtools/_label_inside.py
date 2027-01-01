@@ -282,7 +282,8 @@ class _Ground(NamedTuple):
     ruled: tuple         # a table for `_clear`; rules, spans' edges and tick
     other: tuple         # labels; and the two together
     ink: dict            # each line's ink (`_line_ink`), by id
-    near: dict           # the distance to each line's edge, or its band's
+    near: dict           # the distance to each line's edge, or its band's, and
+                         # to the nearest of the lines without a name
     band: dict           # for a line with a band: (ink of both, inside it)
     tint: np.ndarray     # what standing on shaded or filled ground costs
 
@@ -335,8 +336,6 @@ def _ground(renderer, ax, lines, earlier, size, spare):
             out = np.minimum(out, _distances(p - (x0, y0), shape, reach) - r)
         return np.maximum(out, 0)
 
-    near = {k: distance(parts) for k, parts in ink.items()}
-
     # A band in a line's colour is that line's (`band` draws it so): from
     # outside it, the band's edge is where the line seems to begin. Of two
     # lines in one colour, told apart by their dashes, it is the one's it
@@ -360,6 +359,17 @@ def _ground(renderer, ax, lines, earlier, size, spare):
                 k = max(alike, key=lambda k: held(k, inside))
                 parts, before = band.get(k, (ink[k], np.zeros(shape, bool)))
                 band[k] = [*parts, (np.vstack(edge) * (w, h), 0.0)], before | inside
+    # The lines without a name are rivals to all alike, so they are measured
+    # together, by the radius of their ink, but for those with a band: each
+    # line measured apart takes a pass over the whole panel, and there may be
+    # a hundred behind the named.
+    apart = {*(id(ln) for ln in lines), *band}
+    near = {k: distance(ink[k]) for k in apart}
+    if len(every) > len(apart):
+        rest = {}
+        for p, r in (part for k, parts in ink.items() if k not in apart for part in parts):
+            rest.setdefault(r, []).append(p)
+        near['the rest'] = distance([(np.vstack(ps), r) for r, ps in rest.items()])
     for k, (parts, inside) in band.items():
         near[k] = np.where(inside, near[k], distance(parts))
     # Shaded ground is a cost to stand on, a filled shape more so: a name
