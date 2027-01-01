@@ -4266,6 +4266,21 @@ def test_room_for_a_label_over_dense_data_is_what_the_label_takes(name, tmp_path
         plt.close(fig)
 
 
+@pytest.mark.parametrize('aspect', [0.3, 0.34, 0.375, 0.42])
+def test_a_vertical_rules_name_has_room_over_dense_data_in_a_short_slide(aspect, tmp_path):
+    """A name that is a tenth of the panel tall fits no place near the top of
+    the rule: the room was made above the first place it was tried in, not
+    above the first it fits in, and the slide was refused."""
+    ft.setup()
+    rng = np.random.default_rng(0)
+    fig, ax = plt.subplots(figsize=(8, 8 * aspect))
+    ax.scatter(rng.uniform(0, 10, 800), rng.uniform(1, 11, 800), s=12)
+    ft.refline(ax, 5, 'reform', axis='x')
+    fig.canvas.draw()
+    ft.save(fig, tmp_path / 'f')
+    plt.close(fig)
+
+
 def _over(ax, label, *band):
     """The sides of a label, and the middle of what shows of a band, in
     fractions of the panel width."""

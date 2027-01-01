@@ -197,8 +197,11 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
             times, top = grown.get(size, (0, None))
             if top is not None and _to_axes(ax, [(ax.get_xlim()[0], top)])[0][1] > 1 + 1e-6:
                 times = 0   # a series drawn since rescaled the axis, and the room is gone
-            # At least down to the foot of the label in its first place.
-            want = max(box.height + 0.04, 1 - (box.y0 + order[0] - here) + 0.01)
+            # At least down to the foot of the label in the first place where
+            # it fits below the panel's top, which a short panel has lower.
+            feet = [box.y0 + (w - here) for w in order]
+            foot = next((f for f in feet if f + box.height <= 1), feet[0])
+            want = max(box.height + 0.04, 1 - foot + 0.01)
             if times < 2 and _headroom(panel, box, want):
                 grown[size] = (times + 1, ax.get_ylim()[1])
                 return True
