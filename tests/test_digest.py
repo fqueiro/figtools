@@ -27,6 +27,7 @@ from matplotlib.transforms import (
     blended_transform_factory,
     offset_copy,
 )
+from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 import figtools as ft
 from figtools import digest
@@ -1103,6 +1104,22 @@ def test_the_panels_of_subfigures_are_side_by_side():
     assert text.startswith('note: Left half (#000000)\nnote: Right half (#000000)\n\npanel 1\n')
     assert [line for line in text.splitlines() if line.startswith('panel')] == [
         'panel 1', 'panel 2, a second axis over panel 1', 'panel 3', 'panel 4, a second axis over panel 3']
+
+
+def test_an_axes_placed_as_it_is_drawn_is_no_second_axis():
+    """One that a divider puts beside a panel, for a colour bar or a margin,
+    has the panel's own place until it is drawn."""
+    def draw(fig):
+        ax = fig.subplots()
+        image = ax.imshow([[1, 2], [3, 4]])
+        divider = make_axes_locatable(ax)
+        fig.colorbar(image, cax=divider.append_axes('right', '5%', pad=.1), label='Share')
+        divider.append_axes('top', '20%', sharex=ax).plot([0, 1], [1, 2])
+        alone = fig.add_axes((.1, .1, .2, .2))
+        alone.twinx().plot([0, 1], [1, 2])
+    assert [line for line in one_text(draw, whole=True).splitlines() if line.startswith(('panel', 'y'))] == [
+        'panel 1', 'y: (number)', 'panel 2', 'y: Share (number)', 'panel 3', 'y: (number)',
+        'panel 4', 'y: (number)', 'panel 5, a second axis over panel 4', 'y: (number)']
 
 
 def test_a_table_is_remarked_on_and_a_3d_panel_read_by_its_labels():

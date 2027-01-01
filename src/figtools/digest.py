@@ -88,8 +88,9 @@ in the span.
 The axes are the panels, numbered in the order the figure holds them. One
 laid over another is "a second axis over panel 1" (`twin_of`), and the insets
 come after all the others, each "an inset in panel 1" (`inset_of`). A colour
-bar is no panel: what it says it shows, its title and label, is the line
-`colour bar:` of the panels it was drawn for (`color_bars`). A panel with
+bar that matplotlib put beside panels, or drawn in an inset, is no panel:
+what it says it shows, its title and label, is the line `colour bar:` of the
+panels it was drawn for (`color_bars`). A panel with
 several titles has a line for each (`title` and `more_titles`), and the label
 of a secondary axis is the line `second x axis:` (`second_axes`). Before the
 panels stand the figure's own title, its shared axis labels as `x:` and `y:`
@@ -125,8 +126,6 @@ import matplotlib.dates as mdates
 import matplotlib.offsetbox
 import matplotlib.quiver
 import numpy as np
-
-from ._measure import _offsets
 
 COMPANION = '.digest.txt'   # the suffix of the companion `save` writes beside a figure's PDFs
 
@@ -345,7 +344,9 @@ def _coloring(colors, values=None):
     """
     if values is not None:
         return {'color': None, 'color_values': [_value(v) for v in values]}
-    shown = [None if c is None else _color(c) for c in colors]
+    # `_cycled` repeats one colour for every item, of which there may be a million.
+    hexes = {id(c): None if c is None else _color(c) for c in {id(c): c for c in colors}.values()}
+    shown = [hexes[id(c)] for c in colors]
     if len(set(shown)) < 2:
         return {'color': shown[0] if shown else None}
     return {'color': None, 'colors': ['none' if c is not None and c[3] == 0 else h
@@ -1343,13 +1344,15 @@ def describe(fig):
             p['inset_of'] = of_axes[id(parent)]['index']
             continue
         # Two axes in one place are two scales of one panel. An axes knows its
-        # place in its subfigure, which is that of others in theirs.
+        # place in its subfigure, which is that of others in theirs. One with
+        # a locator, such as those `axes_grid1` puts beside or inside a panel,
+        # is where that panel is until it is drawn: only `twinx` or `twiny`
+        # made it a second axis.
         place = ax.get_position().transformed(ax.figure.transSubfigure - fig.transFigure)
         key = tuple(round(float(v), 4) for v in place.bounds)
-        if key in seen:
-            p['twin_of'] = seen[key]
-        else:
-            seen[key] = p['index']
+        under = seen.setdefault(key, ax)
+        if under is not ax and (ax.get_axes_locator() is None or ax._twinned_axes.joined(under, ax)):
+            p['twin_of'] = of_axes[id(under)]['index']
     _name_color_bars(bars, of_axes)
     notes = _figure_notes(fig, panels)
     if notes:
