@@ -12,6 +12,7 @@ from ._measure import (
     _away,
     _hits,
     _holds,
+    _in_data,
     _left_axis_texts,
     _name,
     _Panel,
@@ -265,12 +266,6 @@ def _hold_ticks(ax, side):
                              'right': right if along(right) > along(hi) + 1e-6 else None}
     for a in ax.get_shared_x_axes().get_siblings(ax):
         getattr(a, '_figtools_held', {})[side] = None
-
-
-def _in_data(transform, ax):
-    """Whether an artist is drawn in the units of the data along both axes.
-    A rule, a span or a stroke across the panel is so along one, or none."""
-    return all(transform.contains_branch_seperately(ax.transData))
 
 
 def _line_x(ax, line):

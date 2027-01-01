@@ -17,14 +17,15 @@ from matplotlib.transforms import Bbox
 
 
 def _plotted_lines(ax):
-    """Data lines on `ax`: those given a label, in draw order.
+    """Data lines on `ax`: those given a label and not switched off, in draw
+    order.
 
     Reference lines from `axhline`/`axvline` and helper artists carry no
     label (matplotlib prefixes theirs with '_'), so labelling by opting in is
     what separates data from furniture.
     """
     return [ln for ln in ax.get_lines()
-            if ln.get_label() and not ln.get_label().startswith('_')]
+            if ln.get_visible() and ln.get_label() and not ln.get_label().startswith('_')]
 
 
 def _data_lines(ax):
@@ -36,8 +37,22 @@ def _data_lines(ax):
     which is what separates data from furniture here.
     """
     return [ln for ln in ax.get_lines()
-            if ln.get_transform() is ax.transData and len(ln.get_xdata()) > 1
+            if _from_data(ln.get_transform(), ax) and len(ln.get_xdata()) > 1
             and not getattr(ln, '_figtools_refcurve', False)]
+
+
+def _in_data(transform, ax):
+    """Whether an artist is drawn in the units of the data along both axes.
+    A rule, a span or a stroke across the panel is so along one, or none."""
+    return transform is ax.transData or all(transform.contains_branch_seperately(ax.transData))
+
+
+def _from_data(transform, ax):
+    """Whether an artist stands where the data put it along both axes
+    (`_in_data`), or is then moved some points from there, as series that
+    would cover one another are set apart (`offset_copy`)."""
+    return _in_data(transform, ax) or any(
+        start is ax.transData for start, _ in transform._iter_break_from_left_to_right())
 
 
 def _settled_texts(ax):
@@ -73,8 +88,37 @@ def _to_data(ax, pts):
     return ax.transData.inverted().transform(ax.transAxes.transform(pts))
 
 
+def _joined(line):
+    """Whether a line draws a stroke from point to point. A series of markers
+    alone (a scatter drawn through `plot`, or dotted observations) occupies
+    its markers and nothing between them."""
+    return line.get_linestyle() not in ('None', ' ', '') and bool(line.get_linewidth())
+
+
+def _stroke(line):
+    """The corners of a line's stroke, in its own units: those of its steps
+    when it has steps, and NaN where a missing value breaks it.
+
+    Worked out from the data, since matplotlib's own path (`get_path`) has
+    lost the steps once a stepped line that carries markers has been drawn.
+    """
+    xy = np.asarray(line.get_xydata(), float)
+    return np.column_stack(mpl.cbook.STEP_LOOKUP_MAP[line.get_drawstyle()](*xy.T))
+
+
+def _shown_within(artist, ax):
+    """The box outside which nothing of an artist shows, as its lower left
+    and its upper right corner in axes fraction: the panel where the axes cut
+    the artist off at its edge, a hair wider for what rounding moves off the
+    edge, and the figure where they do not."""
+    if artist.get_clip_on():
+        return np.array([[-1e-6, -1e-6], [1 + 1e-6, 1 + 1e-6]])
+    return ax.transAxes.inverted().transform(ax.figure.figure.bbox.get_points())
+
+
 def _curve(ax, line, step=0.004):
-    """A line's path in axes fraction, resampled fine enough to test against.
+    """What a line draws, in axes fraction, resampled fine enough to test
+    against: its stroke, or the points alone of a series of markers.
 
     Testing a label box against the plotted points alone would miss a steep
     segment that crosses the box between two observations, which is exactly
@@ -82,25 +126,29 @@ def _curve(ax, line, step=0.004):
     read where they are plotted, so a line against category names or dates
     is measured at its positions on the axis, not at the names or dates.
     """
-    xd = np.asarray(line.get_xdata(orig=False), float)
-    yd = np.asarray(line.get_ydata(orig=False), float)
-    ok = np.isfinite(xd) & np.isfinite(yd)
-    if not ok.any():
-        return np.empty((0, 2))
-    pts = _to_axes(ax, np.column_stack([xd[ok], yd[ok]]))
-    pts = pts[np.isfinite(pts).all(axis=1)]
-    # A marker-only series (a scatter drawn through `plot`, or dotted
-    # observations) occupies its markers and nothing between them. Joining
-    # them up would invent segments that were never drawn and push labels
-    # away from space that is in fact empty.
-    if line.get_linestyle() in ('None', ' ', '') or not line.get_linewidth():
-        return pts
-    return _densify(pts, step)
+    within = _shown_within(line, ax)
+    if _joined(line):
+        return _densify(_on_panel(ax, line, _stroke(line)), step, within)
+    pts = _on_panel(ax, line, np.asarray(line.get_xydata(), float))
+    return pts[_falls_in(pts, within)]
 
 
-def _densify(pts, step=0.004):
+def _on_panel(ax, artist, pts):
+    """Points in an artist's own units -> axes fraction. None of the points
+    is left out: one with no place on the axis, as a masked one, is NaN."""
+    return ax.transAxes.inverted().transform(artist.get_transform().transform(pts))
+
+
+def _densify(pts, step=0.004, within=None):
     """Resample a polyline (axes fraction) finely enough to test against:
-    each segment cut into the fewest equal parts no longer than `step`.
+    each segment cut into the fewest equal parts no longer than `step`. A
+    point that is not finite is a gap, which nothing crosses, and a point
+    alone draws nothing.
+
+    `within`, the lower left and the upper right corner of a box, keeps the
+    points that fall in it. The others are never made: a zero on a log axis
+    stands hundreds of panels below the panel, and the way there and back
+    would take a hundred thousand points.
 
     Computed for all segments at once. The fractions along a segment are
     those `np.linspace(0, 1, n + 1)` gives, k times 1/n with the last one
@@ -108,15 +156,35 @@ def _densify(pts, step=0.004):
     loop would give, and placements built on them do not move.
     """
     pts = np.asarray(pts, float)
-    if len(pts) < 2:
-        return pts
-    d = np.diff(pts, axis=0)
-    n = np.maximum(1, np.ceil(np.hypot(d[:, 0], d[:, 1]) / step).astype(int))
-    seg = np.repeat(np.arange(len(d)), n)
-    k = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + 1
+    ok = np.isfinite(pts).all(axis=1)
+    joined = ok[:-1] & ok[1:]
+    a, d = pts[:-1][joined], np.diff(pts, axis=0)[joined]
+    n = np.maximum(1, np.ceil(np.hypot(d[:, 0], d[:, 1]) / step))
+    # A segment's first point is the last of the one before it, unless the
+    # line starts there, at its beginning or past a gap.
+    first, last = np.where(np.append(True, ~joined[:-1])[joined], 0.0, 1.0), n
+    if within is not None:
+        # Where along itself each segment comes into the box and leaves it;
+        # zero by zero is one that runs along an edge.
+        with np.errstate(divide='ignore', invalid='ignore'):
+            low, high = ((edge - a) / d for edge in within)
+        low, high = np.where(np.isnan(low), -np.inf, low), np.where(np.isnan(high), np.inf, high)
+        enter, leave = np.minimum(low, high).max(axis=1), np.maximum(low, high).min(axis=1)
+        first = np.maximum(first, np.floor(enter.clip(0, 1) * n))
+        last = np.ceil(leave.clip(0, 1) * n)
+    count = np.maximum(last - first + 1, 0).astype(int)
+    seg = np.repeat(np.arange(len(d)), count)
+    k = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count) + first[seg]
     t = k * (1.0 / n)[seg]
     t[k == n[seg]] = 1.0
-    return np.vstack([pts[:1], pts[:-1][seg] + t[:, None] * d[seg]])
+    out = a[seg] + t[:, None] * d[seg]
+    return out if within is None else out[_falls_in(out, within)]
+
+
+def _falls_in(pts, within):
+    """Which points fall in a box, given by its lower left and its upper
+    right corner."""
+    return ((pts >= within[0]) & (pts <= within[1])).all(axis=1)
 
 
 def _pad_box(box, pad):
@@ -207,8 +275,9 @@ class _Panel:
 
     @cached_property
     def lines(self):
-        """Every line drawn in data space (`_data_lines`), with its path."""
-        return [(ln, _curve(self.ax, ln)) for ln in _data_lines(self.ax)]
+        """Every line drawn in data space (`_data_lines`) and not switched
+        off, with its path."""
+        return [(ln, _curve(self.ax, ln)) for ln in _data_lines(self.ax) if ln.get_visible()]
 
     @cached_property
     def curves(self):
@@ -222,46 +291,38 @@ class _Panel:
         dumbbell connectors (`hlines`), pointrange intervals (`vlines`),
         contour lines (`contour`). They are data ink like any plotted line,
         but live in `ax.collections`, where a reader of lines does not see
-        them."""
+        them. Those not in the units of the data along both axes are `rules`."""
         out = []
         for coll in self.ax.collections:
-            if isinstance(coll, mpl.contour.ContourSet):
+            if not coll.get_visible():
+                continue
+            if isinstance(coll, mpl.contour.ContourSet) and not coll.filled:
                 # One path per level, each holding the level's separate pieces.
-                if coll.filled or not coll.get_visible():
-                    continue
-                tr = coll.get_transform()
-                for path in coll.get_paths():
-                    for piece in tr.transform_path(path).to_polygons(closed_only=False):
-                        pts = self.inv.transform(piece)
-                        pts = pts[np.isfinite(pts).all(axis=1)]
-                        if len(pts) >= 2:
-                            out.append(_densify(pts))
-                continue
-            if not isinstance(coll, mpl.collections.LineCollection):
-                continue
-            for seg in coll.get_segments():
-                pts = _to_axes(self.ax, np.asarray(seg, float))
-                pts = pts[np.isfinite(pts).all(axis=1)]
-                if len(pts) >= 2:
-                    out.append(_densify(pts))
-        return out
+                tr, within = coll.get_transform(), _shown_within(coll, self.ax)
+                out += [_densify(self.inv.transform(piece), within=within) for path in coll.get_paths()
+                        for piece in tr.transform_path(path).to_polygons(closed_only=False)]
+            elif isinstance(coll, mpl.collections.LineCollection) and _from_data(coll.get_transform(), self.ax):
+                out += self._each_stroke(coll)
+        return [path for path in out if len(path)]
+
+    def _each_stroke(self, coll):
+        """The path of each stroke of a `LineCollection`."""
+        within = _shown_within(coll, self.ax)
+        return [_densify(_on_panel(self.ax, coll, path.vertices), within=within) for path in coll.get_paths()]
 
     @cached_property
     def rules(self):
-        """The paths of reference rules (`axhline`, `axvline`)."""
-        out = []
-        for ln in self.ax.get_lines():
-            if ln.get_transform() is self.ax.transData:
-                continue
-            xy = np.column_stack([np.asarray(ln.get_xdata(orig=False), float),
-                                  np.asarray(ln.get_ydata(orig=False), float)])
-            if len(xy) < 2:
-                continue
-            pts = self.inv.transform(ln.get_transform().transform(xy))
-            pts = pts[np.isfinite(pts).all(axis=1)]
-            if len(pts) >= 2:
-                out.append(_densify(pts))
-        return out
+        """The paths of what marks a place in the panel, a position along one
+        axis or none: reference rules (`axhline`, `axvline`, `axline`), and
+        strokes from edge to edge, as `vlines` draws them when told to measure
+        their ends by the panel (`transform=ax.get_xaxis_transform()`)."""
+        out = [_curve(self.ax, ln) for ln in self.ax.get_lines()
+               if ln.get_visible() and not _from_data(ln.get_transform(), self.ax)]
+        for coll in self.ax.collections:
+            if (isinstance(coll, mpl.collections.LineCollection) and coll.get_visible()
+                    and not _from_data(coll.get_transform(), self.ax)):
+                out += self._each_stroke(coll)
+        return [path for path in out if len(path)]
 
     @cached_property
     def shapes(self):

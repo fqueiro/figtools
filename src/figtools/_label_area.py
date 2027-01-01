@@ -142,7 +142,8 @@ def _area_obstacles(ax, renderer, label, reach, scale):
     cols = int(np.ceil(extent.x1 * scale)) + reach - x0 + 1
     rows = int(np.ceil(extent.y1 * scale)) + reach - y0 + 1
     grid = np.zeros((rows, cols), bool)
-    edges = [_densify(ring) for shape in panel.shapes + panel.layers
+    within = panel.inv.transform(np.array([(x0, y0), (x0 + cols, y0 + rows)]) / scale)
+    edges = [_densify(ring, within=within) for shape in panel.shapes + panel.layers
              for ring in shape.outline.to_polygons(closed_only=False)]
     for c in panel.curves + edges:
         if len(c):

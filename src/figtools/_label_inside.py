@@ -15,6 +15,7 @@ from ._measure import (
     _densify,
     _filled,
     _is_span,
+    _joined,
     _lead,
     _letters,
     _letters_box,
@@ -24,6 +25,7 @@ from ._measure import (
     _plotted_lines,
     _refuse_alike,
     _settled_texts,
+    _stroke,
     _to_axes,
     _to_data,
     _wordings,
@@ -196,20 +198,12 @@ def _line_ink(ax, line, w, h):
     """What a line draws inside a panel `w` by `h` points: a list of (points,
     radius), its stroke and then its markers, each point standing for a disc
     of that radius. In points from the panel's lower left corner.
-
-    Read from the drawn path, so a step is a step and a gap left by a missing
-    value is a gap, where `_curve` runs straight across both.
     """
     to_points = (line.get_transform() + ax.transAxes.inverted()
                  + mpl.transforms.Affine2D().scale(w, h)).transform
-    pts = to_points(np.asarray(line.get_path().vertices, float))
     out = []
-    if line.get_linestyle() not in ('None', ' ', '') and line.get_linewidth():
-        ok = np.isfinite(pts).all(axis=1).astype(int)
-        turns = np.flatnonzero(np.diff(np.concatenate([[0], ok, [0]])))
-        runs = [_densify(pts[a:b], 0.5) for a, b in zip(turns[::2], turns[1::2]) if b - a > 1]
-        if runs:
-            out.append((np.vstack(runs), line.get_linewidth() / 2))
+    if _joined(line):
+        out.append((_densify(to_points(_stroke(line)), 0.5, ((0, 0), (w, h))), line.get_linewidth() / 2))
     if line.get_marker() not in (None, '', ' ', 'None', 'none'):
         out.append((to_points(np.asarray(line.get_xydata(), float)),
                     (line.get_markersize() + line.get_markeredgewidth()) / 2))
@@ -304,9 +298,10 @@ def _ground(renderer, ax, lines, size, spare):
     # Past the panel's edge by enough to see the tick labels.
     x0, y0 = -4, -max(spare, 16)
     shape = (int(np.ceil(h)) - 2 * y0 + 1, int(np.ceil(w)) - 2 * x0 + 1)
+    within = np.array([(x0, y0), (x0 + shape[1], y0 + shape[0])]) / (w, h)
 
     def outline(path):
-        return [_densify(ring) for ring in path.to_polygons(closed_only=False)]
+        return [_densify(ring, within=within) for ring in path.to_polygons(closed_only=False)]
 
     def grid(curves=(), boxes=()):
         out = np.zeros(shape, bool)
@@ -373,11 +368,6 @@ def _ground(renderer, ax, lines, size, spare):
     shapes = grid([c for solid in panel.shapes for c in outline(solid.outline)])
     marks = shapes | grid(panel.strokes, texts + panel.marker_boxes())
     # The lines themselves are kept clear of by the distance to the letters.
-    # `collisions` reads a line as running straight across a missing value
-    # and from step to step, so there its reading is kept clear of as well.
-    marks |= grid([path for ln, path in panel.lines
-                   if ln.get_drawstyle() != 'default'
-                   or not np.isfinite(np.asarray(ln.get_xydata(), float)).all()])
     ruled = grid(panel.rules + [c for path in spans for c in outline(path)]
                  + [_curve(ax, ln) for ln in ax.get_lines()
                     if getattr(ln, '_figtools_refcurve', False)],

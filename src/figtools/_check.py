@@ -358,7 +358,9 @@ def collisions(fig, pad=0.004):
 
     Filled shapes are measured by their drawn outline: bars, arrows,
     rectangles and polygons, and bands (`fill_between`, `band`); contour
-    lines (`contour`) count as plotted lines. A label may sit wholly inside
+    lines (`contour`) count as plotted lines. A line is measured as it is
+    drawn, along its steps and not across a missing value, and up to the
+    panel's edge where the limits cut it off. A label may sit wholly inside
     a shape, which is text written on it, or clear of it, but not across its
     edge. A label pinned inside a shape or on its edge (an annotation's
     anchor or a plain text's position in data coordinates) belongs to that
@@ -368,7 +370,7 @@ def collisions(fig, pad=0.004):
     such allowance, and to it alone each layer of a filled contour map
     (`contourf`) is a shape; to other labels the layers are a field of
     colour, as heatmap cells are. Shaded spans (`shade`, `axvspan`) are furniture a label may cross,
-    as reference rules are. Scatter markers are measured at their drawn
+    as reference rules are, and strokes whose ends are measured by the panel. Scatter markers are measured at their drawn
     size, with the same allowance near a label's own anchor as lines.
 
     Tick labels, axis labels, titles and figure-level text are measured

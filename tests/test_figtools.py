@@ -940,6 +940,7 @@ def test_a_marker_only_series_occupies_its_markers_not_the_gaps():
     fig, ax = plt.subplots()
     dots, = ax.plot([0, 10], [0, 10], lw=0, marker='o', label='dots')
     line, = ax.plot([0, 10], [0, 10], label='line')
+    fig.canvas.draw()   # which sets the limits
     assert len(_measure._curve(ax, dots)) == 2
     assert len(_measure._curve(ax, line)) > 50
     plt.close(fig)
@@ -4391,6 +4392,197 @@ def test_save_refuses_a_size_at_which_the_axis_runs_together(tmp_path):
     ft.save(fig, tmp_path / 'f', targets=('paper',))
     with pytest.raises(RuntimeError, match=r"slides size.*\n.*text/text +'2006h1' over '2006h2'"):
         ft.save(fig, tmp_path / 'f')
+    plt.close(fig)
+
+
+# --- lines as they are drawn ----------------------------------------------------
+
+def _hundred(**kw):
+    """A panel from 0 to 100 along both axes, limits set by hand."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6), **kw)
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 100)
+    return fig, ax
+
+
+def _note(ax, x, y, text='a note'):
+    return ax.text(x, y, text, ha='center', va='center')
+
+
+@pytest.mark.parametrize('missing', [
+    lambda y, gone: np.where(gone, np.nan, y),
+    lambda y, gone: np.ma.masked_where(gone, y),
+    lambda y, gone: [None if g else v for v, g in zip(y, gone)],
+], ids=['nan', 'masked', 'None'])
+def test_a_label_may_stand_where_missing_values_break_a_line(missing):
+    fig, ax = _hundred()
+    x = np.arange(0, 101, 5)
+    ax.plot(x, missing(np.full(21, 50.0), (x > 30) & (x < 70)), label='survey')
+    _note(ax, 50, 50, 'no survey')
+    assert ft.collisions(fig) == []
+    _note(ax, 20, 50, 'on it')
+    assert ft.collisions(fig) == [(0, 'label/line', "'on it' over the 'survey' line")]
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('marker', ['', 'o'])
+@pytest.mark.parametrize('where, on, off', [
+    ('post', [(25, 10), (50, 50), (75, 90)], [(25, 50), (75, 50), (25, 90)]),
+    ('pre', [(25, 90), (75, 50)], [(25, 50), (75, 70), (25, 10)]),
+    ('mid', [(10, 10), (25, 50), (50, 90), (75, 70)], [(10, 50), (50, 50), (90, 75)])])
+def test_a_line_drawn_in_steps_is_measured_step_by_step(where, on, off, marker):
+    """Drawn and measured again each time: matplotlib forgets the steps of a
+    line that carries markers once it has drawn it."""
+    fig, ax = _hundred()
+    ax.step([0, 50, 100], [10, 90, 50], where=where, marker=marker, label='tariff')
+    note = _note(ax, 0, 0)
+    for places, found in ((on, {'label/line'}), (off, set())):
+        for place in places:
+            note.set_position(place)
+            fig.canvas.draw()
+            assert _kinds(fig) == found, place
+    plt.close(fig)
+
+
+def test_what_is_switched_off_is_neither_reported_nor_dodged_nor_named():
+    fig, ax = _hundred()
+    ax.plot([0, 100], [20, 20], label='shown')
+    gone = [ax.plot([0, 100], [50, 50], label='hidden')[0], ax.hlines([60], 0, 100), ax.axhline(70)]
+    _note(ax, 50, 50)
+    _note(ax, 50, 60)
+    assert len(ft.collisions(fig)) == 2
+    for a in gone:
+        a.set_visible(False)
+    assert ft.collisions(fig) == []
+    assert [t.get_text() for t in ft.label_lines(ax)] == ['shown']
+    with pytest.raises(ValueError, match='2 texts for 1 lines'):
+        ft.label_lines_inside(ax, texts=['shown', 'hidden'])
+    plt.close(fig)
+    fig, ax = _hundred()
+    ax.plot([0, 30], [90, 90], visible=False)
+    ax.hlines([95], 0, 30).set_visible(False)
+    ax.axhline(92, visible=False)
+    entries = ft.key(ax, [('one', 'C0'), ('two', 'C1')])
+    fig.canvas.draw()
+    assert (entries[0].get_ha(), entries[0].get_va()) == ('left', 'top')
+    plt.close(fig)
+
+
+def test_a_line_ends_for_the_labels_where_the_panel_cuts_it_off():
+    """A limit set by hand cuts a series that runs on: past it nothing is
+    drawn for a label in the margin to keep clear of, unless the line is
+    told to run past the panel's edge."""
+    for clip_on, moved in ((True, False), (False, True)):
+        fig, ax = _hundred()
+        ax.plot([0, 100], [20, 50], label='named')
+        ax.plot([0, 200], [20, 82], color='0.6', clip_on=clip_on)
+        (name,) = ft.label_lines(ax)
+        assert ft.collisions(fig) == []
+        assert (abs(name.get_position()[1] - 50) > 1) == moved
+        plt.close(fig)
+    fig, ax = _hundred()
+    ax.plot([0, 200], [0, 100])
+    ft.label_last(ax, 100, 53, 'rising', 'C0')
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+def test_a_zero_on_a_log_axis_costs_no_more_than_another_value():
+    """It stands hundreds of panels below the panel, and a path sampled all
+    the way there and back made one check of a few such series take ten
+    seconds."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    trade = np.exp(np.random.default_rng(0).normal(3, 1, 60))
+    trade[1:50:2] = 0
+    line, = ax.plot(trade, label='trade')
+    bars = ax.bar(range(60), trade, color='0.9')
+    ax.set_yscale('log')
+    assert ft.collisions(fig) == []
+    assert 1000 < len(_measure._curve(ax, line)) < 20000
+    within = [(0, 0), (1, 1)]
+    outline = ax.transAxes.inverted().transform(bars[0].get_transform().transform(bars[0].get_path().vertices))
+    assert len(_measure._densify(outline, within=within)) < 1000
+    plt.close(fig)
+
+
+def test_cutting_a_path_to_a_box_moves_none_of_its_points():
+    rng = np.random.default_rng(0)
+    within = np.array([(0.0, 0.0), (1.0, 1.0)])
+    for scale in (0.3, 1, 30):
+        pts = 0.5 + rng.normal(0, scale, (200, 2))
+        pts[rng.choice(200, 20)] = np.nan
+        pts[50:60, 1] = pts[50, 1]      # level stretches, one of them along an edge
+        pts[70:75, 0] = 1.0
+        whole = _measure._densify(pts)
+        cut = _measure._densify(pts, within=within)
+        np.testing.assert_array_equal(cut, whole[((whole >= 0) & (whole <= 1)).all(axis=1)])
+        runs = np.split(pts, np.flatnonzero(np.isnan(pts[:, 0])))
+        parts = [_measure._densify(r[np.isfinite(r[:, 0])]) for r in runs]
+        np.testing.assert_array_equal(whole, np.vstack(parts))
+
+
+def test_a_rules_label_takes_the_gap_in_a_line():
+    fig, ax = _hundred()
+    x = np.arange(0, 101, 5)
+    ax.plot(x, np.where((x > 10) & (x < 60), np.nan, 52))
+    _, label = ft.refline(ax, 50, 'the target')
+    assert ft.collisions(fig) == []
+    box = _measure._box(label, fig.canvas.get_renderer(), ax.transAxes.inverted())
+    assert 0.1 < box.x0 < box.x1 < 0.6
+    plt.close(fig)
+
+
+def test_strokes_are_measured_where_their_own_units_put_them():
+    """`vlines` told to measure its ends by the panel draws a rule, which a
+    label may cross and a key keeps off, as it does an `axvline`."""
+    for tall, corner in ((1, 'right'), (0.3, 'left')):
+        ft.setup()
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        ax.plot([0, 10], [0.1, 0.1], label='share')
+        ax.set_ylim(0, 0.5)
+        ax.vlines([0.5], 0, tall, transform=ax.get_xaxis_transform(), color='k')
+        _note(ax, 0.5, 0.28)   # 0.3 of the panel, not of the data
+        entries = ft.key(ax, [('wages of men', 'C0'), ('prices', 'C1')])
+        assert ft.collisions(fig) == []
+        assert entries[0].get_ha() == corner
+        plt.close(fig)
+
+
+def test_a_line_moved_some_points_off_its_data_is_a_line_all_the_same():
+    from matplotlib.transforms import ScaledTranslation
+    fig, ax = _hundred()
+    up = ScaledTranslation(0, 20 / 72, fig.dpi_scale_trans)
+    ax.plot([0, 100], [50, 50], transform=ax.transData + up, label='wages')
+    ax.add_collection(matplotlib.collections.LineCollection([[(0, 20), (100, 20)]],
+                                                            transform=ax.transData + up))
+    for y, other in ((50, 'wages'), (20, 'unlabelled stroke')):
+        note = _note(ax, 50, y)
+        assert ft.collisions(fig) == []
+        note.set_y(y + 100 * 20 / 72 / ax.get_window_extent().height * fig.dpi)
+        assert ft.collisions(fig) == [(0, 'label/line', f"'a note' over the {other!r} line")]
+        note.remove()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax, x: ax.step(x, 30 + 20 * np.sin(x / 15), where='post', marker='s', label='stepped'),
+    lambda ax, x: ax.plot(x, np.where((x > 40) & (x < 60), np.nan, 40), label='broken')], ids=['steps', 'gap'])
+@pytest.mark.parametrize('place', [ft.label_lines, ft.label_lines_inside])
+def test_steps_and_gaps_leave_the_names_where_they_are_from_draw_to_draw(draw, place):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    x = np.arange(0, 101, 10.0)
+    draw(ax, x)
+    ax.plot(x, 80 - 0.1 * x, label='other')
+    place(ax)
+    for width in (5.9, 4.1, 5.9):
+        fig.set_size_inches(width, width * 0.6)
+        assert ft.collisions(fig) == []
+        before = [t.get_position() for t in ax.texts]
+        fig.canvas.draw()
+        assert [t.get_position() for t in ax.texts] == before
     plt.close(fig)
 
 

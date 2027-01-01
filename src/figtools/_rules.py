@@ -58,6 +58,7 @@ def _headroom(panel, box, want):
         inside = (points[:, 0] >= box.x0 - 0.01) & (points[:, 0] <= box.x1 + 0.01)
         return float(points[inside, 1].max(initial=0.0))
 
+    column = (box.x0 - 0.01, 0), (box.x1 + 0.01, np.inf)
     markers = panel.marker_boxes()
     # An arrow may come from another panel, and end above this one's data.
     shapes = [s for s in panel.shapes if not s.arrow]
@@ -66,7 +67,7 @@ def _headroom(panel, box, want):
         # Where the label will be, in the panel as it is now.
         place = Bbox.from_extents(box.x0, top, box.x1, top / (1 - want))
         on = [b.y1 for b in markers if b.overlaps(place)]
-        on += [height(_densify(p)) for s in shapes if _meets(place, s)
+        on += [height(_densify(p, within=column)) for s in shapes if _meets(place, s)
                for p in s.outline.to_polygons(closed_only=False)]
         if max(on, default=0.0) <= top + 1e-9:
             break
