@@ -930,8 +930,8 @@ def test_error_bars_drawn_for_some_points_go_to_those_points():
 def test_a_point_the_scatter_leaves_out_keeps_its_value_out_of_the_companion(draw):
     fig, ax = plt.subplots()
     draw(ax, np.arange(1, 5.0))
-    text = companion(fig)
-    assert '\n2\t2\nNA\tNA\n4\t4\n' in text and '3\t3' not in text
+    rows = [line.split('\t')[:2] for line in companion(fig).splitlines() if '\t' in line]
+    assert rows == [['x', 'y'], ['1', '1'], ['2', '2'], ['NA', 'NA'], ['4', '4']]
 
 
 def test_an_error_missing_on_one_side_is_missing():
