@@ -127,6 +127,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
     elif stem:
         drawn.append(ax.hlines(y, baseline, values, color=GREY['grid'],
                                lw=1.2, zorder=1))
+        drawn[-1]._figtools_stem = True   # furniture, which the digest leaves out
     drawn.append(ax.scatter(values, y, color=colors, s=markersize ** 2,
                             zorder=2))
     ax._figtools_rows = (labels, drawn[-1])

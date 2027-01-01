@@ -18,9 +18,12 @@ import pytest
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.collections import LineCollection
 
 import figtools as ft
 from figtools import digest
+
+A, B = ft.PALETTE[0].lower(), ft.PALETTE[1].lower()
 
 
 @pytest.fixture(autouse=True)
@@ -123,6 +126,71 @@ def test_dotplot_stems_are_furniture_and_its_rows_name_their_category():
     text = companion(fig)
     assert 'series 1: unlabelled points 1 (points' in text
     assert '\nx\ty\n-0.1\tb\n0.2\ta\n' in text
+
+
+def test_only_the_stems_dotplot_draws_are_left_out():
+    """They were told by the grid's grey, which took with them any interval
+    that starts in it, and the strokes a caller draws in it."""
+    def draw(ax):
+        ft.dotplot(ax, ['a', 'b'], [1, 2], ci=([.5, 1.5], [1.5, 2.5]), color=[ft.GREY['grid'], A])
+        ax.vlines([1, 2], 0, 1, color=ft.GREY['grid'])
+        ft.dotplot(ax, ['a', 'b'], [1, 2])[0].set_color('black')
+    text = one_text(draw)
+    assert rows(text, 1)[1:] == [f'a\t0.5\t1.5\t{digest._color(ft.GREY["grid"])}', f'b\t1.5\t2.5\t{A}']
+    assert rows(text, 3) == ['at\tfrom\tto', '1\ta\tb', '2\ta\tb']
+    assert 'series 5' not in text   # the points of both, and no stems
+
+
+def test_an_interval_of_no_length_runs_the_way_the_others_do():
+    """That of a reference category: it was taken for a vertical one, its
+    estimate standing for the row and the row's name for both bounds."""
+    def draw(ax):
+        ft.dotplot(ax, ['primary (ref.)', 'secondary', 'tertiary'], [0, 1, 2],
+                   ci=([0, .8, 1.7], [0, 1.2, 2.3]))
+        ft.pointrange(ax, [1, 2], [0, 1], [0, .8], [0, 1.2])
+        ax.vlines([1, 2], [1, 2], [1, 2])
+        ax.add_collection(LineCollection([[(1, 1), (1, 1)], [(0, 0), (2, 1)]]))
+    text = one_text(draw)
+    assert '\nseries 2: unlabelled intervals 2 (intervals, horizontal, ' in text
+    assert rows(text, 2) == ['at\tfrom\tto', 'primary (ref.)\t0\t0', 'secondary\t0.8\t1.2', 'tertiary\t1.7\t2.3']
+    fig, ax = plt.subplots()
+    draw(ax)
+    assert [s['orientation'] for s in panel(fig)['series'] if s['kind'] == 'intervals'] == [
+        'horizontal', 'vertical', 'vertical', 'vertical']
+
+
+def test_strokes_in_both_directions_are_listed_by_their_ends():
+    """Which were vertical and which horizontal, `at` did not say."""
+    def draw(ax):
+        ax.add_collection(LineCollection([[(1, 0), (1, 2)], [(0, 1), (2, 1)], [(0, 0), (1, 1)], [(3, 3), (3, 3)]],
+                                         colors=[A, B, A, A]))
+        ax.add_collection(LineCollection([[(1, 0), (1, 2)], [(0, 0), (1, 3)], [(2, 1), (2, 0)]], colors=[A, B]))
+    text = one_text(draw)
+    assert '\nseries 1: unlabelled intervals 1 (intervals, mixed)\n' in text
+    assert rows(text, 1) == ['x0\ty0\tx1\ty1\tcolour', f'1\t0\t1\t2\t{A}', f'0\t1\t2\t1\t{B}', f'0\t0\t1\t1\t{A}',
+                             f'3\t3\t3\t3\t{A}']
+    # those of one direction keep their table, and their own colours
+    assert rows(text, 2) == ['at\tfrom\tto\tcolour', f'1\t0\t2\t{A}', f'2\t0\t1\t{A}',
+                             'x0\ty0\tx1\ty1\tcolour', f'0\t0\t1\t3\t{B}']
+
+
+def test_curves_drawn_as_one_collection_keep_every_point():
+    """Only the first and the last point of each was kept."""
+    first, second = [(0, 0), (1, 5), (2, 0)], [(0, 1), (1, np.nan), (2, 4.5)]
+
+    def draw(ax):
+        ax.add_collection(LineCollection([first, second], colors=A, label='draws'))
+        ax.add_collection(LineCollection([first, [(0, 0), (0, 1)], second], colors=[A, B, B]))
+        ax.add_collection(LineCollection([first, second], array=[10, 20]))
+        ax.set(xlim=(0, 2), ylim=(0, 5))
+    text = one_text(draw)
+    assert f'\nseries 1: draws (line, {A})\n' in text
+    points = ['0\t0', '1\t5', '2\t0', 'NA\tNA', '0\t1', '1\tNA', '2\t4.5']
+    assert rows(text, 1) == ['x\ty', *points]
+    assert rows(text, 2) == ['at\tfrom\tto', '0\t0\t1']
+    for series, ends in ((3, (A, B)), (4, ('10', '20'))):
+        assert rows(text, series)[1:] == [f'{p}\t{end}' for p, end in zip(
+            points, [ends[0]] * 3 + ['NA'] + [ends[1]] * 3, strict=True)]
 
 
 def test_pointrange_is_a_marker_series_with_vertical_intervals():
@@ -266,9 +334,6 @@ def test_key_entries_that_share_a_colour_name_no_series():
     assert [s['label'] for s in pa['series']] == [None, None]
     assert [n['text'] for n in pa['notes']] == ['WCDE, solid', 'census rounds, dashed']
     assert [s['label'] for s in pb['series']] == ['other countries'] * 2
-
-
-A, B = ft.PALETTE[0].lower(), ft.PALETTE[1].lower()
 
 
 @pytest.mark.parametrize(('draw', 'kind', 'table'), [

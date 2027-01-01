@@ -48,6 +48,14 @@ left hollow. Of a scatter coloured by a variable, the column holds that
 variable, under `colour value`. In the dict of `describe` they are the lists
 `colors` and `color_values`, where `color` is None. A marker size that varies
 is remarked on and not listed.
+
+The strokes of one collection, as `vlines`, `hlines` and `dotplot(ci=)` draw
+them, are a series of intervals: where each stands, `at`, and what it spans,
+`from` and `to`, all vertical or all horizontal. Strokes at a slant, and all
+of them where a collection holds both directions, are listed by their two
+ends, as `x0`, `y0`, `x1`, `y1`. Curves drawn as one collection are one line,
+with a row of missing values between two of them, as a broken line has. The
+stems of `dotplot` are left out: they say no more than its dots.
 """
 
 import math
@@ -67,7 +75,6 @@ import matplotlib.offsetbox
 import numpy as np
 
 from ._measure import _offsets
-from ._style import GREY
 
 COMPANION = '.digest.txt'   # the suffix of the companion `save` writes beside a figure's PDFs
 
@@ -403,40 +410,78 @@ def _point_series(coll, X, Y):
 
 
 def _stroke_series(coll, X, Y):
-    """The strokes of one collection, as `vlines` and `hlines` draw them, as
-    a series of intervals: where each vertical or horizontal one stands and
-    what it spans. One at a slant is listed by its two ends, under
-    `segments`."""
-    if _first_color(coll.get_colors()) == _color(GREY['grid']):
-        return []   # dot-plot stems: furniture in the grid's grey, not data
-    at, lo, hi, orient, other = [], [], [], set(), []
-    for sg in coll.get_segments():
-        sg = np.asarray(sg, float)
-        if len(sg) < 2 or not np.isfinite(sg).all():
-            continue
-        (x0, y0), (x1, y1) = sg[0], sg[-1]
-        if abs(x0 - x1) < 1e-12:
-            orient.add('vertical')
-            at.append(X(x0))
-            lo.append(Y(min(y0, y1)))
-            hi.append(Y(max(y0, y1)))
-        elif abs(y0 - y1) < 1e-12:
-            orient.add('horizontal')
-            at.append(Y(y0))
-            lo.append(X(min(x0, x1)))
-            hi.append(X(max(x0, x1)))
-        else:
-            other.append([X(x0), Y(y0), X(x1), Y(y1)])
-    if not at and not other:
-        return []
-    s = {'kind': 'intervals', 'label': _label(coll),
-         'color': _first_color(coll.get_colors()),
-         'orientation': orient.pop() if len(orient) == 1 else 'mixed'}
-    if at:
-        s['at'], s['lo'], s['hi'] = at, lo, hi
-    if other:
-        s['segments'] = other
-    return [s]
+    """The strokes of one collection as series: those of two points, as
+    `vlines` and `hlines` draw them, as intervals, and longer ones, which
+    are curves, as one line."""
+    if getattr(coll, '_figtools_stem', False):
+        return []   # a dot plot's, which say no more than its dots
+    paths = coll.get_paths()
+    colors, values = _cycled(coll.get_colors(), len(paths)), _mapped(coll, len(paths))
+    strokes, curves = [], []
+    for i, path in enumerate(paths):
+        v = np.asarray(path.vertices, float)
+        own = colors[i], values and values[i]
+        if len(v) == 2 and np.isfinite(v).all():
+            strokes.append((v.ravel(), *own))
+        elif len(v) > 2 and np.isfinite(v).all(axis=1).any():
+            curves.append((v, *own))
+    out = []
+    if strokes:
+        out.append(_interval_series(coll, strokes, X, Y, values is not None))
+    if curves:
+        out.append(_curve_series(coll, curves, X, Y, values is not None))
+    return out
+
+
+def _interval_series(coll, strokes, X, Y, mapped):
+    """Strokes of two points, each as (x0, y0, x1, y1) with its colour and
+    its value, as a series of intervals: where each one stands and what it
+    spans. One at a slant is listed by its two ends, under `segments`, and so
+    is every one where some are vertical and some horizontal, since `at` is a
+    place on one axis.
+
+    One of no length, as the interval of a reference category is, runs the
+    way the others do, and is vertical where no other says."""
+    def way(x0, y0, x1, y1):
+        upright, level = abs(x0 - x1) < 1e-12, abs(y0 - y1) < 1e-12
+        return None if upright and level else 'vertical' if upright else 'horizontal' if level else 'slanted'
+
+    ways = [way(*ends) for ends, *_ in strokes]
+    both = {'vertical', 'horizontal'} <= set(ways)
+    spans, slants = [], []
+    for stroke, w in zip(strokes, ways, strict=True):
+        (slants if both or w == 'slanted' else spans).append(stroke)
+    colors, values = ([s[k] for s in spans + slants] for k in (1, 2))
+    orientation = 'mixed' if not spans else 'horizontal' if 'horizontal' in ways else 'vertical'
+    s = {'kind': 'intervals', 'label': _label(coll), **_coloring(colors, values if mapped else None),
+         'orientation': orientation}
+    if spans:
+        # Vertical ones stand at an x and span a range of y, the others the reverse.
+        (at, along), j = ((X, Y), 0) if orientation == 'vertical' else ((Y, X), 1)
+        ends = [(e[j], *sorted((e[1 - j], e[3 - j]))) for e, *_ in spans]
+        s['at'], s['lo'], s['hi'] = ([at(p) for p, _, _ in ends], [along(a) for _, a, _ in ends],
+                                     [along(b) for _, _, b in ends])
+    if slants:
+        s['segments'] = [[X(x0), Y(y0), X(x1), Y(y1)] for (x0, y0, x1, y1), *_ in slants]
+    return s
+
+
+def _curve_series(coll, curves, X, Y, mapped):
+    """The curves of one collection, each as its points with its colour and
+    its value, as one line, with a missing value between two of them."""
+    xs, ys, of = [], [], []   # `of` says which curve each row is of
+    for k, (v, *_) in enumerate(curves):
+        if k:
+            for column in (xs, ys, of):
+                column.append(None)
+        xs += [X(x) for x in v[:, 0]]
+        ys += [Y(y) for y in v[:, 1]]
+        of += [k] * len(v)
+    _, colors, values = zip(*curves, strict=True)
+    own = _coloring(colors, values if mapped else None)
+    for key in own.keys() & {'colors', 'color_values'}:
+        own[key] = [None if k is None else own[key][k] for k in of]
+    return {'kind': 'line', 'label': _label(coll), **own, 'x': xs, 'y': ys}
 
 
 def _band_series(coll, X, Y, around):
