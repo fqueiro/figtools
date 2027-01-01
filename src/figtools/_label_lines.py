@@ -169,7 +169,7 @@ def _past_bars(panel, ends, sizes, side, others=()):
         places = [beside(i) for i in on]
         if None in places:
             return False
-        drawn, middles = panel.marker_boxes(size=0)
+        drawn, middles = panel.marker_boxes()
         return not any(any(box.overlaps(b) for b in bars_drawn)
                        or _hits(box, [*others, *(p for p in places if p is not box)], drawn[_away(middles, ends[i])],
                                 panel.curves + panel.rules, shapes=panel.shapes) for i, box in zip(on, places))

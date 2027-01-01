@@ -308,96 +308,36 @@ def _bent_fits(ax):
 
 
 def _vanished(artist, panel, n):
-    """Which of an artist's `n` marks show nothing though they were asked for
-    an outline, one in a colour that shows but with no width: those with no
-    fill, and those filled with the panel's own colour, as a hollow dot is
-    with white, which show only over something coloured."""
+    """Which of an artist's `n` marks were asked for an outline that is not
+    drawn, one in a colour that shows but with no width, and have no fill to
+    be seen by: none, or one in the panel's own colour, as a hollow dot's."""
     lw = np.atleast_1d(artist.get_linewidth())
     edges, faces = (np.reshape(np.asarray(c, float), (-1, 4)) for c in (artist.get_edgecolor(), artist.get_facecolor()))
     if (not artist.get_visible() or artist.get_hatch() or artist.get_path_effects() or lw.all()
             or not len(edges)):
-        return np.zeros(n, bool), np.zeros(n, bool)
+        return np.zeros(n, bool)
     if isinstance(artist, mpl.patches.FancyArrowPatch) and not np.any(artist._get_path_in_displaycoord()[1]):
         faces = faces[:0]   # an arrow drawn as a line, whose fill colour is for nothing
-    under = _behind(panel)
+    under = next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
+                 panel.ax.figure.figure.get_facecolor())
 
-    def each(seen):
+    def shows(colors):
+        seen = (colors[:, 3] > 0) & (np.abs(colors[:, :3] - under[:3]).max(axis=1) > 0.002)
         return seen[np.arange(n) % len(seen)] if len(seen) else np.zeros(n, bool)
-    lost = each(_unlike(edges, under)) & (lw[np.arange(n) % len(lw)] == 0)
-    filled = each(faces[:, 3] > 0)
-    return lost & ~filled, lost & filled & ~each(_unlike(faces, under))
-
-
-def _unlike(colors, under, by=0.002):
-    """Which of these colours are told from the colour `under` them, seen
-    through them where they are transparent."""
-    return colors[:, 3] * np.abs(colors[:, :3] - under[:3]).max(axis=1) > by
-
-
-def _behind(panel):
-    """The colour a panel's marks are drawn on."""
-    return next((a.get_facecolor() for a in panel.axes if a.patch.get_visible() and a.get_facecolor()[3] > 0),
-                panel.ax.figure.figure.get_facecolor())
-
-
-def _coloured(panel):
-    """What a mark in the panel's own colour shows on, as outlines in
-    fractions of the panel: each image and grid of cells, and the filled
-    shapes and contour layers of a colour well apart from the panel's. A
-    fifth of the way to black is enough, as the grey of a bar; the tint of a
-    confidence band is not."""
-    for art in panel.ax.get_children():
-        if not art.get_visible() or art is panel.ax.patch:
-            continue
-        spread = isinstance(art, mpl.collections.Collection) and len(art.get_offsets()) > 1   # as the cells of `hexbin`
-        corners = None   # of what is taken whole, in pixels
-        if isinstance(art, (mpl.image.AxesImage, mpl.collections.QuadMesh)):
-            corners = art.get_window_extent(panel.renderer).get_points()
-        elif isinstance(art, mpl.collections.TriMesh):
-            corners = art.get_transform().transform(np.concatenate([p.vertices for p in art.get_paths()]))
-        elif spread and isinstance(art, mpl.collections.PolyCollection):
-            corners = art.get_offset_transform().transform(_offsets(art))
-        if corners is not None:
-            corners = panel.inv.transform(corners)
-            (x0, y0), (x1, y1) = np.nanmin(corners, axis=0), np.nanmax(corners, axis=0)
-            yield mpl.path.Path([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)])
-        elif not spread and isinstance(art, (mpl.patches.Patch, mpl.collections.PolyCollection,
-                                             mpl.collections.PatchCollection, mpl.contour.ContourSet)):
-            paths = [art.get_path()] if isinstance(art, mpl.patches.Patch) else art.get_paths()
-            seen = _unlike(np.reshape(np.asarray(art.get_facecolor(), float), (-1, 4)), _behind(panel), by=0.18)
-            for i, path in enumerate(paths):
-                if len(seen) and seen[i % len(seen)] and len(path.vertices) > 2:
-                    yield panel.inv.transform_path(art.get_transform().transform_path(path))
-
-
-def _on_colour(panel, boxes):
-    """Which marks in the panel's own colour show, given the box of each, one
-    (x0, y0, x1, y1) a row in fractions of the panel: those whose middle is on
-    something coloured, and those between two coloured things, as the middle
-    category of a stacked bar. One that only stands next to a coloured bar
-    has no edge on its other side."""
-    (x0, y0, x1, y1), e = boxes.T, 0.002
-    x, y = (x0 + x1) / 2, (y0 + y1) / 2
-    probes = np.concatenate([np.column_stack(p) for p in
-                             ((x, y), (x0 - e, y), (x1 + e, y), (x, y0 - e), (x, y1 + e))])
-    on = np.zeros(len(probes), bool)
-    for path in _coloured(panel):
-        box = path.get_extents()
-        near = np.flatnonzero(~on & (probes >= box.min).all(axis=1) & (probes <= box.max).all(axis=1))
-        if len(near):
-            on[near] = path.contains_points(probes[near])
-    middle, left, right, low, high = on.reshape(5, -1)
-    return middle | (left & right) | (low & high)
+    return shows(edges) & ~shows(faces) & (lw[np.arange(n) % len(lw)] == 0)
 
 
 def _invisible(panel):
-    """The marks that were asked for an outline and of which nothing shows
-    (`_vanished`).
+    """The marks that were asked for an outline and have none, nor a fill
+    that shows on the panel (`_vanished`).
 
     Under `setup` a shape has an outline only where it is given a width
     (`patch.linewidth` is 0), so hollow dots, hollow bars, a step histogram or
     an arrow drawn as a line vanish without one, and leave a panel with its
-    axes and ticks. Passed over is what the code can have meant: a mark with
+    axes and ticks. White marks over a map or a coloured bar do show, and are
+    reported like the others, since the outline they were asked for is
+    missing there too: telling them apart by what lies behind them passed
+    figures with a whole series invisible. Passed over is what the code can have meant: a mark with
     no colour for an outline, one that is clear, empty, hatched or out of
     view, and lines and contours, whose width `setup` leaves alone."""
     ax, lost = panel.ax, Counter()
@@ -410,23 +350,12 @@ def _invisible(panel):
         return len(pts) > 0 and np.ptp(pts, axis=0).min() > 1e-9 and Bbox.from_extents(x0, y0, x1, y1).overlaps(
             Bbox([pts.min(axis=0), pts.max(axis=0)]))
 
-    def gone(artist, paths=None, points=None):
-        """Which of an artist's marks show nothing where they lie, given
-        their outlines or, for dots, where they are in the panel."""
-        empty, white = _vanished(artist, panel, len(paths if points is None else points))
-        if white.any():
-            boxes = (np.hstack([points, points]) if points is not None else np.array(
-                [panel.inv.transform_path(artist.get_transform().transform_path(path)).get_extents().extents
-                 for path in paths]))
-            white[white] = ~_on_colour(panel, boxes[white])
-        return empty | white
-
     bars = {id(r): c for c in ax.containers if isinstance(c, mpl.container.BarContainer) for r in c.patches}
     # What `indicate_inset` draws is an artist of its own from matplotlib 3.10.
     frames = [a.rectangle for a in ax.artists if hasattr(a, 'rectangle') and a.get_visible()]
     for pa in [*ax.patches, *frames]:
         arrow = isinstance(pa, mpl.patches.FancyArrowPatch)
-        if (gone(pa, [pa.get_path()]).any() and pa.get_linestyle() not in ('None', 'none', ' ', '')
+        if (_vanished(pa, panel, 1)[0] and pa.get_linestyle() not in ('None', 'none', ' ', '')
                 and (arrow or in_view(pa.get_path(), pa))):
             lost['bar' if id(pa) in bars else 'arrow' if arrow else type(pa).__name__, _name(bars.get(id(pa), pa))] += 1
     for coll in ax.collections:
@@ -436,31 +365,29 @@ def _invisible(panel):
             continue
         if isinstance(coll, mpl.collections.PathCollection):
             off = _offsets(coll)
-            pts = panel.inv.transform(coll.get_offset_transform().transform(off))
-            lacking = gone(coll, points=pts)
-            if lacking.any():
+            gone = _vanished(coll, panel, len(off))
+            if gone.any():
                 sizes = coll.get_sizes()
-                lacking &= (_falls_in(pts, _shown_within(coll, ax))
-                            & (np.resize(sizes, len(off)) > 0 if len(sizes) else True))
-                lost['marker', _name(coll)] += int(lacking.sum())
+                pts = panel.inv.transform(coll.get_offset_transform().transform(off))
+                gone &= _falls_in(pts, _shown_within(coll, ax)) & (np.resize(sizes, len(off)) > 0 if len(sizes) else True)
+                lost['marker', _name(coll)] += int(gone.sum())
         elif isinstance(coll, mpl.collections.QuadMesh):
-            lost['grid of cells', _name(coll)] += int(_vanished(coll, panel, 1)[0][0])
+            lost['grid of cells', _name(coll)] += int(_vanished(coll, panel, 1)[0])
         else:
             paths = coll.get_paths()
             lost[type(coll).__name__, _name(coll)] += sum(
-                bool(in_view(paths[i], coll)) for i in np.flatnonzero(gone(coll, paths)))
+                bool(in_view(paths[i], coll)) for i in np.flatnonzero(_vanished(coll, panel, len(paths))))
     for (thing, name), n in lost.items():
         if n:
-            yield 'mark/invisible', (f"nothing shows of {n} {thing}{'s' if n > 1 else ''}"
-                                     f"{'' if name == 'unlabelled' else f' {name!r}'}: no fill that shows, and an "
-                                     'outline of width 0; pass lw=1, or call set_linewidth(1) on it')
+            yield 'mark/outline', (f"{n} {thing}{'s' if n > 1 else ''}{'' if name == 'unlabelled' else f' {name!r}'} "
+                                   'drawn without the outline asked for, whose width is 0, and with no fill of a colour '
+                                   "other than the panel's; pass lw=1, or edgecolor='none' for no outline")
     for t in ax.texts:
         arrow = getattr(t, 'arrow_patch', None)
         if (arrow is not None and t.get_visible() and t._check_xy(panel.renderer)
-                and any(v[0] for v in _vanished(arrow, panel, 1))):
+                and _vanished(arrow, panel, 1)[0]):
             whose = f'the arrow of {_words(t)!r}' if _words(t) else 'an arrow'
-            yield 'mark/invisible', (f'nothing shows of {whose}: no fill that shows, and a line of width 0; '
-                                     "pass 'lw': 1 in arrowprops")
+            yield 'mark/outline', (f"the line of {whose} has width 0 and is not drawn; pass 'lw': 1 in arrowprops")
 
 
 def _over_labels(labels, panel, pad):
@@ -576,7 +503,7 @@ def _over_shapes_and_markers(labels, panel, pad):
 def collisions(fig, pad=0.004):
     """Report labels that overlap another label, sit on a plotted line or
     marker, or cross the edge of a filled shape, any other text printed over
-    text, text that runs off the figure, and marks of which nothing shows.
+    text, text that runs off the figure, and marks whose outline is missing.
 
     Direct labelling fails silently: a label landing on a line, or on another
     label, still renders and still raises nothing, so it survives until
@@ -656,22 +583,23 @@ def collisions(fig, pad=0.004):
     observation.
 
     A mark that was asked for an outline and is drawn with none is reported
-    as a 'mark/invisible': a patch, a collection or an arrow of a panel whose
-    edge colour shows, whose fill does not (there is none, or it is the
-    panel's own colour, as the white of a hollow dot, with nothing coloured
-    below it), and whose line width is 0, which under `setup` it is unless given. Hollow dots and bars,
-    `histtype='step'`, `stairs`, `indicate_inset_zoom` and the '->' of an
-    annotation all vanish so. Pass `lw=1`, or `'lw': 1` in the `arrowprops`
-    of an annotation. Of an arrow whose head is filled, as '-|>', the head
-    shows, and it is not reported though its line is missing; nor is what has
-    no edge colour, or is clear, empty, hatched or out of view.
+    as a 'mark/outline': a patch, a collection or an arrow of a panel whose
+    edge colour shows, whose line width is 0, which under `setup` it is
+    unless given, and which has no fill, or one in the panel's own colour, as
+    the white of a hollow dot. Hollow dots and bars, `histtype='step'`,
+    `stairs`, `indicate_inset_zoom` and the '->' of an annotation all vanish
+    so; white marks over a map still show, without the outline. Pass `lw=1`,
+    or `'lw': 1` in the `arrowprops` of an annotation, or no edge colour. Of
+    an arrow whose head is filled, as '-|>', the head shows, and it is not
+    reported though its line is missing; nor is what has no edge colour, or
+    is clear, empty, hatched or out of view.
 
     Returns a list of (panel, kind, description) tuples, empty when clean.
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
     'label/outside', 'label/area' (the name of an area or of a shaded period
     that shows nowhere in the panel), 'label/place' (a line's name that
     `label_lines_inside` found no acceptable place for), 'text/text',
-    'text/edge', 'fit/scale' or 'mark/invisible'.
+    'text/edge', 'fit/scale' or 'mark/outline'.
     """
     with _measurable(fig):
         for _ in _layouts(fig):

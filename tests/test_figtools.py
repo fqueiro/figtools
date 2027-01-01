@@ -29,7 +29,6 @@ import shutil
 import subprocess
 import sys
 import textwrap
-import time
 import types
 import warnings
 from itertools import combinations, pairwise
@@ -3007,7 +3006,6 @@ def test_style_puts_back_the_digest_choice_as_it_found_it():
 # backend is the process's.
 _NOTEBOOK = '''
 import sys
-import time
 import matplotlib
 from IPython.core.interactiveshell import InteractiveShell
 from traitlets.config import Config
@@ -6494,7 +6492,7 @@ def test_the_labels_of_an_inset_are_checked_against_its_own_lines():
     plt.close(fig)
 
 
-# --- marks of which nothing shows -------------------------------------------------
+# --- marks without their outline ---------------------------------------------
 
 _SIX = np.arange(6.0)
 
@@ -6536,16 +6534,16 @@ def test_an_outline_of_no_width_is_reported(draw, what, tmp_path):
     ax.set(xlim=(-1, 8), ylim=(-1, 8))
     draw(ax)
     (_, kind, says), = ft.collisions(fig)
-    assert kind == 'mark/invisible' and f'nothing shows of {what}' in says
+    assert kind == 'mark/outline' and what in says
     assert ("'lw': 1 in arrowprops" if 'arrow' in what else 'pass lw=1') in says
-    with pytest.raises(RuntimeError, match='fails the check at the paper size, no file written:\n.*mark/invisible'):
+    with pytest.raises(RuntimeError, match='fails the check at the paper size, no file written:\n.*mark/outline'):
         ft.save(fig, tmp_path / 'fig')
     assert not list(tmp_path.iterdir())
     plt.close(fig)
     fig, ax = plt.subplots()
     ax.set(xlim=(-1, 8), ylim=(-1, 8))
     draw(ax, lw=1)
-    assert 'mark/invisible' not in _kinds(fig)
+    assert 'mark/outline' not in _kinds(fig)
     plt.close(fig)
 
 
@@ -6558,7 +6556,7 @@ def test_what_indicates_an_inset_is_reported_with_no_width():
         if kw and isinstance(drawn, tuple):   # before matplotlib 3.10 the width reaches the frame alone
             for line in drawn[1]:
                 line.set_linewidth(1)
-        assert ('mark/invisible' in _kinds(fig)) == (not kw)
+        assert ('mark/outline' in _kinds(fig)) == (not kw)
         plt.close(fig)
 
 
@@ -6617,7 +6615,7 @@ def test_what_is_drawn_or_meant_to_be_unseen_is_not_reported_missing(draw, style
     with matplotlib.rc_context({} if style == 'setup' else {'patch.linewidth': 1}):
         fig, ax = plt.subplots()
         draw(ax)
-        assert 'mark/invisible' not in _kinds(fig)
+        assert 'mark/outline' not in _kinds(fig)
     plt.close(fig)
 
 
@@ -7070,71 +7068,30 @@ def test_two_names_in_one_colour_are_told_apart_where_one_wraps():
     assert gaps[1] < 0.35 and gaps[0] - gaps[1] > 0.35
 
 
-_ON = np.linspace(0, 1, 9)
+_ON, _X3 = np.linspace(0, 1, 9), np.arange(3)
+_HOLLOW = {'facecolor': 'white', 'edgecolor': 'C0', 'label': 'Model'}
 
 
-@pytest.mark.parametrize('ground, shown', [
-    (lambda ax: ax.contourf(_ON, _ON, np.outer(_ON, _ON)), 3),
-    (lambda ax: ax.pcolormesh(_ON, _ON, np.outer(_ON, _ON)), 3),
-    (lambda ax: ax.imshow(np.outer(_ON, _ON), extent=(0, 1, 0, 1)), 3),
-    (lambda ax: ax.fill_between(_ON, 0, 1, color='.8'), 3),
-    (lambda ax: ax.fill_between(_ON, 0, .5, color='.8'), 2),
-    (lambda ax: ax.hexbin(*np.random.default_rng(0).random((2, 3000)), gridsize=20), 3),
-    (lambda ax: ax.tripcolor(np.tile(_ON, 9), np.repeat(_ON, 9), np.arange(81.0), shading='gouraud'), 3),
-    (lambda ax: ax.add_collection(matplotlib.collections.PatchCollection(
-        [plt.Rectangle((x, 0), .5, 1) for x in (0, .5)], facecolor='C0')), 3),
-    (lambda ax: ax.fill_between(_ON, 0, 1, color='w'), 0),
-    (lambda ax: ax.fill_between(_ON, 0, 1, color='C0', alpha=.15, lw=0), 0),
-    (lambda ax: ax.plot(_ON, _ON), 0),
-    (lambda ax: None, 0)], ids=['contourf', 'cells', 'image', 'band', 'half a band', 'hexagons', 'smooth triangles', 'areas', 'white',
-         'pale band', 'line', 'nothing'])
-def test_white_marks_show_over_something_coloured(ground, shown):
-    """Hollow dots that lost their outline are invisible on the panel, and
-    plain to see on a map: the check said nothing of them showed there."""
+@pytest.mark.parametrize('draw', [
+    lambda ax, **kw: (ax.bar(_X3 - .27, [3, 4, 5], .27), ax.bar(_X3, [2, 4, 6], .27, **_HOLLOW, **kw),
+                      ax.bar(_X3 + .27, [3, 3, 6], .27)),
+    lambda ax, **kw: (ax.bar(_X3, [3, 4, 5]), ax.bar(_X3, [2, 4, 6], bottom=[3, 4, 5], **_HOLLOW, **kw)),
+    lambda ax, **kw: (ax.bar(_X3, [5, 6, 7], .8, **_HOLLOW, **kw), ax.bar(_X3, [3, 4, 5], .5)),
+    lambda ax, **kw: (ax.bar(_X3, [5, 6, 7], .8), ax.bar(_X3, [3, 4, 5], .5, **_HOLLOW, **kw)),
+    lambda ax, **kw: (ax.contourf(_ON, _ON, np.outer(_ON, _ON)),
+                      ax.scatter([.2, .5, .8], [.3, .7, .4], c='w', edgecolors='k', label='Model', **kw))],
+    ids=['in a group', 'on top', 'behind', 'in front', 'dots on a map'])
+def test_a_white_mark_lacks_its_outline_whatever_is_around_it(draw):
+    """A rule that asked whether it shows against what is behind it passed
+    figures with a whole series invisible."""
     ft.setup()
-    fig, ax = plt.subplots()
-    ground(ax)
-    ax.scatter([.2, .5, .8], [.3, .7, .4], c='white', edgecolors='k', s=30)
-    lost = [text for _, kind, text in ft.collisions(fig) if kind == 'mark/invisible']
-    assert len(lost) == (shown < 3) and all(f'nothing shows of {3 - shown} marker' in text for text in lost)
-    plt.close(fig)
-
-
-def test_white_bars_show_on_or_between_coloured_ones():
-    """Not beside one: a hollow bar next to a filled one of its group, or on
-    top of it, has an edge on one side alone, and was passed for that."""
-    ft.setup()
-    fig, axes = plt.subplots(2, 3)
-    inside, between, alone, grouped, on_top, next_in_line = axes.flat
-    x, hollow = np.arange(3), {'facecolor': 'white', 'edgecolor': 'C0'}
-    inside.bar(x, [10, 9, 8], color='.8')
-    inside.bar(x, [6, 7, 3], .3, **hollow)
-    for left, width, color in zip((0, 3, 5), (3, 2, 4), ('C0', 'white', 'C1')):
-        between.barh(x, [width] * 3, left=left, color=color, edgecolor='.5')
-    alone.bar(x, [6, 7, 3], **hollow)
-    grouped.bar(x - .2, [3, 4, 5], .4)
-    grouped.bar(x + .2, [2, 4, 6], .4, **hollow)
-    on_top.bar(x, [3, 4, 5])
-    on_top.bar(x, [2, 4, 6], bottom=[3, 4, 5], **hollow)
-    next_in_line.bar(x, [3, 4, 5], 1)
-    next_in_line.bar(x + 3, [2, 4, 6], 1, **hollow)
-    lost = {panel: text for panel, kind, text in ft.collisions(fig) if kind == 'mark/invisible'}
-    assert sorted(lost) == [2, 3, 4, 5]
-    assert all('of 3 bars' in text for text in lost.values())
-    plt.close(fig)
-
-
-def test_many_white_points_on_a_map_are_checked_in_a_moment():
-    """Each was compared with each layer of the contours: 106 seconds."""
-    ft.setup()
-    g, r = np.linspace(0, 1, 200), np.random.default_rng(0)
-    fig, ax = plt.subplots()
-    ax.contourf(g, g, np.sin(9 * g[:, None]) * np.cos(7 * g))
-    ax.scatter(*r.random((2, 20_000)), c='white', edgecolors='k', s=4)
-    start = time.perf_counter()
-    assert [f for f in ft.collisions(fig) if f[1] == 'mark/invisible'] == []
-    assert time.perf_counter() - start < 20
-    plt.close(fig)
+    for kw in ({}, {'lw': 1}):
+        fig, ax = plt.subplots()
+        draw(ax, **kw)
+        says = [text for _, kind, text in ft.collisions(fig) if kind == 'mark/outline']
+        assert len(says) == (not kw)
+        assert all(re.match("3 (bars|markers) 'Model' drawn without the outline asked for", text) for text in says)
+        plt.close(fig)
 
 
 @pytest.mark.parametrize('width', [4.1, 5.9, 6.4])
