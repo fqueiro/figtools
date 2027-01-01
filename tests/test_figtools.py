@@ -1354,6 +1354,8 @@ def test_setup_derives_every_text_size_from_the_base():
     ft.refline(ax, 0.5, 'half')
     assert {t.get_fontsize() for t in ax.texts} == {11.5}
     plt.close(fig)
+    whole = [fig.suptitle('t'), fig.supxlabel('x'), fig.supylabel('y'), ax.set_title('p')]
+    assert {t.get_fontsize() for t in whole} == {12.0}
     ft.setup()   # restore the default for the tests that follow
 
 

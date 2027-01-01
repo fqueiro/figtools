@@ -312,11 +312,13 @@ def _start_inline_backend():
 def setup(base=BASE_SIZE, digest=True):
     """Apply the figure style. Call once per document.
 
-    `base` is the one typographic parameter. Titles and axis labels are set
-    at `base`; ticks, line labels, key entries and annotations all sit half
-    a point below it, resolved from the live rcParams by every helper, so
-    the two sizes move together and nothing can drift apart element by
-    element. The one exception is the names `label_points` and
+    `base` is the one typographic parameter. Titles and axis labels, those
+    of the whole figure included, are set at `base`; ticks, line labels, key
+    entries and the notes a helper writes all sit half a point below it,
+    resolved from the live rcParams by every helper, so the two sizes move
+    together and nothing can drift apart element by element. Text written
+    with matplotlib's own `ax.text` or `ax.annotate` comes out at `base`.
+    The one exception is the names `label_points` and
     `label_scatter` print at scatter points, two points below the running
     size, since many of them have to fit inside the panel. Scale a whole
     document (a slide deck, a poster) by changing `base`, never by touching
@@ -378,6 +380,8 @@ def setup(base=BASE_SIZE, digest=True):
         'font.size': base,
         'axes.titlesize': base,
         'axes.labelsize': base,
+        'figure.titlesize': base,
+        'figure.labelsize': base,
         'xtick.labelsize': text,
         'ytick.labelsize': text,
         'legend.fontsize': text,
