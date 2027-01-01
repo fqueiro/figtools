@@ -71,8 +71,9 @@ def _headroom(panel, box, want):
     shapes = [s for s in panel.shapes if not s.arrow]
     top = max([1 - want, *map(height, panel.curves)])
     while True:
-        # Where the label will be, in the panel as it is now.
-        place = Bbox.from_extents(box.x0, top, box.x1, top / (1 - want))
+        # Where the label will be, in the panel as it is now, as wide as the
+        # search for its place pads it (`_hits`).
+        place = Bbox.from_extents(box.x0 - 0.006, top, box.x1 + 0.006, top / (1 - want))
         on = [*markers[_touched(place, markers), 3]]
         on += [height(_densify(p, within=column)) for s in shapes if _meets(place, s)
                for p in s.outline.to_polygons(closed_only=False)]
@@ -84,6 +85,19 @@ def _headroom(panel, box, want):
     # Measured on the panel, so that a log axis gets the same room.
     _set_lim(ax, 'y', ax.get_ylim()[0], float(_to_data(ax, [(0.0, top / (1 - want))])[0][1]))
     return True
+
+
+def _rides_y(text, ax):
+    """Whether a text moves up and down the panel with the y-limits of `ax`:
+    one placed at a value, on these axes or on others sharing their y-axis.
+    The name of a period or of a vertical rule is placed by the panel, and a
+    text on a second axis by that one's limits."""
+    if text.axes not in ax.get_shared_y_axes().get_siblings(ax):
+        return False
+    if isinstance(text, mpl.text.Annotation):
+        coords = text.xycoords
+        return (coords[1] if isinstance(coords, tuple) else coords) == 'data'
+    return text.get_transform().contains_branch_seperately(text.axes.transData)[1]
 
 
 # A rule's label sits this far from the rule, in points, on its usual side:
@@ -173,13 +187,29 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
     flipped = rule and _rule_side(renderer, ax, ann, axis, raise_top=grows)
     panel = _Panel(ax, renderer)
     box = panel.box(ann)
-    others, (dots, _) = panel.taken(fixed), panel.marker_boxes()
-    j = 0 if axis == 'y' else 1
-    here = ann.xy[j]
+    dots, _ = panel.marker_boxes()
+    # What stays where it is as the top rises: the name of another rule or
+    # period, a key, a legend, an inset.
+    still = panel.taken(t for t in fixed if not _rides_y(t, ax))
+    others = still + panel.boxes(t for t in fixed if _rides_y(t, ax))
+    here = ann.xy[0 if axis == 'y' else 1]
+
+    def place(w):
+        dx, dy = (w - here, 0.0) if axis == 'y' else (0.0, w - here)
+        return Bbox.from_bounds(box.x0 + dx, box.y0 + dy, box.width, box.height)
+
+    def free(w):
+        return not _hits(place(w), still, dots[:0], [])
+
+    if grow and not any(map(free, order)):
+        # In a short panel the name of the period or the rule beside this one
+        # takes up every place near the top, and the next is right below it.
+        # Below a key or a legend the name would head nothing.
+        names = panel.boxes(t for t in fixed if getattr(t, 'xycoords', None) == ('data', 'axes fraction'))
+        below = [w for b in names if free(w := here + b.y0 - 0.007 - box.y1) and place(w).y0 > 0.6]
+        order = [*order, *sorted(below)[-1:]]
     for w in order:
-        d = [0.0, 0.0]
-        d[j] = w - here
-        cand = Bbox.from_bounds(box.x0 + d[0], box.y0 + d[1], box.width, box.height)
+        cand = place(w)
         # a rule's label stays inside the panel along its rule
         lo, hi = (cand.x0, cand.x1) if axis == 'y' else (cand.y0, cand.y1)
         if rule and (lo < 0 or hi > 1):
@@ -198,14 +228,16 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
             if top is not None and _to_axes(ax, [(ax.get_xlim()[0], top)])[0][1] > 1 + 1e-6:
                 times = 0   # a series drawn since rescaled the axis, and the room is gone
             # At least down to the foot of the label in the first place where
-            # it fits below the panel's top, which a short panel has lower.
-            feet = [box.y0 + (w - here) for w in order]
-            foot = next((f for f in feet if f + box.height <= 1), feet[0])
-            want = max(box.height + 0.04, 1 - foot + 0.01)
+            # it fits below the panel's top, which a short panel has lower,
+            # and is clear of what does not go down with the data.
+            fits = [w for w in order if place(w).y1 <= 1] or [order[0]]
+            best = next(filter(free, fits), None)
+            want = max(box.height + 0.04, 1 - place(fits[0] if best is None else best).y0 + 0.01)
             if times < 2 and _headroom(panel, box, want):
                 grown[size] = (times + 1, ax.get_ylim()[1])
                 return True
-        w = order[0]
+        # Where no room can be made, rather over the data than over a name.
+        w = best if grow and best is not None else order[0]
     if grows and box.y1 > 0.985:
         # A rule at the top of the data (parity above a deficit) leaves its
         # label no room above the line: it would hover over the panel's edge,
@@ -290,7 +322,8 @@ def shade(ax, x0, x1, label=None, where='auto', fontsize=None, **kw):
     The name sits at the top of the band, or at the highest point down the
     band that the data leaves free when `where` is 'auto'; where the data
     leaves none, the top of the panel rises to make room while the y-axis
-    autoscales, and a top set by hand stays. Across, it sits in the middle of
+    autoscales, and a top set by hand stays. Where it would meet the name of
+    a rule or a period beside this one, it goes below that. Across, it sits in the middle of
     what shows of the band, or beside the panel's edge when the middle is too
     near it for the whole name; the name of a band that is out of view is
     reported by `collisions`. Keywords pass to `ax.axvspan` and override the

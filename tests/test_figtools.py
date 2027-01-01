@@ -4757,6 +4757,45 @@ def test_a_vertical_rules_name_has_room_over_dense_data_in_a_short_slide(aspect,
     plt.close(fig)
 
 
+def _reform(ax):
+    return ft.refline(ax, 2012, 'Reform', axis='x')[1], ft.shade(ax, 2012, 2016, 'Post-reform')[1]
+
+
+def _crises(ax, many=2):
+    return tuple(ft.shade(ax, a, b, name)[1] for a, b, name in (
+        (2006, 2009, 'Great Recession'), (2009.2, 2012, 'Euro crisis'), (2012.2, 2015, 'Troika years'))[:many])
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax, x, y: ax.plot(x, y),
+    lambda ax, x, y: (ax.plot(x, np.exp(y)), ax.set_yscale('log')),
+    lambda ax, x, y: ax.bar(x, y + 1),
+    lambda ax, x, y: ax.plot(x, y, 'o', ms=7),
+    lambda ax, x, y: ax.scatter(np.tile(x, 40) + np.linspace(-1, 1, 1000), np.linspace(0, 7919, 1000) % 1, s=6),
+    lambda ax, x, y: (ax.plot(x, y), ax.invert_xaxis())],
+    ids=['line', 'log', 'bars', 'markers', 'dense scatter', 'inverted'])
+@pytest.mark.parametrize('names, height', [
+    (_reform, 3.5), (_reform, 1.9), (functools.partial(_crises, many=3), 3.5), (_crises, 1.9)],
+    ids=['rule and period', 'rule and period, short', 'three periods', 'two periods, short'])
+def test_names_side_by_side_at_the_top_go_one_below_another(names, height, draw):
+    """The room was made above the first place a name was tried in, where the
+    name of the rule or period beside it stood and stayed, so it was printed
+    over that one and the figure refused."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, height))
+    x = np.arange(2000, 2025)
+    draw(ax, x, np.minimum(x - 2000, 12) + np.sin(x))
+    made = names(ax)
+    for scale in (1, 4.1 / 5.9, 1):
+        fig.set_size_inches(5.9 * scale, height * scale)
+        assert ft.collisions(fig) == []
+        assert all(ax.bbox.y0 < b.y0 and b.y1 < ax.bbox.y1 for b in (_text_box(t, fig) for t in made))
+        before = _where(fig)
+        fig.canvas.draw()
+        np.testing.assert_allclose(_where(fig), before, atol=0.5)
+    plt.close(fig)
+
+
 def _over(ax, label, *band):
     """The sides of a label, and the middle of what shows of a band, in
     fractions of the panel width."""
