@@ -288,8 +288,8 @@ class _Panel:
       - all of them, and the check, heed `curves`, `shapes`, the markers,
         the `insets`, and what `taken` gives the placers: the texts they name
         and the `packed` ones, such as a legend;
-      - `rules` by `key` and `label_lines_inside`, as a short label may cross
-        one;
+      - `rules` by `key` and `label_lines_inside`, and by `label_area` where
+        the area has the room, as a short label may cross one;
       - `layers` by `label_area`, and by the check for an area's name.
 
     `label_lines_inside` also reads shaded spans, reference curves and the

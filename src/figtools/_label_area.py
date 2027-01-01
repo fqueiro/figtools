@@ -15,6 +15,7 @@ from ._measure import (
     _inside,
     _mark_boxes,
     _mark_points,
+    _pad_box,
     _Panel,
     _settled_texts,
     _wordings,
@@ -36,13 +37,15 @@ def label_area(ax, area, text, value=None, fontsize=None, **kw):
     the figure is drawn, and again at each size `save` writes, near the
     middle of the area where its box clears the area's edge, the other
     labels, the plotted lines and markers and the edges of other shapes.
-    Where the text fits nowhere it is broken into two or three lines. Where
-    it still fits nowhere, as in a thin wedge between two curves, it goes
-    outside the area, as near as it has room, with a hairline leader to a
-    point inside. Where even that fails it is left where it comes closest,
-    across an edge, for `collisions` to report and `save` to refuse: the
-    check does not let an area's name cross its own area's edge, as it
-    lets a value written on a bar.
+    Where a reference rule runs through the area, the name stands beside the
+    rule if it has its full room there, and otherwise across it, as in a
+    thin band around zero. Where the text fits nowhere it is broken into two
+    or three lines. Where it still fits nowhere, as in a thin wedge between
+    two curves, it goes outside the area, as near as it has room, with a
+    hairline leader to a point inside. Where even that fails it is left
+    where it comes closest, across an edge, for `collisions` to report and
+    `save` to refuse: the check does not let an area's name cross its own
+    area's edge, as it lets a value written on a bar.
 
     The digest records the area under the name. Keywords pass to the text
     and override the defaults: the grey `shade` names a range in, and the
@@ -128,14 +131,15 @@ def _area_obstacles(ax, renderer, label, reach, scale):
     """What an area's name must keep clear of, drawn into a grid of points
     covering the panel and `reach` points around it: every plotted line,
     stroke and shape edge, its own area's included, and the boxes of the
-    other labels, keys and markers. `scale` takes display pixels to points.
+    other labels, keys and markers; the same with the reference rules added,
+    which a name may cross but reads better beside; and the rules' paths in
+    points. `scale` takes display pixels to points.
 
-    Returned as a summed-area table, with the point its first cell stands
-    for, so that `_clear` counts the obstacles in any window in four
-    lookups, however many points the edges hold. Drawn in points rather
-    than pixels, the grid is the same for every render of a figure at one
-    size, the check's on screen and the PDF's and PNG's at their own
-    resolutions, so all of them place a name alike.
+    Each grid is returned as a summed-area table, with the point its first cell
+    stands for, so that `_clear` counts the obstacles in any window in four
+    lookups, however many points the edges hold. Drawn in points rather than
+    pixels, it is nearly the same at every resolution, but for what the texts
+    measure at each (`_roomiest`).
     """
     extent, panel = ax.get_window_extent(renderer), _Panel(ax, renderer)
     x0, y0 = int(np.floor(extent.x0 * scale)) - reach, int(np.floor(extent.y0 * scale)) - reach
@@ -153,7 +157,10 @@ def _area_obstacles(ax, renderer, label, reach, scale):
                                              and t.get_text().strip()), pixels)]
     dots = ax.transAxes.transform(panel.marker_boxes()[0].reshape(-1, 2)).reshape(-1, 4)
     _mark_boxes(grid, np.vstack([np.array(boxes, float).reshape(-1, 4), dots]) * scale, x0, y0)
-    return _counts(grid), x0, y0
+    field, rules = (_counts(grid), x0, y0), [ax.transAxes.transform(c) * scale for c in panel.rules]
+    for c in rules:
+        _mark_points(grid, c, x0, y0)
+    return field, (_counts(grid), x0, y0), rules
 
 
 def _room(cx, cy, w, h, outlines, field, extent, cap):
@@ -177,9 +184,12 @@ def _room(cx, cy, w, h, outlines, field, extent, cap):
     return np.where(_inside(outlines, np.column_stack([cx, cy])), room, -np.inf)
 
 
-def _roomiest(w, h, outlines, field, extent):
+def _roomiest(w, h, outlines, field, extent, lean=(0, 0)):
     """(room, x, y): the centre, in points, for a w x h box inside the area,
     by the room `_room` measures; None when no centre tried lies inside.
+    `lean` is what being right of the middle and being above it add to the
+    score, and being left and below take off, to settle between two sides
+    alike.
 
     Each centre scores its room, less a point for every 20 points it lies
     from the middle of the area's visible part. Room is counted up to the
@@ -187,12 +197,16 @@ def _roomiest(w, h, outlines, field, extent):
     reads as sitting in its area, and more would only pull it towards
     wherever the area bulges, so among roomy centres the one nearest the
     middle wins, midway along a strip and in the middle of a broad area,
-    while a cramped middle loses to a roomy spot further out. The score
-    moves smoothly with the geometry, so a layout a point larger or smaller
-    (each renderer lays a figure out by its own measure of the text) moves
-    the name a little, never across the area. A coarse grid over the
-    visible extent samples the area and finds the best few centres, and a
-    finer grid around each settles the spot.
+    while a cramped middle loses to a roomy spot further out. A coarse grid
+    over the visible extent samples the area and finds the best few centres,
+    and a finer grid around each settles the spot.
+
+    Two spots far apart may score almost alike, as in a wavy band, and text
+    measures a little differently at each resolution, which is enough to
+    change which wins: matplotlib's own `savefig` at another resolution, or
+    another figure dpi, can then write the name elsewhere than on screen,
+    clear in both. The files of `save` cannot, since it holds the labels
+    where the check passed them (`_engine._writing`).
     """
     ext = Bbox.union([o.get_extents() for o in outlines])
     ext = Bbox.intersection(ext, extent)
@@ -222,7 +236,7 @@ def _roomiest(w, h, outlines, field, extent):
     mx, my = cx[inside].mean(), cy[inside].mean()
 
     def score(x, y, r):
-        return r - np.hypot(x - mx, y - my) / 20
+        return r - np.hypot(x - mx, y - my) / 20 + lean[0] * np.sign(x - mx) + lean[1] * np.sign(y - my)
 
     fine = np.linspace(-1, 1, 9)
     tries = [(cx, cy, room)]
@@ -283,8 +297,8 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     moved, was rewrapped or gained or lost its leader."""
     before = (ax.transData.transform(label.xyann), ax.transData.transform(label.xy),
               label.get_text(), label.arrow_patch.get_visible())
-    # Everything below is in points, not in the render's pixels, so the
-    # check's render and the files' renders all find the same spot.
+    # Everything below is in points, not in the render's pixels, so that the
+    # resolution changes as little as it can of where the name goes.
     scale = 1 / renderer.points_to_pixels(1.0)
     tr = area.get_transform()
     paths = area.get_paths() if layer is None else [area.get_paths()[layer]]
@@ -296,14 +310,14 @@ def _place_in_area(renderer, ax, label, area, layer, words):
     # The least room that passes the check, whose padding is 0.004 of the
     # panel, with a little over for the resampled edges.
     least = 0.006 * max(extent.width, extent.height)
-    # Text measures a little differently in each renderer; whole points
-    # keep that from moving the name.
+    # Text measures a little differently in each renderer, which whole points
+    # mostly hide.
     wordings = [(text, float(np.ceil(w * scale)), float(np.ceil(h * scale)))
                 for text, w, h in _wordings(renderer, label, words)]
     # The grid reaches as far past the panel as any window tried can.
     reach = int(np.ceil(max(w for _, w, _ in wordings) + max(h for _, _, h in wordings)
                         + 4 * clear)) + 2
-    field = _area_obstacles(ax, renderer, label, reach, scale)
+    field, ruled, rules = _area_obstacles(ax, renderer, label, reach, scale)
     best = None   # ((room, x, y), text, anchor or None)
     for text, w, h in wordings:
         found = _roomiest(w, h, outlines, field, extent)
@@ -311,6 +325,22 @@ def _place_in_area(renderer, ax, label, area, layer, words):
             best = (found, text, None)
         if best is not None and best[0][0] >= clear:
             break
+    # A whole name with a rule through it goes beside the rule where it has
+    # its full room there too. In a thinner band the rule is left to cross it.
+    whole, w, h = wordings[0]
+    if best is not None and best[0][0] >= clear and best[1] == whole:
+        (_, x, y), pad = best[0], min(least, clear)
+        around = _pad_box(Bbox.from_bounds(x - w / 2, y - h / 2, w, h), pad)
+        through = [c[(c >= around.min).all(axis=1) & (c <= around.max).all(axis=1)] for c in rules]
+        if through := [np.ptp(c, axis=0) for c in through if len(c)]:
+            # A rule through the middle leaves two sides alike, between which
+            # the last digits would decide, one way at one draw and the other
+            # at the next. The one above a level rule, or right of an upright
+            # one, where a rule's own name stands, is given a tenth of a point.
+            level = [across * h > up * w for across, up in through]
+            beside = _roomiest(w, h, outlines, ruled, extent, lean=(0.1 * (not all(level)), 0.1 * any(level)))
+            if beside is not None and beside[0] >= clear:
+                best = (beside, whole, None)
     if best is None or best[0][0] < least:
         # Nowhere inside: outside, as near as there is room, the leader
         # running to the point inside with the most room around it.

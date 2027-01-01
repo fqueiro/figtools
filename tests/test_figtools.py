@@ -44,6 +44,7 @@ from figtools import (
     _check,
     _engine,
     _fingerprint,
+    _label_area,
     _label_inside,
     _label_lines,
     _measure,
@@ -2684,6 +2685,73 @@ def test_a_name_of_three_words_takes_two_lines_where_they_fit():
     assert ft.collisions(fig) == []
     assert name.get_text() == 'labour market\ninstitutions' and not name.arrow_patch.get_visible()
     plt.close(fig)
+
+
+@pytest.mark.parametrize('rule', [
+    lambda ax: ft.refline(ax, 0), lambda ax: ft.refline(ax, 0, 'no effect'), lambda ax: ft.refline(ax, 2010, axis='x'),
+    lambda ax: ax.vlines([2010], 0, 1, transform=ax.get_xaxis_transform())],
+    ids=['level', 'named', 'upright', 'strokes'])
+@pytest.mark.parametrize('invert', [False, True])
+def test_an_areas_name_stands_beside_a_rule_where_it_has_as_much_room(rule, invert):
+    """A band around zero had its name struck through by the zero rule."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    x = np.arange(2000, 2021)
+    area = ax.fill_between(x, 0 * x - 0.5, 0 * x + 0.5, color='0.9', lw=0)
+    ax.set_ylim(-1, 1)
+    if invert:
+        ax.invert_yaxis()
+    rule(ax)
+    (name,) = ft.label_area(ax, area, 'interval under the null')
+    for _ in range(2):
+        assert ft.collisions(fig) == []
+        assert not name.arrow_patch.get_visible()
+        panel = _measure._Panel(ax, fig.canvas.get_renderer())
+        around = _measure._pad_box(panel.box(name), 0.004)
+        assert panel.rules and not any(_measure._crosses(around, r) for r in panel.rules)
+    plt.close(fig)
+
+
+def test_of_two_sides_of_a_rule_alike_a_name_keeps_to_one():
+    """Else the last digits of the layout decide, and the name changes sides
+    from one draw to the next."""
+    from matplotlib.path import Path as Outline
+    for rule, lean in (([(150, 0), (150, 200)], (0.1, 0)), ([(0, 100), (300, 100)], (0, 0.1))):
+        places = []
+        for off in (-1e-6, 0, 1e-6):
+            area = np.array([(20, 40), (280, 40), (280, 160), (20, 160), (20, 40)], float)
+            area[[0, 3, 4], 0] += off
+            area[[0, 1, 4], 1] += off
+            grid = np.zeros((261, 361), bool)
+            for path in (area, np.array(rule, float)):
+                _measure._mark_points(grid, _measure._densify(path, 0.5), -30, -30)
+            places.append(_label_area._roomiest(60.0, 10.0, [Outline(area, closed=True)],
+                                                (_measure._counts(grid), -30, -30),
+                                                matplotlib.transforms.Bbox([(0, 0), (300, 200)]), lean=lean))
+        assert places[0] == pytest.approx(places[1], abs=1e-3) and places[2] == pytest.approx(places[1], abs=1e-3)
+        assert places[1][1] > 180 if lean[0] else places[1][2] > 105   # to the right, or above
+
+
+def test_a_rule_moves_an_areas_name_only_out_of_its_way():
+    """In a band too thin for the name beside the rule, it is named across
+    it; and a rule elsewhere in the area leaves the name where it was."""
+    def place(half, *rules):
+        ft.setup()
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        x = np.arange(2000, 2021)
+        area = ax.fill_between(x, 0 * x - half, 0 * x + half, color='0.9', lw=0)
+        ax.set_ylim(-1, 1)
+        for y in rules:
+            ft.refline(ax, y)
+        (name,) = ft.label_area(ax, area, 'interval')
+        assert ft.collisions(fig) == []
+        out = (*_measure._to_axes(ax, [name.get_position()])[0], name.arrow_patch.get_visible())
+        plt.close(fig)
+        return out
+
+    assert place(0.1, 0) == place(0.1)
+    assert place(0.5, 0.2, -0.3, 0.8) == place(0.5)
+    assert place(0.5, 0) != place(0.5)
 
 
 def test_a_band_too_thin_for_its_name_gets_a_callout():
