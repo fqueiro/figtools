@@ -9,8 +9,6 @@ import weakref
 from functools import cache
 from pathlib import Path
 
-from ._engine import _hold_layout
-
 # The files of the working directory a notebook cell's code is looked for in:
 # scripts an editor runs cell by cell, and documents holding Python chunks.
 _DOCUMENT_SUFFIXES = ('.py', '.qmd')
@@ -64,11 +62,6 @@ def _caller():
     return _resolve(_origin(frame))
 
 
-# The figure hook `setup` adds to matplotlib's, which pyplot calls with every
-# figure it creates (`plt.figure`, `plt.subplots`, `panels`).
-_CREATION_HOOK = f'{__name__}:_note_creation'
-
-
 # Where each figure was created, as `_origin` gives it, for the `created:`
 # line of its companion. Kept beside the figures rather than on them: the
 # fingerprint pickles the figure, so a line number stored on it would rewrite
@@ -97,6 +90,7 @@ def _in_library(frame):
     return name.startswith('<frozen ') or _is_library_file(name)
 
 
+@cache   # asked of every figure's frames, and resolving a path goes to the disk
 def _is_library_file(name):
     """Whether a file belongs to an installed package, told by a
     `site-packages` or `dist-packages` folder in its path, which holds
@@ -108,19 +102,13 @@ def _is_library_file(name):
     return any(real.startswith(root + os.sep) for root in _library_roots())
 
 
-def _note_creation(fig):
-    """Note where `fig` is being created: the innermost frame of the user's
-    code, past figtools, matplotlib and every other library, so that a
-    figure `panels` or a library such as pandas creates for the user is
-    placed at the user's call. Run by pyplot through matplotlib's figure
-    hooks (`setup` adds it). Only the frame's place is kept; `save` looks a
-    notebook cell up in its document when it writes the companion.
-
-    The figure's layout is held here too (`_hold_layout`), since a notebook
-    may display the figure, or the code write it with `savefig`, before
-    `save` is called."""
-    _hold_layout(fig)
-    frame = sys._getframe(1)
+def _note_creation(fig, frame):
+    """Note where `fig` is being created, as `frame` runs: the innermost
+    frame of the user's code, past figtools, matplotlib and every other
+    library, so that a figure `panels` or a library such as pandas creates
+    for the user is placed at the user's call. Only the frame's place is
+    kept; `save` looks a notebook cell up in its document when it writes the
+    companion."""
     while frame is not None and _in_library(frame):
         frame = frame.f_back
     origin = _origin(frame)

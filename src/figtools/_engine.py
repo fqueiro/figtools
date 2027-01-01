@@ -233,6 +233,11 @@ def _warn_astray(fig):
                               f'this name by hand with at=.', stacklevel=2)
 
 
+# The figure hook `setup` adds to matplotlib's, which pyplot calls with every
+# figure it creates.
+_LAYOUT_HOOK = f'{__name__}:_hold_layout'
+
+
 def _hold_layout(fig):
     """Have a figure without a layout engine keep the axes boxes placed by
     hand (`layout='none'`), by giving it the engine that does nothing.

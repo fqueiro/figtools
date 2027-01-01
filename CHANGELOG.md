@@ -2,6 +2,12 @@
 
 Each release lists first the changes that alter how a figure is drawn, so that a project can tell whether upgrading will change its figures, and then the steps to upgrade.
 
+## 0.15.1 (unreleased)
+
+- The companion has its `created:` line without `setup()`. Importing figtools, rather than `setup()`, now adds the hook that notes where each figure is created, and `plt.rcdefaults()`, `plt.style.use('default')` and the like leave it in place. No figure looks different for it.
+- `set_digest(False)`, new, turns the digest off for confidential data without taking the style, and is as strict as `setup(digest=False)`.
+- `plt.rcdefaults()` after `setup(digest=False)` no longer takes away the note, kept for a figure pickled meanwhile, that the digest was off when the figure was created.
+
 ## 0.15.0 (2027-01-01)
 
 Two reviews of the package found figures that came out wrong without an error: data cut off, labels printed over legends, steps and a second axis, files showing the labels elsewhere than the check had passed them, a wrong slope, wrong or missing names and values in the companion. They are fixed, and many figures change a little with them. `save` is also the one place a figure's values are now recorded: the Quarto hook, the store of displayed figures, the commands `render-digest` and `fig-check`, and `load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.

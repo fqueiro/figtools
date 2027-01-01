@@ -11,7 +11,8 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ._origin import _CREATION_HOOK
+from ._engine import _LAYOUT_HOOK
+from ._origin import _note_creation
 
 __version__ = importlib.metadata.version('figtools')
 
@@ -43,12 +44,38 @@ BASE_SIZE = 11.0
 
 
 # Whether companions hold their figure's digest: the choice the last `setup`
-# made, which `save` follows unless told otherwise.
+# or `set_digest` made, which `save` follows unless told otherwise.
 _digest_on = True
 
 
-# The figure hook `setup(digest=False)` adds to matplotlib's.
-_DIGEST_OFF_HOOK = f'{__name__}:_keep_values_out'
+# The figure hook the package adds to matplotlib's as it is imported, which
+# pyplot calls with every figure it creates (`plt.figure`, `plt.subplots`,
+# `panels`).
+_CREATION_HOOK = f'{__name__}:_on_creation'
+
+
+def _on_creation(fig):
+    """Take note of a figure pyplot is creating: where in the code, for its
+    companion's `created:` line, and that the digest is off, if it is."""
+    if not _digest_on:
+        _keep_values_out(fig)
+    # Run for every figure of the process, most of which may have nothing to
+    # do with the package, so an error here must not stop one from being
+    # drawn. What could not be noted is left out: a figure with no note of
+    # where it was created has no `created:` line, as `save` says.
+    with contextlib.suppress(Exception):
+        _note_creation(fig, sys._getframe(1))
+
+
+def _arm_creation_hook():
+    """Add `_CREATION_HOOK` to matplotlib's figure hooks, once: to those in
+    force, and to the two sets of defaults that `plt.rcdefaults()`,
+    `plt.style.use('default')` and `mpl.rc_file_defaults()` go back to, which
+    would otherwise take it away. In new lists: `rc_context` keeps a shallow
+    copy, so an entry appended in place would show in what it puts back."""
+    for params in (mpl.rcParams, mpl.rcParamsDefault, mpl.rcParamsOrig):
+        if _CREATION_HOOK not in params['figure.hooks']:
+            params['figure.hooks'] = [*params['figure.hooks'], _CREATION_HOOK]
 
 
 def _keep_values_out(fig):
@@ -99,6 +126,27 @@ def _turn_digest(on):
             _keep_values_out(fig)
     _held_before.clear()
     _digest_on = True
+
+
+def set_digest(on):
+    """Choose whether the companion `save` writes beside each figure holds the
+    figure's digest, its plotted data (see `figtools.digest`), under any
+    style: `set_digest(False)` before creating figures of confidential data,
+    `set_digest(True)` for the values again.
+
+    It is the choice `setup(digest=...)` makes, without the style, and as
+    strict: a figure created while the digest is off, or given anything then,
+    is saved without its values also after it is turned on again. `setup` says
+    what goes unseen. The last call decides, of `set_digest` and `setup`
+    alike, and `setup()` turns the digest on unless it is told otherwise, so
+    a document that takes the style passes `digest=False` to `setup` instead.
+    `save(..., digest=...)` decides for one figure. Either keeps the values
+    out of the companion alone: the PDF still draws each point at its exact
+    place.
+    """
+    if not isinstance(on, bool):
+        raise TypeError(f'set_digest: on must be True or False, not {on!r}')
+    _turn_digest(on)
 
 
 class _Drawn(list):
@@ -352,8 +400,8 @@ def setup(base=BASE_SIZE, digest=True):
     holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
     scatter included, so pass `digest=False` before creating figures of
-    confidential data. A figure created while it is off is saved without its
-    values, also after a later `setup` or outside the `style` block that drew
+    confidential data (`set_digest(False)` under another style). A figure
+    created while it is off is saved without its values, also after a later `setup` or outside the `style` block that drew
     it, and so is one created before and given anything then: a series, in an
     inset too, other data for a line, a title, a name on a tick. It may be
     closed by then, as a notebook closes each figure it has shown. A figure
@@ -370,13 +418,11 @@ def setup(base=BASE_SIZE, digest=True):
     PNG alone.
 
     The effects reach the whole process, not only the figures the calling
-    code draws: the rcParams change globally; matplotlib's linear scale is
+    code draws: the rcParams change globally, and matplotlib's linear scale is
     replaced by one that refuses fractional ticks on whole-number data (see
     `_WholeNumberLocator`), and every axes any library creates afterwards
-    gets it; and every figure pyplot creates has the place in the code that
-    created it noted, through matplotlib's figure hooks, for the companion
-    `save` writes. `style` applies the same inside a `with` block and undoes
-    it on leaving.
+    gets it. `style` applies the same inside a `with` block and undoes it on
+    leaving.
     """
     if not isinstance(digest, bool):
         raise TypeError(f'setup: digest must be True or False, not {digest!r}')
@@ -472,13 +518,16 @@ def setup(base=BASE_SIZE, digest=True):
         'legend.handlelength': 1.4,
         'legend.borderaxespad': 0.2,
 
-        # Where each figure is created, for its companion's `created:` line
-        # (`_note_creation`), and that it was while the digest is off. Once,
-        # however often `setup` runs, and in a new list: `rc_context` keeps a
-        # shallow copy, so an entry appended in place would outlive `style`.
+        # What is noted of each figure as it is created (`_on_creation`),
+        # which importing the package armed and other settings may have taken
+        # away; and the layout of one made without it held (`_hold_layout`),
+        # since a notebook may display the figure, or the code write it with
+        # `savefig`, before `save` is called. Once, however often `setup`
+        # runs, and in a new list: `rc_context` keeps a shallow copy, so an
+        # entry appended in place would outlive `style`.
         'figure.hooks': [*(h for h in mpl.rcParams['figure.hooks']
-                           if h not in (_CREATION_HOOK, _DIGEST_OFF_HOOK)),
-                         _CREATION_HOOK, *([] if digest else [_DIGEST_OFF_HOOK])],
+                           if h not in (_CREATION_HOOK, _LAYOUT_HOOK)),
+                         _CREATION_HOOK, _LAYOUT_HOOK],
     })
 
 

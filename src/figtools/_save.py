@@ -136,10 +136,11 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     carries none of its data, and the
     companion can be tracked in version control, where a change to the
     figure shows as a diff, while the PDFs are ignored. `digest` decides
-    whether the companion holds the digest: None follows `setup`'s choice,
-    on unless `setup(digest=False)`, and leaves the values out as well when
-    the figure was drawn while it was off; True or False decides for this
-    figure alone. Without it the companion holds the source line and says
+    whether the companion holds the digest: None follows the choice made for
+    all figures, on unless `set_digest(False)` or `setup(digest=False)`
+    turned it off, and leaves the values out as well when the figure was
+    drawn while it was off; True or False decides for this figure alone.
+    Without it the companion holds the source line and says
     the digest is off. The PDF still draws every point at its exact place:
     `setup` says what to do with confidential observations.
 
@@ -165,10 +166,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     past figtools, matplotlib and other libraries, that was running when
     pyplot created the figure (`plt.figure`, `plt.subplots`, `panels`), so
     a figure drawn in a function of its own and saved in a loop is placed
-    in that function. It is noted through matplotlib's figure hooks, which
-    `setup` arms, so a figure created before `setup`, or other than through
-    pyplot, has no such line, nor has one whose place is not known for
-    certain.
+    in that function. It is noted through matplotlib's figure hooks, to which
+    importing the package adds its own, so a figure created before that, or
+    other than through pyplot, has no such line, nor has one whose place is
+    not known for certain.
 
     The companion is written on every call that succeeds, through a
     temporary file, and only when its text differs from what the file holds

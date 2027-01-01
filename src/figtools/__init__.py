@@ -14,6 +14,14 @@ empirical work (time series with bands, dot plots, pointranges, binned and
 labelled scatters). `style()` applies the same inside a `with` block and
 undoes it on leaving, for code that shares a process with other plotting.
 
+Importing the package does one thing to matplotlib: it adds a hook to the
+list pyplot calls with every figure it creates (`figure.hooks` in the
+rcParams, and in the defaults they are reset to), which notes the line of
+code that created the figure. No figure looks any different for it, and the
+note is written nowhere but in the companion of a figure given to `save`.
+Code that puts a list of its own in `figure.hooks` takes the hook away, and
+`setup()` puts it back; without it a companion has no `created:` line.
+
 `python -m figtools` prints a guide to its use, and `python -m figtools
 readme` the reasons behind it.
 
@@ -29,10 +37,10 @@ annotations. `save` writes it, with the lines of code that created the
 figure and that called `save`, into a plain-text companion beside the PDFs.
 No figure file carries it, so neither does a paper or a page that includes
 one. The digest holds the plotted values themselves, the observations of a
-scatter included: `setup(digest=False)` turns it off, and
-`save(..., digest=False)` leaves it out of one figure's companion. The PDF
-still draws each point at its exact place; `setup` says what to do with
-confidential data.
+scatter included: `set_digest(False)` turns it off under any style, as
+`setup(digest=False)` does with the package's, and `save(..., digest=False)`
+leaves it out of one figure's companion. The PDF still draws each point at
+its exact place; `setup` says what to do with confidential data.
 """
 
 from sys import modules as _modules
@@ -46,7 +54,17 @@ from ._label_points import key, label_last, label_points
 from ._plots import band, binscatter, dotplot, label_scatter, panels, pointrange
 from ._rules import refcurve, refline, shade
 from ._save import TARGET_WIDTHS, save
-from ._style import BASE_SIZE, GREY, PALETTE, __version__, grid_axis, setup, style
+from ._style import (
+    BASE_SIZE,
+    GREY,
+    PALETTE,
+    __version__,
+    _arm_creation_hook,
+    grid_axis,
+    set_digest,
+    setup,
+    style,
+)
 
 __all__ = [
     'BASE_SIZE',
@@ -71,6 +89,7 @@ __all__ = [
     'refcurve',
     'refline',
     'save',
+    'set_digest',
     'setup',
     'shade',
     'style',
@@ -97,3 +116,7 @@ class _Package(_ModuleType):
 
 
 _modules[__name__].__class__ = _Package
+
+
+# The one thing importing the package does to matplotlib (see the top).
+_arm_creation_hook()

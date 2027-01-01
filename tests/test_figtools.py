@@ -53,7 +53,6 @@ from figtools import (
     _label_inside,
     _label_lines,
     _measure,
-    _origin,
     _rules,
     _save,
     _style,
@@ -2862,17 +2861,13 @@ def test_a_figure_created_without_the_hook_has_no_creation_line(tmp_path):
 def test_setup_adds_its_hooks_once_and_style_takes_them_away():
     with matplotlib.rc_context({'figure.hooks': ['some.module:hook']}):
         ft.setup()
+        ft.setup(digest=False)
         ft.setup()
-        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', _origin._CREATION_HOOK]
-        ft.setup(digest=False)
-        ft.setup(digest=False)
         assert matplotlib.rcParams['figure.hooks'] == [
-            'some.module:hook', _origin._CREATION_HOOK, _style._DIGEST_OFF_HOOK]
-        ft.setup()
-        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', _origin._CREATION_HOOK]
+            'some.module:hook', _style._CREATION_HOOK, _engine._LAYOUT_HOOK]
         matplotlib.rcParams['figure.hooks'] = ['some.module:hook']
         with ft.style(digest=False):
-            assert _origin._CREATION_HOOK in matplotlib.rcParams['figure.hooks']
+            assert _style._CREATION_HOOK in matplotlib.rcParams['figure.hooks']
         assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook']
 
 
