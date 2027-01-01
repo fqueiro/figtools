@@ -15,6 +15,31 @@ from ._rules import refcurve
 from ._style import GREY, PALETTE, _Drawn, _text_size, grid_axis
 
 
+def _numbers(v, what):
+    """`v` as floats, NaN where a value is missing or hidden by a mask;
+    `what` says whose it is, for the errors.
+
+    Dates are refused: NumPy turns a column of them into nanoseconds or days
+    since 1970 without a word, and the figure shows those.
+    """
+    if np.asarray(v).dtype.kind in 'mM':
+        raise TypeError(f'{what} must be numbers, not dates or times; pass a number '
+                        'for each, such as the year')
+    try:
+        # A masked array converts to its data, what the mask hides included.
+        return (np.ma.filled(np.ma.asarray(v, float), np.nan) if isinstance(v, np.ma.MaskedArray)
+                else np.asarray(v, float))
+    except (TypeError, ValueError) as e:
+        raise type(e)(f'{what} must be numbers: {e}') from None
+
+
+def _positions(axis, v, what):
+    """`v` as the numbers it is plotted at on `axis`: dates and names take the
+    axis's units, which they set as plotting them would."""
+    axis.update_units(v)
+    return _numbers(axis.convert_units(v), what)
+
+
 def dotplot(ax, labels: ArrayLike, values: ArrayLike,
             ci: tuple[ArrayLike, ArrayLike] | None = None, color=None,
             baseline=0.0, sort=True, stem=True, markersize=5.5):
@@ -55,7 +80,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
     Returns the interval or stem collection, when either is drawn, followed
     by the markers.
     """
-    labels, values = list(labels), np.asarray(values, float)
+    labels, values = list(labels), _numbers(values, 'dotplot: values')
     if len(labels) != len(values):
         raise ValueError(f'dotplot: {len(labels)} labels for '
                          f'{len(values)} values; pass one label per row')
@@ -69,7 +94,7 @@ def dotplot(ax, labels: ArrayLike, values: ArrayLike,
                          f'{len(values)} values; pass one colour, or one '
                          'per row')
     if ci is not None:
-        lo, hi = (np.asarray(v, float) for v in ci)
+        lo, hi = (_numbers(v, 'dotplot: the bounds in ci') for v in ci)
         if not (len(lo) == len(hi) == len(values)):
             raise ValueError(f'dotplot: ci has {len(lo)}/{len(hi)} bounds '
                              f'for {len(values)} values')
@@ -120,11 +145,11 @@ def band(ax, x: ArrayLike, lo: ArrayLike, hi: ArrayLike, color=None,
     colour, which is what keeps it readable as "the uncertainty of that
     line" rather than a shape of its own; pass `color` to override. Drawn
     with no edge and behind the lines, so the point estimate stays the
-    figure and the band stays context.
+    figure and the band stays context. `x` may hold dates or names.
 
     Returns the band, in a one-element list.
     """
-    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    lo, hi = (_numbers(v, 'band: bounds') for v in (lo, hi))
     if np.any(lo > hi):
         raise ValueError('band: lower bound above upper bound')
     around = None
@@ -152,12 +177,12 @@ def pointrange(ax, x: ArrayLike, y: ArrayLike, lo: ArrayLike, hi: ArrayLike,
     add `refline(ax, 0)` and, at the treatment date,
     `refline(ax, date, axis='x')`. `connect` joins the estimates, for a
     profile read as a path. Give it `label` and `label_lines` treats the
-    marker series like any other series.
+    marker series like any other series. `x` may hold dates or names.
 
     Returns the marker series, followed by the interval collection.
     """
-    x, y = np.asarray(x, float), np.asarray(y, float)
-    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    y = _numbers(y, 'pointrange: y')
+    lo, hi = (_numbers(v, 'pointrange: bounds') for v in (lo, hi))
     if not (len(x) == len(y) == len(lo) == len(hi)):
         raise ValueError(f'pointrange: {len(x)} x, {len(y)} y, '
                          f'{len(lo)}/{len(hi)} bounds')
@@ -252,11 +277,13 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     pass the logs on a linear axis instead. The names print two points below
     the running size, as `label_points` does. `color` is one colour for every name (anything
     matplotlib reads as a colour, an RGB tuple included) or a sequence of
-    one per name.
+    one per name. `x` and `y` may hold dates, and without a fit or a note
+    names too.
 
     Returns the names, followed by the fit line and the note when drawn.
     """
-    x, y, labels = list(x), list(y), list(labels)
+    labels = list(labels)
+    x, y = (v if hasattr(v, '__array__') else list(v) for v in (x, y))
     if not (len(x) == len(y) == len(labels)):
         raise ValueError(f'label_scatter: {len(x)} x, {len(y)} y, '
                          f'{len(labels)} labels')
@@ -269,15 +296,19 @@ def label_scatter(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     fontsize = _text_size() - 2 if fontsize is None else fontsize
     if fit or note:
         _refuse_scales(ax, 'label_scatter', 'fit and note describe')
+        if any(isinstance(v, str) for v in (*x, *y)):
+            raise ValueError('label_scatter: fit and note describe a line through '
+                             'numbers or dates, and x or y holds names; leave them out')
+    xa = _positions(ax.xaxis, x, 'label_scatter: x')
+    ya = _positions(ax.yaxis, y, 'label_scatter: y')
     drawn = _Drawn()
-    for xi, yi, text, c in zip(x, y, labels, colors):
+    for xi, yi, text, c in zip(xa, ya, labels, colors):
         t = ax.annotate(str(text), xy=(xi, yi), ha='center', va='center',
                         color=c, fontsize=fontsize)
         t._figtools_mark = True
         drawn.append(t)
     # Text does not autoscale the axes the way plotted artists do, so feed
     # the points into the data limits by hand or the panel ignores them.
-    xa, ya = np.asarray(x, float), np.asarray(y, float)
     ax.update_datalim(np.column_stack([xa, ya]))
     ax.autoscale_view()
     if fit or note:
@@ -343,7 +374,7 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
     Returns the bin means of x, the bin means of y and the slope, as a
     named tuple (`x`, `y`, `slope`) that unpacks like a plain one.
     """
-    x, y = np.asarray(x, float), np.asarray(y, float)
+    x, y = _numbers(x, 'binscatter: x'), _numbers(y, 'binscatter: y')
     if x.ndim != 1 or x.shape != y.shape:
         raise ValueError(f'binscatter: x {x.shape} against y {y.shape}')
     if fit:
@@ -351,7 +382,7 @@ def binscatter(ax, x: ArrayLike, y: ArrayLike,
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise ValueError('binscatter: non-finite values; drop missings first')
     if controls is not None:
-        C = np.asarray(controls, float)
+        C = _numbers(controls, 'binscatter: controls')
         if C.ndim == 1:
             C = C[:, None]
         if len(C) != len(x) or not np.isfinite(C).all():

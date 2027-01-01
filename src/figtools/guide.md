@@ -29,11 +29,11 @@ Regression coefficients:
 
 ## Inputs
 
-- Every helper converts its data with `np.asarray(..., float)`, so NumPy arrays, lists, pandas Series and Polars columns go in as they are.
+- NumPy arrays, lists, pandas Series and Polars columns go in as they are. Where a mark stands may also be a date or a category's name: the `x` of `pointrange`, `band`, `refcurve`, `label_scatter`, `label_points` and `label_last`, the place of a `refline` or a `shade`. What is measured is a number: `dotplot` and `binscatter` raise on dates, so pass a number such as the year.
 - Aggregate large data before plotting. A scatter of a million points is slow to draw and makes a heavy PDF and a companion with a line per point. `ft.binscatter(ax, x, y)` bins the microdata itself and fits the slope on every observation.
 - `binscatter` cuts bins at quantiles of x and keeps tied values in one bin, so `bins` is a maximum and a discrete x gets one bin per value. `controls=` partials the controls out of x and y by dense least squares, which suits a few continuous controls; absorb high-dimensional fixed effects first and pass the residuals. Its docstring says when the residualised bin means misstate the shape of E[y | x, w].
 - The fits of `binscatter` and `label_scatter` are straight lines in the values given and raise on a log axis: to fit in logs, pass the logs on a linear axis.
-- A missing value (NaN, a pandas NA, a Polars null) is NaN to the helpers: `binscatter` raises on any, and a line breaks at one. A point a scatter leaves out, masked or with no value to colour it by, is in no label's way, and the companion has NA for it. Drop or fill missing values first.
+- A missing value (NaN, a pandas NA, a Polars null, one hidden by a NumPy mask) is NaN to the helpers: `binscatter` raises on any, a line breaks at one, and `pointrange`, `dotplot` and `label_scatter` leave its mark out. A point a scatter leaves out, masked or with no value to colour it by, is in no label's way, and the companion has NA for it. Drop or fill missing values first.
 
 ## Rules the helpers assume
 

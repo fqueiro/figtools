@@ -33,6 +33,8 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
+import pandas as pd
+import polars as pl
 import pytest
 
 matplotlib.use('Agg')
@@ -5767,6 +5769,113 @@ def test_label_points_refuses_a_point_a_log_axis_does_not_show():
     ax.set_yscale('log')
     with pytest.raises(ValueError, match="the point of 'Malta'"):
         fig.canvas.draw()
+    plt.close(fig)
+
+
+_MONTHS = [dt.date(2020, m, 1) for m in range(1, 9)]
+_DATES = {
+    'list': _MONTHS,
+    'numpy': np.array(_MONTHS, 'datetime64[D]'),
+    'pandas': pd.Series(pd.to_datetime(_MONTHS), index=range(50, 58)),
+    'pandas index': pd.DatetimeIndex(_MONTHS),
+    'polars': pl.Series(_MONTHS),
+}
+
+
+@pytest.mark.parametrize('dates', _DATES)
+@pytest.mark.parametrize('helper', ['pointrange', 'band', 'label_scatter'])
+def test_positions_may_be_dates_in_any_column(helper, dates):
+    """`np.asarray(..., float)` turns a column of dates into nanoseconds or
+    days since 1970 without an error."""
+    ft.setup()
+    x, y = _DATES[dates], np.arange(8.0)
+    fig, axs = ft.panels(2, sharex=True)
+    for ax in axs:
+        if helper == 'pointrange':
+            ft.pointrange(ax, x, y, y - 1, y + 1)
+        elif helper == 'band':
+            ft.band(ax, x, y - 1, y + 1, color='C0')
+        else:
+            ft.label_scatter(ax, x, y, list('abcdefgh'), fit=True)
+        ft.refline(ax, dt.date(2020, 4, 1), 'reform', axis='x')
+    fig.canvas.draw()
+    for p in digest.describe(fig)['panels']:
+        assert p['xkind'] == 'date'
+        at = [q['x'] for q in p.get('points', [])] if helper == 'label_scatter' else p['series'][0]['x']
+        assert at == [str(d) for d in _MONTHS]
+        assert p['rules'] == [{'axis': 'x', 'value': '2020-04-01', 'label': 'reform'}]
+    lo, hi = (matplotlib.dates.num2date(v).date() for v in ax.get_xlim())
+    assert dt.date(2019, 12, 1) <= lo <= _MONTHS[0] < _MONTHS[-1] <= hi <= dt.date(2020, 9, 1)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('names', [list('cab'), np.array(list('cab')), pd.Series(list('cab')), pl.Series(list('cab'))])
+def test_positions_may_be_names(names):
+    ft.setup()
+    fig, (left, right) = ft.panels(2)
+    ft.pointrange(left, names, [1, 2, 3], [0, 1, 2], [2, 3, 4])
+    ft.label_scatter(right, names, [1, 2, 3], ['x', 'y', 'z'])
+    fig.canvas.draw()
+    for ax in (left, right):
+        assert [t.get_text() for t in ax.get_xticklabels()] == ['c', 'a', 'b']
+    with pytest.raises(ValueError, match='label_scatter: fit and note describe a line'):
+        ft.label_scatter(right, names, [1, 2, 3], ['x', 'y', 'z'], fit=True)
+    plt.close(fig)
+
+
+def test_label_scatter_takes_what_a_dict_holds():
+    ft.setup()
+    fig, ax = plt.subplots()
+    income, growth = {'PT': 24.0, 'ES': 30.0}, {'PT': 2.1, 'ES': None}
+    names = ft.label_scatter(ax, income.values(), growth.values(), income)
+    assert [t.get_text() for t in names] == ['PT', 'ES']
+    np.testing.assert_array_equal([t.xy for t in names], [(24, 2.1), (30, np.nan)])
+    assert ft.label_scatter(ax, [], [], []) == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('dates', _DATES)
+def test_dates_given_for_values_are_refused(dates):
+    """They would be drawn as nanoseconds or days since 1970."""
+    ft.setup()
+    _, ax = plt.subplots()
+    d, y = _DATES[dates], np.arange(8.0)
+    for name, call in {
+            'dotplot: values': lambda: ft.dotplot(ax, list('abcdefgh'), d),
+            'dotplot: the bounds in ci': lambda: ft.dotplot(ax, list('abcdefgh'), y, ci=(d, d)),
+            'binscatter: x': lambda: ft.binscatter(ax, d, y),
+            'binscatter: controls': lambda: ft.binscatter(ax, y, y, controls=d),
+            'pointrange: y': lambda: ft.pointrange(ax, y, d, y, y),
+            'band: bounds': lambda: ft.band(ax, y, d, d, color='C0')}.items():
+        with pytest.raises(TypeError, match=f'{name} must be numbers'):
+            call()
+    assert not ax.has_data()
+    plt.close('all')
+
+
+def test_what_a_mask_hides_is_a_missing_value():
+    """A masked array holds the numbers its mask hides, and
+    `np.asarray(..., float)` returns them: a suppressed cell would show."""
+    ft.setup()
+    y = np.ma.masked_less([10.0, 2, 7], 3)
+    fig, axs = ft.panels(4)
+    ft.pointrange(axs[0], [1, 2, 3], y, y - 1, y + 1)
+    dots = ft.dotplot(axs[1], list('abc'), y)[-1]
+    axs[2].plot([1, 2, 3], [9, 8, 7])
+    gap, = ft.band(axs[2], [1, 2, 3], y - 1, y + 1)
+    names = ft.label_scatter(axs[3], [1, 2, 3], y, list('abc'))
+    fig.canvas.draw()
+    assert np.isnan(np.asarray(dots.get_offsets(), float)[:, 0]).sum() == 1
+    assert [t.get_text() for t in axs[1].get_yticklabels()] == ['c', 'a', 'b']   # the row stays
+    assert not any(2 in p.vertices[:, 0] for p in gap.get_paths())
+    assert [t.xy[1] for t in names if np.isfinite(t.xy[1])] == [10, 7]
+    text = digest.companion('f', None, [], digest.describe(fig))
+    assert '2\tNA' in text
+    assert '2\t2' not in text and '2\t1\t3' not in text
+    with pytest.raises(ValueError, match='binscatter: non-finite values'):
+        ft.binscatter(axs[3], [1, 2, 3], y, fit=False)
+    with pytest.raises(ValueError, match='label_scatter: non-finite values'):
+        ft.label_scatter(axs[3], [1, 2, 3], y, list('abc'), fit=True)
     plt.close(fig)
 
 
