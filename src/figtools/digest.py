@@ -57,6 +57,13 @@ ends, as `x0`, `y0`, `x1`, `y1`. Curves drawn as one collection are one line,
 with a row of missing values between two of them, as a broken line has. The
 stems of `dotplot` are left out: they say no more than its dots.
 
+A band has a row per place it was given at, `x`, `lo` and `hi`, and one drawn
+along y, as by `fill_betweenx` or `violinplot`, has `y`, `x lo` and `x hi`.
+Where an edge jumps, as in a band drawn in steps, a place has two rows, the
+bounds before it and after. A filled area with no two edges at the same
+places is no band, and is remarked on, as are arrow fields and the cells of
+`hexbin` and `pcolor`.
+
 On an axis with names on its ticks, categories plotted as such or ticks given
 labels by hand, a series is written by those names when each of its positions
 there has one, and otherwise by its positions throughout, as bars beside each
@@ -95,6 +102,7 @@ import matplotlib.category
 import matplotlib.contour
 import matplotlib.dates as mdates
 import matplotlib.offsetbox
+import matplotlib.quiver
 import numpy as np
 
 from ._measure import _offsets
@@ -261,6 +269,11 @@ def _reader(name, kind, mapping):
             return t.replace(tzinfo=None).isoformat(timespec='minutes')
         return _num(f) if mapping is None else _Spot(name, _num(f), mapping.at(f))
     return read
+
+
+def _quoted(name):
+    """A name in quotes, to follow what it names; nothing for no name."""
+    return f' "{" ".join(str(name).split())}"' if name else ''
 
 
 def _label(artist):
@@ -571,29 +584,70 @@ def _curve_series(coll, curves, X, Y, mapped):
     return {'kind': 'line', 'label': _label(coll), **own, 'x': xs, 'y': ys}
 
 
-def _band_series(coll, X, Y, around):
-    """The polygons of one collection, as `fill_between` draws them, as
-    series, a `band` per polygon: the lowest and the highest y of its
-    outline at each x. `around` is the series of the line `band` drew it
-    around, None when that is not known; `_name_bands` names it from there."""
-    out = []
-    for path in coll.get_paths():
-        v = np.asarray(path.vertices, float)
-        v = v[np.isfinite(v).all(axis=1)]
-        if len(v) == 0:
+def _band(path):
+    """The outline of a filled area read as a band: the axis it runs along,
+    0 for x and 1 for y, and a row per place there, as (place, lowest,
+    highest). None when it is no band: when it has no two edges that pass
+    the same places, each in one direction.
+
+    `fill_between` lays an outline as a corner, one edge, the other corner
+    and the other edge backwards, where a corner is the end of an edge or
+    the point the two meet at; `fill_betweenx` lays it so along y. One laid
+    by hand mostly goes along one edge and back along the other."""
+    v = np.asarray(path.vertices, float)
+    if path.codes is not None and path.codes[-1] == mpl.path.Path.CLOSEPOLY:
+        v = v[:-1]
+    if len(v) % 2 and np.array_equal(v[0], v[-1]):
+        v = v[:-1]   # closed by hand as well
+    if len(v) % 2 or len(v) < 4:
+        return None
+    half = len(v) // 2
+    turned = np.roll(v, -1, axis=0)
+    with_corners = v[1:half], v[:half:-1], [v[0], v[half]]
+    by_hand = [(o[:half], o[:half - 1:-1], []) for o in (v, turned)]
+    for j, (one, other, corners) in [(0, with_corners), (1, with_corners),
+                                     *((j, edges) for j in (0, 1) for edges in by_hand)]:
+        if not np.array_equal(one[:, j], other[:, j]):
             continue
-        at = {}   # the outline's y values at each x
-        for x, y in v:
-            at.setdefault(round(float(x), 9), []).append(float(y))
-        xs = sorted(at)
-        s = {'kind': 'band', 'label': _label(coll),
-             'color': _first_color(coll.get_facecolors()),
-             'x': [X(x) for x in xs],
-             'lo': [Y(min(at[x])) for x in xs],
-             'hi': [Y(max(at[x])) for x in xs],
-             '_around': around}
+        rows = [(round(float(t), 9), float(lo), float(hi)) for t, lo, hi in zip(
+            one[:, j], np.minimum(one, other)[:, 1 - j], np.maximum(one, other)[:, 1 - j], strict=True)]
+        for corner, end in zip(corners, (0, -1), strict=False):
+            place, edge = round(float(corner[j]), 9), float(corner[1 - j])
+            t, lo, hi = rows[end]
+            if place != t or not lo <= edge <= hi:   # where the edges meet, beyond the last place given
+                rows.insert(0 if end == 0 else len(rows), (place, edge, edge))
+        if rows[0][0] > rows[-1][0]:
+            rows.reverse()
+        if all(a[0] <= b[0] for a, b in pairwise(rows)):
+            return j, [row for i, row in enumerate(rows) if not i or row != rows[i - 1]]
+    return None
+
+
+def _band_series(coll, X, Y, around, missing):
+    """The filled areas of one collection, as `fill_between` draws them, as
+    series, a `band` per area: its two edges at each x, or for one that runs
+    along y, as `fill_betweenx` and a violin do, at each y. Where an edge
+    jumps, as those of steps do, a place has two rows, before and after.
+    `around` is the series of the line `band` drew it around, None when that
+    is not known; `_name_bands` names it from there."""
+    out, left = [], False
+    paths = coll.get_paths()
+    for path, face in zip(paths, _cycled(coll.get_facecolors(), len(paths)), strict=True):
+        if not np.isfinite(path.vertices).any():
+            continue
+        found = _band(path)
+        if found is None:
+            left = True
+            continue
+        j, rows = found
+        s = {'kind': 'band', 'label': _label(coll), 'color': None if face is None else _color(face)}
+        for key, read, k in ((('x', X, 0), ('lo', Y, 1), ('hi', Y, 2)), (('y', Y, 0), ('xlo', X, 1), ('xhi', X, 2)))[j]:
+            s[key] = [read(row[k]) for row in rows]
+        s['_around'] = around
         _name_in_place(s, coll, None)
         out.append(s)
+    if left:
+        missing.append(f'a filled area that is no band{_quoted(_area_name(coll, None))}; see the image')
     return out
 
 
@@ -646,12 +700,17 @@ def _contour_series(cs, X, Y, missing):
     return out
 
 
+def _area_name(artist, layer):
+    """The name `label_area` wrote inside an area: a band's (layer None) or
+    that of a contour layer; None when it wrote none."""
+    return ' '.join((getattr(artist, '_figtools_names', None) or {}).get(layer, '').split()) or None
+
+
 def _name_in_place(s, artist, layer):
-    """Give a series the name `label_area` wrote inside its area, if any:
-    the band's (layer None) or the contour layer's."""
-    name = (getattr(artist, '_figtools_names', None) or {}).get(layer)
+    """Give a series the name `label_area` wrote inside its area, if any."""
+    name = _area_name(artist, layer)
     if name:
-        s['label'] = ' '.join(name.split())
+        s['label'] = name
         s['named_by'] = 'label'
 
 
@@ -696,9 +755,11 @@ class _Reading:
         """The name of a rule or a span, as what to add to its entry: the
         label `refline` or `shade` wrote for it, which they leave on the
         artist, so it is known to be its name wherever another stands; else
-        the `label=` it was drawn with."""
+        the name `label_area` wrote in it; else the `label=` it was drawn
+        with."""
         text = ' '.join((_label(artist) or '').split())
         self.in_legend.add(text)
+        text = _area_name(artist, None) or text
         label = getattr(artist, '_figtools_named', None)
         if label is not None and label in self.ax.texts:
             self.written.add(id(label))
@@ -825,11 +886,18 @@ def _read_collections(reading):
     for coll in reading.ax.collections:
         if id(coll) in reading.claimed or not coll.get_visible():
             continue
+        what = next((name for kind, name in _PLACED.items() if isinstance(coll, kind)), None)
+        # The arrows of a field, the cells of a grid and the one cell `hexbin`
+        # repeats are polygons too, but no areas of their own.
+        if what is None or isinstance(coll, (mpl.quiver.Quiver, mpl.quiver.Barbs)) or (
+                isinstance(coll, mpl.collections.PolyCollection)
+                and (coll.get_array() is not None or len(coll.get_offsets()) > 1)):
+            reading.missing.append(f'{type(coll).__name__} not digested; see the image')
+            continue
         # A scatter's markers stand at its offsets; its paths are their shape.
         by = _by_data(coll.get_offset_transform() if isinstance(coll, mpl.collections.PathCollection)
                       else coll.get_transform(), reading.ax)
-        what = next((name for kind, name in _PLACED.items() if isinstance(coll, kind)), None)
-        if what and not all(by):
+        if not all(by):
             _read_across(reading, coll, by, what)
         elif isinstance(coll, mpl.collections.PathCollection):
             reading.series += _point_series(coll, X, Y)
@@ -837,15 +905,13 @@ def _read_collections(reading):
             reading.series += _stroke_series(coll, X, Y)
         elif isinstance(coll, mpl.contour.ContourSet):
             reading.series += _contour_series(coll, X, Y, reading.missing)
-        elif isinstance(coll, mpl.collections.PolyCollection):
-            around = reading.of_line.get(id(getattr(coll, '_figtools_around', None)))
-            reading.series += _band_series(coll, X, Y, around)
         else:
-            reading.missing.append(f'{type(coll).__name__} not digested; see the image')
+            around = reading.of_line.get(id(getattr(coll, '_figtools_around', None)))
+            reading.series += _band_series(coll, X, Y, around, reading.missing)
 
 
-# The collections read where their transform places them, and what to call
-# those that the data do not place.
+# The collections that are read, and what to call those of each kind that the
+# data do not place.
 _PLACED = {mpl.collections.PathCollection: 'markers', mpl.collections.LineCollection: 'strokes',
            mpl.collections.PolyCollection: 'a filled area', mpl.contour.ContourSet: 'contours'}
 
@@ -879,7 +945,7 @@ def _read_across(reading, coll, by, what):
         else:
             left = True
     if left or not any(by):
-        reading.missing.append(f'{what} drawn outside data coordinates')
+        reading.missing.append(f'{what}{_quoted(_area_name(coll, None))} drawn outside data coordinates')
 
 
 def _read_images(reading):
@@ -1187,8 +1253,7 @@ def _plain(v):
 # the heading each takes.
 _LINE_COLUMNS = (('x', 'x'), ('y', 'y'), ('lo', 'lo'), ('hi', 'hi'),
                  ('xlo', 'x lo'), ('xhi', 'x hi'))
-_COLUMNS = {'line': _LINE_COLUMNS, 'points': _LINE_COLUMNS, 'errorbar': _LINE_COLUMNS,
-            'band': (('x', 'x'), ('lo', 'lo'), ('hi', 'hi')),
+_COLUMNS = {**dict.fromkeys(('line', 'points', 'errorbar', 'band'), _LINE_COLUMNS),
             'bars': (('category', 'category'), ('value', 'value'), ('base', 'base')),
             'intervals': (('at', 'at'), ('lo', 'from'), ('hi', 'to')),
             'contour': (('x', 'x'), ('y', 'y')), 'region': (('x', 'x'), ('y', 'y'))}
@@ -1253,16 +1318,13 @@ def _panel_text(p, k):
     for j, s in enumerate(series, start=1):
         lines += _series_text(s, j, series) + ['']
 
-    def named(label):
-        return f' "{_plain(label)}"' if label else ''
-
     def colour(c):
         return f' ({c})' if c else ''
 
-    extra = [f'reference line: {r["axis"]} = {_plain(r["value"])}{named(r.get("label"))}'
+    extra = [f'reference line: {r["axis"]} = {_plain(r["value"])}{_quoted(r.get("label"))}'
              for r in p.get('rules', [])]
     extra += [f'shaded: {s["axis"]} from {_plain(s["from"])} to {_plain(s["to"])}'
-              f'{named(s.get("label"))}' for s in p.get('shades', [])]
+              f'{_quoted(s.get("label"))}' for s in p.get('shades', [])]
     extra += [f'point: {_plain(q["text"])} at {_plain(q["x"])}, {_plain(q["y"])}'
               f'{colour(q.get("color"))}' for q in p.get('points', [])]
     extra += [f'note: {_plain(n["text"])}{colour(n.get("color"))}' for n in p.get('notes', [])]

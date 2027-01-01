@@ -7,6 +7,7 @@ whose content is known.
 """
 
 import datetime as dt
+import inspect
 import subprocess
 import sys
 import warnings
@@ -18,7 +19,7 @@ import pytest
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
-from matplotlib.collections import LineCollection
+from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.transforms import (
     Affine2D,
     ScaledTranslation,
@@ -169,7 +170,8 @@ def test_labels_that_write_the_positions_out_are_not_explained():
 
 @pytest.mark.parametrize('draw', [
     lambda ax: ax.imshow([[1, .2], [.2, 1]]),
-    lambda ax: ax.pcolormesh([[1, .2], [.2, 1]])])
+    lambda ax: ax.pcolormesh([[1, .2], [.2, 1]]),
+    lambda ax: ax.pcolor([[1, .2], [.2, 1]])])
 def test_the_names_of_a_heatmaps_rows_and_columns_are_listed(draw):
     def drawn(ax):
         draw(ax)
@@ -316,6 +318,81 @@ def test_band_takes_the_name_of_its_line_and_errorbars_keep_their_bounds():
     eb = next(s for s in p['series'] if s['kind'] == 'errorbar')
     assert eb['label'] == 'obs' and eb['lo'] == [4.5, 5] and eb['hi'] == [5.5, 7]
     assert not any(s['kind'] == 'points' for s in p['series'])   # the errorbar's marker line only once
+
+
+@pytest.mark.parametrize(('draw', 'table'), [
+    # along y, its bounds on x; here it would also pass for one along x
+    (lambda ax: ax.fill_betweenx([0, 1, 2], [1, 2, 3], [2, 3, 5]),
+     ['y\tx lo\tx hi', '0\t1\t2', '1\t2\t3', '2\t3\t5']),
+    (lambda ax: ax.fill_betweenx(['a', 'b'], 0, [2, -3]), ['y\tx lo\tx hi', 'a\t0\t2', 'b\t-3\t0']),
+    (lambda ax: ax.fill_between([0, 1, 2], [0, 2, 2], [1, 3, 4], step='post'),
+     ['x\tlo\thi', '0\t0\t1', '1\t0\t1', '1\t2\t3', '2\t2\t3', '2\t2\t4']),
+    (lambda ax: ax.fill_between([0, 1, 2], [0, 2, 2], [1, 3, 3], step='pre'),
+     ['x\tlo\thi', '0\t0\t1', '0\t2\t3', '1\t2\t3', '2\t2\t3']),
+    (lambda ax: ax.fill_between([0, 2, 4], [0, .4, 0], [1, .6, 1], step='mid'),
+     ['x\tlo\thi', '0\t0\t1', '1\t0\t1', '1\t0.4\t0.6', '3\t0.4\t0.6', '3\t0\t1', '4\t0\t1']),
+    # a jump given by hand, from right to left
+    (lambda ax: ax.fill_between([3, 2, 2, 1], [0, 0, 5, 5], [1, 1, 6, 6]),
+     ['x\tlo\thi', '1\t5\t6', '2\t5\t6', '2\t0\t1', '3\t0\t1']),
+    # edges that cross, and meet where no value was given
+    (lambda ax: ax.fill_between([0, 1, 3], [0, 0, 0], [-1, 1, 1], where=[False, True, True], interpolate=True),
+     ['x\tlo\thi', '0.5\t0\t0', '1\t0\t1', '3\t0\t1']),
+    (lambda ax: ax.fill_between([0, 1, 2], [0, 1, 0], [1, 0, 1]), ['x\tlo\thi', '0\t0\t1', '1\t0\t1', '2\t0\t1']),
+    # as they are laid by hand
+    (lambda ax: ax.add_collection(PolyCollection([[(0, 0), (1, 1), (2, 0), (2, 2), (1, 3), (0, 2), (0, 0)]])),
+     ['x\tlo\thi', '0\t0\t2', '1\t1\t3', '2\t0\t2']),
+    (lambda ax: ax.add_collection(PolyCollection([[(0, 0), (1, 1), (2, 4), (3, 4), (5, 1), (3, 0)]])),
+     ['y\tx lo\tx hi', '0\t0\t3', '1\t1\t5', '4\t2\t3']),
+    (lambda ax: ax.broken_barh([(1, 2)], (0, 4)), ['x\tlo\thi', '1\t0\t4', '3\t0\t4'])])
+def test_a_band_is_read_along_the_axis_it_was_drawn_along(draw, table):
+    """At every x of its outline, one drawn along y was given bounds that
+    meant nothing, and a step the lowest and highest of before and after."""
+    def drawn(ax):
+        draw(ax)
+        ax.autoscale_view()
+    assert rows(one_text(drawn), 1) == table
+
+
+def test_a_violin_is_its_density_along_the_values():
+    def draw(ax):
+        ax.violinplot([1, 2, 2, 3, 5.], points=3, showextrema=False)
+        ax.violinplot([1, 2, 2, 3, 5.], points=3, showextrema=False, **sideways)
+    sideways = ({'orientation': 'horizontal'} if 'orientation' in inspect.signature(plt.Axes.violinplot).parameters
+                else {'vert': False})
+    upright, level = (rows(one_text(draw), k) for k in (1, 2))
+    assert upright[0] == 'y\tx lo\tx hi' and level[0] == 'x\tlo\thi'
+    assert upright[1:] == level[1:] and [row.split('\t')[0] for row in upright[1:]] == ['1', '3', '5']
+
+
+@pytest.mark.parametrize(('draw', 'what'), [
+    (lambda ax: ax.hexbin([1, 2, 3], [1, 2, 3], gridsize=3), 'PolyCollection not digested'),
+    (lambda ax: ax.quiver([0, 1], [0, 1], [1, 1], [1, 0]), 'Quiver not digested'),
+    (lambda ax: ax.barbs([0, 1], [0, 1], [1, 1], [1, 0]), 'Barbs not digested'),
+    (lambda ax: ax.pcolor([[1, 2], [3, 4]]), 'PolyQuadMesh not digested'),
+    (lambda ax: ax.tripcolor([0, 1, 0, 1], [0, 0, 1, 1], [1, 2, 3, 4]), 'PolyCollection not digested'),
+    (lambda ax: ft.label_area(ax, ax.add_collection(PolyCollection([[(0, 0), (1, 2), (2, 0)]])), 'zone'),
+     'a filled area that is no band "zone"'),
+    # the same on both sides, so that its corners pair off, but up and down again
+    (lambda ax: ax.add_collection(PolyCollection([
+        [(0, 0), (3, 0), (3, 2), (2, 2), (2, 1), (1, 1), (1, 2), (0, 2)]])), 'a filled area that is no band'),
+    (lambda ax: ax.add_collection(PolyCollection([
+        [(0, 4), (1, 2), (3, 2), (2, 1), (3, -1), (0, 0), (-3, -1), (-2, 1), (-3, 2), (-1, 2)]])),
+     'a filled area that is no band')])
+def test_filled_areas_that_are_no_bands_are_remarked_on(draw, what):
+    """They were bands with bounds of no meaning, or none until drawn."""
+    def drawn(ax):
+        ax.set(xlim=(-1, 4), ylim=(-1, 4))
+        draw(ax)
+    text = one_text(drawn)
+    assert 'series' not in text and text.endswith(f'\n\nnot digested: {what}; see the image\n')
+
+
+def test_the_areas_of_one_collection_have_their_own_colours():
+    def draw(ax):
+        ax.add_collection(PolyCollection([[(x, 0), (x, 1), (x + 1, 1), (x + 1, 0)] for x in (0, 2)], facecolors=[A, B]))
+    text = one_text(draw)
+    assert f'\nseries 1: unlabelled band 1 (band, {A})\n' in text
+    assert f'\nseries 2: unlabelled band 2 (band, {B})\n' in text
 
 
 def test_contour_regions_and_boundaries_are_read_level_by_level():
