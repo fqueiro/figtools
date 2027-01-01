@@ -185,8 +185,7 @@ def _last():
     fig, ax = plt.subplots()
     for k in (1, 2):
         dots = ax.scatter(range(6), np.arange(6) * k)
-        ft.label_last(ax, 5, 5 * k, f'group {k}', dots.get_facecolor()[0], dx=12)
-    ax.set_xlim(-.2, 5.1)
+        ft.label_last(ax, 5, 5 * k, f'group {k}', dots.get_facecolor()[0])
     return fig
 
 
@@ -194,6 +193,7 @@ def _bars():
     """Nothing of the package's in it but the check and `save`."""
     fig, ax = plt.subplots()
     ax.bar_label(ax.bar(['North', 'Centre', 'South'], [3, 5, 2]))
+    ax.margins(y=.1)   # or on a slide the frame runs through the tallest bar's value
     ax.set_xlabel('Region')
     ax.set_ylabel('Share')
     return fig
@@ -412,6 +412,143 @@ def test_a_name_sent_past_the_frame_keeps_its_line():
     assert all(matplotlib.text.Text.get_window_extent(name, renderer).x0 > ax.bbox.x1 for name in names)
     heights = [name.get_position()[1] for name in names]
     assert heights[3] < heights[1] < heights[2] < heights[0]
+
+
+def _last_dot(x=2, **kw):
+    """A scatter with its last point named by `label_last`: where the name
+    starts past the frame, in points, and the name."""
+    fig, ax = plt.subplots()
+    ax.scatter([0, 1, 2], [0, 1, 2])
+    name, = ft.label_last(ax, x, 2, 'a long name', 'C0', **kw)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    box = matplotlib.text.Text.get_window_extent(name, renderer)
+    return (box.x0 - _frame(ax, 'right', renderer)) * 72 / fig.dpi, name
+
+
+@pytest.mark.parametrize('ticks', [{}, {'ytick.right': True, 'ytick.major.size': 9}], ids=['a frame', 'tick marks too'])
+def test_label_last_starts_past_the_frame_unless_told_where(ticks):
+    matplotlib.rcParams.update(ticks)
+    gap, name = _last_dot()
+    assert gap > 2.5 and not name.arrow_patch.get_visible()
+    assert ft.collisions(name.figure) == []
+    name.figure.set_size_inches(4.1, 3)   # placed anew at each size
+    assert ft.collisions(name.figure) == []
+    gap, name = _last_dot(1.8)   # well inside the panel, and too long for it
+    assert gap > 2.5 and name.arrow_patch.get_visible()
+    assert ft.collisions(name.figure) == []
+    _, name = _last_dot(1)
+    assert name.xyann == (4, 0) and not name.arrow_patch.get_visible()
+    for given in ({'dx': 4}, {'dx': 6, 'dy': 2}, {'xytext': (4, 0)}):   # an offset of the caller's stays
+        gap, name = _last_dot(**given)
+        assert name.xyann == given.get('xytext', (given.get('dx'), given.get('dy', 0)))
+        assert gap < 0 and 'label/frame' in {kind for _, kind, _ in ft.collisions(name.figure)}
+
+
+def test_label_last_keeps_an_arrow_of_the_callers():
+    _, name = _last_dot(1.8, arrowprops={'arrowstyle': '->', 'color': 'red'})
+    assert name.arrow_patch.get_visible()
+    assert name.arrow_patch.get_edgecolor()[:3] == (1, 0, 0)
+
+
+def test_label_last_under_setup_writes_where_it_did():
+    ft.setup()
+    _, name = _last_dot()
+    name.axes.spines[:].set_visible(True)
+    name.figure.canvas.draw()
+    assert name.xyann == (4, 0) and name.arrow_patch is None
+
+
+def _written(how):
+    """What the check reports of a frame through `how`, a function that
+    writes on an axes, in a figure with room in its margins."""
+    fig, ax = plt.subplots(layout='none')
+    fig.subplots_adjust(left=.25, right=.75, bottom=.25, top=.75)
+    ax.scatter([0, 1, 2], [0, 1, 2])
+    how(ax)
+    return [text for _, kind, text in ft.collisions(fig) if kind == 'label/frame']
+
+
+def _at(x, y, words='typography', **kw):
+    """Text written at a place of the panel, by its middle unless told."""
+    return lambda ax: ax.text(x, y, words, **{'ha': 'center', 'va': 'center', 'transform': ax.transAxes, **kw})
+
+
+@pytest.mark.parametrize(('side', 'write'), [
+    ('right', lambda ax: ax.annotate('typography', (2, 2), xytext=(4, 0), textcoords='offset points')),
+    ('right', _at(1, .3)), ('left', _at(0, .3)), ('top', _at(.3, 1)), ('bottom', _at(.3, 0)),
+    ('right', _at(1, .3, 'two words')),       # between which it passes
+    ('right', _at(1, .3, rotation=40)), ('right', _at(1, .3, clip_on=True)),
+    ('right', lambda ax: ax.add_artist(matplotlib.offsetbox.AnchoredText(
+        'typography', loc='center', bbox_to_anchor=(1, .5), bbox_transform=ax.transAxes, frameon=False)))])
+def test_a_label_the_frame_runs_through_is_reported(side, write):
+    """Whatever wrote it."""
+    found, = _written(write)
+    assert found.endswith(f"across the {side} line of its panel's frame; move it, or give the panel room with ax.margins")
+
+
+@pytest.mark.parametrize('write', [
+    _at(.97, .3, ha='right'), _at(1.01, .3, ha='left'),              # beside it
+    _at(.3, 1, va='bottom'), _at(.3, 1, va='top'),                    # on it, and under it
+    _at(1, .3, bbox={'facecolor': 'white', 'edgecolor': 'none'}),     # on a ground that hides it
+    lambda ax: ax.legend(*ax.get_legend_handles_labels(), title='typography', loc='center', bbox_to_anchor=(1, .5)),
+    lambda ax: ft.label_scatter(ax, [2.1], [1], ['typography']),      # a mark
+    lambda ax: (ax.spines['left'].set_position('zero'), ax.text(0, 1.5, 'typography', ha='center')),
+    lambda ax: (ax.spines['right'].set_visible(False), _at(1, .3)(ax)),
+    lambda ax: (ax.spines['right'].set_linewidth(0), _at(1, .3)(ax)),
+    lambda ax: (ax.spines['right'].set_edgecolor('white'), _at(1, .3)(ax)),
+    lambda ax: (ax.set_axis_off(), _at(1, .3)(ax)),
+    lambda ax: ax.set_title('typography', y=1, pad=-5)],              # no label
+    ids=['inside', 'outside', 'on it', 'under it', 'a ground', 'a legend', 'a mark', 'a line moved in', 'none',
+         'no width', 'in the colour of the page', 'no axes', 'a title'])
+def test_what_no_line_of_a_frame_runs_through_passes(write):
+    assert _written(write) == []
+
+
+def test_a_label_over_the_frame_of_the_next_panel_is_reported():
+    fig, axes = plt.subplots(1, 2, layout='none')
+    axes[1].set_yticks([])
+    axes[1].text(-.2, .5, 'from the right', ha='center', transform=axes[1].transAxes)
+    (n, kind, text), = ft.collisions(fig)
+    assert (n, kind) == (1, 'label/frame')
+    assert text == "'from the right' across the right line of another panel's frame; move it"
+
+
+def test_a_value_above_the_tallest_bar_needs_room_under_the_frame(tmp_path):
+    fig, ax = plt.subplots(figsize=(6.4, 4))   # low enough that no version's text fits by a hair
+    ax.bar_label(ax.bar(['North', 'South'], [3, 5]))
+    ax.set_xlabel('Region')
+    with pytest.raises(RuntimeError, match="'5' across the top line .* ax.margins"):
+        ft.save(fig, tmp_path / 'fig')
+    ax.margins(y=.1)
+    ft.save(fig, tmp_path / 'fig')
+
+
+@pytest.mark.parametrize('name', ['ggplot', 'seaborn-v0_8-darkgrid', 'fivethirtyeight', 'Solarize_Light2'])
+def test_a_frame_in_the_colour_of_the_panel_or_the_page_is_no_line(name):
+    with plt.style.context(name, after_reset=True):
+        assert _written(_at(1, .3)) == []
+
+
+def test_a_figure_of_the_packages_own_style_passes_with_a_frame_turned_on(tmp_path):
+    """As it did, in the block that drew it, after it, and under `setup`, one
+    made without pyplot too."""
+    def drawn(fig):
+        ax = fig.add_subplot()
+        ax.scatter([0, 1, 2], [0, 1, 2])
+        ax.spines[:].set_visible(True)
+        ft.label_last(ax, 2, 2, 'a long name', 'C0')
+        return fig
+    with ft.style():
+        inside = drawn(plt.figure())
+        assert ft.collisions(inside) == []
+    for fig in (inside, pickle.loads(pickle.dumps(inside)), copy.deepcopy(inside)):
+        assert ft.collisions(fig) == []
+    ft.save(inside, tmp_path / 'inside')
+    assert [kind for _, kind, _ in ft.collisions(_last_dot(dx=4)[1].figure)] == ['label/frame']
+    ft.setup()
+    ft.save(drawn(plt.figure()), tmp_path / 'setup')
+    ft.save(drawn(matplotlib.figure.Figure()), tmp_path / 'without pyplot')
 
 
 def test_a_figure_of_the_style_is_drawn_alike_after_its_block():

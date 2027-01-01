@@ -17,7 +17,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ._engine import _LAYOUT_HOOK, _note_layout, _styled
+from ._engine import _STYLE_HOOK, _note_layout, _styled
 from ._measure import _background, _same_place
 from ._origin import _note_creation
 
@@ -594,14 +594,15 @@ def setup(base=BASE_SIZE, digest=True):
 
         # What is noted of each figure as it is created (`_on_creation`),
         # which importing the package armed and other settings may have taken
-        # away; and the layout of one made without it held (`_hold_layout`),
-        # since a notebook may display the figure, or the code write it with
-        # `savefig`, before `save` is called. Once, however often `setup`
-        # runs, and in a new list: `rc_context` keeps a shallow copy, so an
-        # entry appended in place would outlive `style`.
+        # away; and that it is of this style, with its layout held if it was
+        # made without one (`_take_style`), since a notebook may display the
+        # figure, or the code write it with `savefig`, before `save` is
+        # called. Once, however often `setup` runs, and in a new list:
+        # `rc_context` keeps a shallow copy, so an entry appended in place
+        # would outlive `style`.
         'figure.hooks': [*(h for h in mpl.rcParams['figure.hooks']
-                           if h not in (_CREATION_HOOK, _LAYOUT_HOOK)),
-                         _CREATION_HOOK, _LAYOUT_HOOK],
+                           if h not in (_CREATION_HOOK, _STYLE_HOOK)),
+                         _CREATION_HOOK, _STYLE_HOOK],
     })
 
 

@@ -9,7 +9,8 @@ The style is optional. The helpers raised without `setup()`; they, `collisions` 
 ### Without `setup()`
 
 - The helpers take the size of the tick labels, given as a number or as a word such as `'medium'`. Their greys are set against the panel's background, lighter than it on a dark one, and a dot plot, a binned scatter or the names of `label_scatter` take the first colour of the style's cycle. A dot plot keeps the style's grid to the axis of its values, and adds none where the style has none.
-- A reference rule is drawn over the grid line at its value, which would hide it, and the names of `label_lines` stand clear of a frame and its tick marks.
+- A reference rule is drawn over the grid line at its value, which would hide it, and the names of `label_lines` and `label_last` stand clear of a frame and its tick marks. An offset given to `label_last` (`dx`, `xytext`) is kept.
+- The check reports a label that a line of the panel's frame runs through, whatever wrote it, as `'label/frame'`, and `save` refuses the figure. It leaves out the names of `label_scatter`, which are the marks, and figures of figtools' own style, which has no frame: one with a frame line turned on by hand is saved as before.
 - `label_lines`, `label_last`, `dotplot`, `panels` and `save` turn on matplotlib's constrained layout for the figure they are given when no layout was chosen for it. One that was chosen stays: `layout='none'` or `'tight'`, an axes box placed by hand, margins set with `subplots_adjust`.
 - The companion has its `created:` line. Importing figtools, rather than `setup()`, now adds the hook that notes where each figure is created, and `plt.rcdefaults()`, `plt.style.use('default')` and the like leave it in place. No figure looks different for it, and an error in the hook stops none: a warning says what could not be noted, and why.
 - `set_digest(False)`, new, turns the digest off for confidential data without taking the style, and is as strict as `setup(digest=False)`.
@@ -17,7 +18,7 @@ The style is optional. The helpers raised without `setup()`; they, `collisions` 
 
 ### Other changes
 
-- `label_points` has `color=None` for its default, which is black as before, or white on a dark panel without `setup()`.
+- `label_points` has `color=None` for its default, which is black as before, or white on a dark panel without `setup()`. `label_last` has `dx=None`, which is 4 points as before, or what it takes to clear a frame without `setup()`.
 - The check takes a figure with no background colour (`facecolor='none'`) for white paper, so it reports a white dot or bar drawn there without its outline, which passed.
 - `plt.rcdefaults()` after `setup(digest=False)` no longer takes away the note, kept for a figure pickled meanwhile, that the digest was off when the figure was created.
 

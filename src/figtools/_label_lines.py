@@ -18,9 +18,9 @@ from ._engine import (
     _whole_figure,
 )
 from ._measure import (
+    _FRAME_HOP,
     _away,
     _dot_reach,
-    _frame_reach,
     _from_data,
     _has_place,
     _hits,
@@ -33,6 +33,7 @@ from ._measure import (
     _name,
     _offsets,
     _Panel,
+    _past_frame,
     _plotted_lines,
     _refuse_alike,
     _right_columns,
@@ -131,26 +132,6 @@ def _starts(at, near, side, extra, white):
             start = max(start, min(start + extra, 1 + _LABEL_GAP - _END_PAD))
         starts.append(max([start, *(boxes[boxes[:, 0] <= start, 2] + white)]))
     return [max(s for s, other in zip(starts, at) if abs(other - here) < 1e-6) for here in at]
-
-
-def _past_frame(panel, starts, widths, side):
-    """Where the labels start when the panel has a frame, or tick marks, on
-    the side labelled, which the package's own style draws none of: at their
-    `starts` when they have room before it, and `_FRAME_GAP` past it when they
-    would be printed across it or against it. Labels that start together do
-    so still."""
-    reach = _frame_reach(panel.ax, side, panel.renderer)
-    if reach is None:
-        return starts
-    across = panel.ax.get_window_extent().width
-    gap = panel.renderer.points_to_pixels(_FRAME_GAP) / across
-    past = 1 + reach / across + gap
-    if side == 'left':   # the mirror image
-        past = 1 - past
-        met = {s for s, w in zip(starts, widths) if s > past and s - w < gap}
-    else:
-        met = {s for s, w in zip(starts, widths) if s < past and s + w > 1 - gap}
-    return [past if s in met else s for s in starts]
 
 
 def _past_bars(panel, ends, sizes, side, others=()):
@@ -399,7 +380,7 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
         # and a threshold under a label height would sprout stubs on labels
         # still level with their lines.
         show = (abs(final[i] - anchors[i][1]) > 1.5 * heights[i]
-                or bool(hops[i] > 1.5 * heights[i] * panel_size[1]))
+                or bool(hops[i] > _FRAME_HOP * heights[i] * panel_size[1]))
         # It stops short of the line's end, and of the marker there.
         mine = np.abs(middles - anchors[i]).max(axis=1, initial=0) < 1e-6
         short = max(3.0, ((middles - drawn[:, :2])[mine] * panel_size).max(initial=0) + 1)
@@ -420,11 +401,6 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
 # gets the same pad and gap as a linear one.
 _END_PAD = 0.012
 _LABEL_GAP = 0.018
-
-
-# How far a label stands off the panel's frame, or the tick marks on it, in
-# points: about the room between two letters and a word's space.
-_FRAME_GAP = 3
 
 
 def _widened_by_hand(ax):

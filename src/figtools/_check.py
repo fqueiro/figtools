@@ -11,13 +11,15 @@ import numpy as np
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.transforms import Bbox
 
-from ._engine import _layouts, _measurable, _renderer
+from ._engine import _layouts, _measurable, _own_style, _renderer
 from ._measure import (
     _and_insets,
     _away,
     _axis_texts,
     _crosses,
+    _densify,
     _falls_in,
+    _frame_lines,
     _holds,
     _joined,
     _letter_boxes,
@@ -458,6 +460,52 @@ def _under_axes(labels, panel, pad):
                 yield 'label/shape', f"{b.text!r} under {'an inset' if ax in panel.insets else 'the axes beside it'}"
 
 
+def _across_frames(labels, panel, frames):
+    """Each label a line of a frame (`_frame_lines`) runs through: that of its
+    own panel, or of another whose background does not hide the label
+    (`_under_axes`). Passed over are names that are the marks themselves,
+    what is written on a ground of its own, which hides the line behind the
+    words, and the names a helper keeps in the panel, reported as outside it
+    (`_misplaced`)."""
+    written = [(b.text, [b.artist], b.artist.get_bbox_patch()) for b in labels
+               if b.artist is not None and not b.mark and not getattr(b.artist, '_figtools_inside', False)]
+    written += [(' '.join(map(_words, texts)), texts,
+                 a.get_frame() if isinstance(a, mpl.legend.Legend) else getattr(a, 'patch', None))
+                for a, texts in _text_blocks(panel.ax.get_children())]
+    for words, texts, ground in written:
+        if ground is not None and ground.get_visible() and ground.get_fill() and ground.get_facecolor()[3] >= 0.5:
+            continue
+        for line in frames:
+            if line.ax not in panel.covers and any(_runs_through(line, t, panel) for t in texts):
+                own = line.ax in panel.axes
+                yield 'label/frame', (f"{words!r} across the {line.side} line of {'its' if own else 'another'} panel's "
+                                      f"frame; move it{', or give the panel room with ax.margins' * own}")
+                break
+
+
+def _runs_through(line, text, panel):
+    """Whether a line of a frame has letters of a text on both its sides, by
+    more than a pixel: it then passes through one, or between two. A word
+    written on the line, or beginning at it, is on one side. The letters are
+    taken whole, though the axes may cut them off at that very line."""
+    near = _densify(line.points, 1, mpl.text.Text.get_window_extent(text, panel.renderer).get_points())
+    length = np.hypot(*(near[-1] - near[0])) if len(near) else 0
+    if length < 1:
+        return False
+    whole = copy.copy(text)
+    whole.set_clip_on(False)
+    fig = panel.ax.figure.figure
+    canvas = RendererAgg(*fig.bbox.size, fig.dpi)
+    top, left, ink = _inked(whole, canvas)
+    rows, cols = np.nonzero(ink)
+    # How far along the line each pixel of them stands, and how far off it.
+    from_start = np.column_stack([left + cols + 0.5, canvas.height - top - rows - 0.5]) - near[0]
+    dx, dy = (near[-1] - near[0]) / length
+    along, off = from_start @ (dx, dy), from_start @ (-dy, dx)
+    off = off[(along > 0) & (along < length)]
+    return bool((off > 1).any() and (off < -1).any())
+
+
 def _reaches(box, boxes):
     """Which markers, given by the boxes around them, a letter reaches, each
     taken for a disc: `label_lines_inside` keeps its letters that far from
@@ -501,8 +549,9 @@ def _over_shapes_and_markers(labels, panel, pad):
 
 def collisions(fig, pad=0.004):
     """Report labels that overlap another label, sit on a plotted line or
-    marker, or cross the edge of a filled shape, any other text printed over
-    text, text that runs off the figure, and marks whose outline is missing.
+    marker, or cross the edge of a filled shape or the panel's frame, any
+    other text printed over text, text that runs off the figure, and marks
+    whose outline is missing.
 
     Direct labelling fails silently: a label landing on a line, or on another
     label, still renders and still raises nothing, so it survives until
@@ -548,6 +597,21 @@ def collisions(fig, pad=0.004):
     inset's own labels are checked like a panel's, under the number of the
     panel that holds it.
 
+    A label that a line of a panel's frame is drawn through, its own panel's
+    or the next one's, is reported as a 'label/frame', whether a helper, a
+    plain `annotate` or `text`, or a legend wrote it. Its letters decide, so a
+    label that stands against the frame passes, and so does one on a ground
+    of its own (`bbox=`, a legend's box), which hides the line. The value
+    above the tallest bar (`ax.bar_label`) often meets the top one on a
+    slide: `ax.margins(y=0.1)` gives it room. A frame in
+    the colour of the panel or of the page, as that of ggplot, is no line to
+    the eye and is not counted, nor is one moved into the panel
+    (`spines[...].set_position('zero')`), which a label may cross as it may a
+    reference rule. Tick labels, axis labels, titles and figure-level text
+    are not measured against it. Nor is anything in a figure of the package's
+    own style, which draws no frame: under `setup` or in a `style` block, a
+    frame line turned on by hand is not looked at.
+
     Tick labels, axis labels, titles and figure-level text are measured
     against one another and against the labels, in the panel or across
     panels: at a slide's size the years of an axis run together, and so do
@@ -577,9 +641,9 @@ def collisions(fig, pad=0.004):
 
     The names `label_scatter` prints are the marks themselves. They may
     overprint one another, which is overlapping observations, and sit on
-    lines, shapes and markers as a dot would, so neither is reported; any
-    other label over a name is a label/label collision, since it hides an
-    observation.
+    lines, shapes, markers and the frame as a dot would, so neither is
+    reported; any other label over a name is a label/label collision, since
+    it hides an observation.
 
     A mark that was asked for an outline and is drawn with none is reported
     as a 'mark/outline': a patch, a collection or an arrow of a panel whose
@@ -597,10 +661,10 @@ def collisions(fig, pad=0.004):
 
     Returns a list of (panel, kind, description) tuples, empty when clean.
     `kind` is 'label/label', 'label/line', 'label/shape', 'label/marker',
-    'label/outside', 'label/area' (the name of an area or of a shaded period
-    that shows nowhere in the panel), 'label/place' (a line's name that
-    `label_lines_inside` found no acceptable place for), 'text/text',
-    'text/edge', 'fit/scale' or 'mark/outline'.
+    'label/frame', 'label/outside', 'label/area' (the name of an area or of a
+    shaded period that shows nowhere in the panel), 'label/place' (a line's
+    name that `label_lines_inside` found no acceptable place for),
+    'text/text', 'text/edge', 'fit/scale' or 'mark/outline'.
     """
     with _measurable(fig):
         for _ in _layouts(fig):
@@ -618,10 +682,14 @@ def _problems(fig, r, pad):
     """What `collisions` reports of the figure as it was last drawn."""
     panels = [(n, _Panel(a, r)) for n, ax in enumerate(fig.axes) for a in _and_insets([ax])]
     found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
+    # The package's own style draws no frame. Where its user turned a line of
+    # one on, the labels are placed as if there were none, and the figures
+    # drawn so are to go on passing.
+    frames = [] if _own_style(fig) else _frame_lines(fig)
     for n, panel in panels:
         labels = _labels(panel)
         for report in (_invisible(panel), _bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
                        _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
-                       _under_axes(labels, panel, pad)):
+                       _under_axes(labels, panel, pad), _across_frames(labels, panel, frames)):
             found += [(n, *problem) for problem in report]
     return found

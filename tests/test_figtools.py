@@ -2864,7 +2864,7 @@ def test_setup_adds_its_hooks_once_and_style_takes_them_away():
         ft.setup(digest=False)
         ft.setup()
         assert matplotlib.rcParams['figure.hooks'] == [
-            'some.module:hook', _style._CREATION_HOOK, _engine._LAYOUT_HOOK]
+            'some.module:hook', _style._CREATION_HOOK, _engine._STYLE_HOOK]
         matplotlib.rcParams['figure.hooks'] = ['some.module:hook']
         with ft.style(digest=False):
             assert _style._CREATION_HOOK in matplotlib.rcParams['figure.hooks']

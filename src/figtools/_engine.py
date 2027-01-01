@@ -258,7 +258,15 @@ def _warn_astray(fig):
 
 # The figure hook `setup` adds to matplotlib's, which pyplot calls with every
 # figure it creates.
-_LAYOUT_HOOK = f'{__name__}:_hold_layout'
+_STYLE_HOOK = f'{__name__}:_take_style'
+
+
+def _take_style(fig):
+    """Mark a figure as one created under the package's own style, for the
+    check to know it by once the block that drew it is over (`_own_style`),
+    and hold its layout if it was made without one (`_hold_layout`)."""
+    fig._figtools_styled = True
+    _hold_layout(fig)
 
 
 def _styled():
@@ -266,7 +274,13 @@ def _styled():
     `style` block is open. The hook it arms says so, since it comes and goes
     with the style's other settings: `plt.rcdefaults()` and leaving a block
     take both away, and a style put on top of it leaves both."""
-    return _LAYOUT_HOOK in mpl.rcParams['figure.hooks']
+    return _STYLE_HOOK in mpl.rcParams['figure.hooks']
+
+
+def _own_style(fig):
+    """Whether a figure is of the package's own style: created under it, or
+    read under it, as one made without pyplot, which no hook sees."""
+    return getattr(fig, '_figtools_styled', False) or _styled()
 
 
 def _make_room(fig):

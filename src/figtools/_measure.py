@@ -92,13 +92,22 @@ def _background(axes):
     white paper and the panel's over that, each as far as it covers."""
     fig = axes[0].figure
     figures = [fig.figure] if fig.figure is fig else [fig.figure, fig]   # a subfigure on its figure
-    panels = [a for a in reversed(axes) if a.axison and a.get_frame_on()]
+    return _overlaid([*figures, *(a for a in reversed(axes) if a.axison and a.get_frame_on())])
+
+
+def _overlaid(holders):
+    """The colour of the backgrounds of figures and axes, each laid over the
+    one before it and the first over white paper."""
     seen = np.ones(3)
-    for holder in figures + panels:
+    for holder in holders:
         if holder.patch.get_visible():
-            *color, alpha = holder.get_facecolor()
-            seen = seen + alpha * (np.array(color) - seen)
+            seen = _laid(holder.get_facecolor(), seen)
     return seen
+
+
+def _laid(rgba, behind):
+    """A colour as it shows over another, as far as it covers it."""
+    return behind + rgba[3] * (np.array(rgba[:3]) - behind)
 
 
 def _scales_here(ax):
@@ -782,6 +791,15 @@ def _margin_texts(ax, side, numbers=False):
     return [t for t in texts if t.get_visible() and t.get_text().strip()]
 
 
+def _drawn_spines(ax):
+    """The lines of the frame `ax` draws, by name: 'left', 'right', 'bottom'
+    and 'top', or those of a panel of another shape."""
+    if not (ax.axison and ax.get_frame_on()):
+        return {}
+    return {name: spine for name, spine in ax.spines.items()
+            if spine.get_visible() and spine.get_linewidth() > 0 and spine.get_edgecolor()[3] > 0}
+
+
 def _frame_reach(ax, side, renderer):
     """How far past the edge of the panel on one `side`, 'left' or 'right',
     its frame reaches, in pixels, the tick marks standing out of it included;
@@ -793,12 +811,76 @@ def _frame_reach(ax, side, renderer):
         spine = a.spines[side]
         drawn, panel = spine.get_window_extent(renderer), a.bbox   # with the axis's tick marks
         out = panel.x0 - drawn.x0 if side == 'left' else drawn.x1 - panel.x1
-        if (a.get_frame_on() and spine.get_visible() and out > -0.5   # not one moved into the panel
-                and mpl.colors.to_rgba(spine.get_edgecolor())[3] > 0):
+        if side in _drawn_spines(a) and out > -0.5:   # not one moved into the panel
             out = max(out, renderer.points_to_pixels(spine.get_linewidth()) / 2)
         if out > 0.01:   # more than rounding
             found.append(out)
     return max(found, default=None)
+
+
+# How far a label stands off the panel's frame, or the tick marks on it, in
+# points: about the room between two letters and a word's space.
+_FRAME_GAP = 3
+
+
+# How far the frame may send a label from its place, in heights of the label,
+# before it gets a leader: farther than it may be moved up or down, as it
+# stays level with the point or the line's end it names. The margin
+# matplotlib leaves around the data takes one and a half on a paper's width.
+_FRAME_HOP = 2.5
+
+
+def _past_frame(panel, starts, widths, side):
+    """Where the labels written beside the data on one `side` of a panel
+    start, when it has a frame there, or tick marks, which the package's own
+    style draws none of: at their `starts` when they have room before it, and
+    `_FRAME_GAP` past it when they would be printed across it or against it.
+    In fractions of the panel width, as `widths` are. Labels that start
+    together do so still."""
+    reach = _frame_reach(panel.ax, side, panel.renderer)
+    if reach is None:
+        return starts
+    across = panel.ax.get_window_extent().width
+    gap = panel.renderer.points_to_pixels(_FRAME_GAP) / across
+    past = 1 + reach / across + gap
+    if side == 'left':   # the mirror image
+        past = 1 - past
+        met = {s for s, w in zip(starts, widths) if s > past and s - w < gap}
+    else:
+        met = {s for s, w in zip(starts, widths) if s < past and s + w > 1 - gap}
+    return [past if s in met else s for s in starts]
+
+
+class _FrameLine(NamedTuple):
+    """A line of the frame drawn around a panel."""
+
+    ax: object           # the panel's axes
+    side: str            # 'left', 'right', 'bottom', 'top', or of another shape
+    points: np.ndarray   # its corners, in pixels
+
+
+def _frame_lines(fig):
+    """The lines of the frames in a figure that are seen as lines, those of
+    its secondary axes as their panel's.
+
+    One in the colour of the panel or of the page, as the white one of
+    ggplot, is seen as the panel's edge alone. One moved into the panel, as
+    to stand at zero, is no frame: it marks a place, as a reference rule
+    does, which a label may cross."""
+    out, page = [], _overlaid([fig])
+    for ax in _and_insets(fig.axes):
+        behind, inv = _background(_same_place(ax)), ax.transAxes.inverted()
+        for a in [ax, *(s for s in ax.child_axes if s.get_visible() and not isinstance(s, mpl.axes.Axes))]:
+            for side, spine in _drawn_spines(a).items():
+                color = _laid(spine.get_edgecolor(), behind)
+                if min(np.abs(color - other).max() for other in (behind, page)) < 0.03:
+                    continue
+                for points in spine.get_transform().transform_path(spine.get_path()).to_polygons(closed_only=False):
+                    at = inv.transform(points).mean(axis=0)
+                    if not ((side in ('left', 'right') and 0.01 < at[0] < 0.99)
+                            or (side in ('bottom', 'top') and 0.01 < at[1] < 0.99)):
+                        out.append(_FrameLine(ax, side, points))
+    return out
 
 
 def _right_columns(ax, numbers=False):

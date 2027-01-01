@@ -9,14 +9,16 @@ import numpy as np
 from matplotlib.transforms import Bbox
 from numpy.typing import ArrayLike
 
-from ._engine import _defer, _make_room, _whole_figure
+from ._engine import _defer, _make_room, _styled, _whole_figure
 from ._measure import (
+    _FRAME_HOP,
     _away,
     _has_place,
     _hits,
     _holds,
     _pad_box,
     _Panel,
+    _past_frame,
     _plotted,
     _settled_texts,
     _to_axes,
@@ -294,27 +296,64 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     return _Drawn(anns)
 
 
-def label_last(ax, x, y, text, color, dx=4, dy=0, fontsize=None, **kw):
+# How far `label_last` writes from the point, in points, unless told.
+_LAST_GAP = 4
+
+
+def _place_last(renderer, ax, ann, leader):
+    """Put the label of `label_last` `_LAST_GAP` from its point, or past the
+    panel's frame where it would be printed across it there; return whether
+    it moved. `leader` says that its arrow is the package's, shown as that of
+    `label_lines` is: when the frame sends the label well off its point."""
+    panel, unit = _Panel(ax, renderer), renderer.points_to_pixels(1) / ax.get_window_extent().width
+    box, (dx, dy) = panel.box(ann), ann.xyann
+    start = box.x0 - (dx - _LAST_GAP) * unit
+    (past,) = _past_frame(panel, [start], [box.width], 'right')
+    hop = (past - start) / unit
+    tall = box.height * ax.get_window_extent().height / renderer.points_to_pixels(1)
+    show = leader and bool(hop > _FRAME_HOP * tall)
+    moved = abs(_LAST_GAP + hop - dx) > 0.01 or (leader and show != ann.arrow_patch.get_visible())
+    ann.xyann = (_LAST_GAP + hop, dy)
+    if leader:
+        ann.arrow_patch.set_visible(show)
+    return moved
+
+
+def label_last(ax, x, y, text, color, dx=None, dy=0, fontsize=None, **kw):
     """Place one direct label at (x, y), for series drawn without a Line2D.
 
     Past the panel's right edge it hangs in the margin like a `label_lines`
     label, and the layout engine makes room for it, turned on and left alone
     as `label_lines` says; end the panel at the data with `ax.set_xlim` so
     the grid stops where the labels start.
-    `dx` and `dy` offset the label from (x, y) in points; where the style
-    draws a frame on the right, a larger `dx` takes the label past it.
-    Keywords pass to
-    `ax.annotate` and override the defaults, the offset included: `xytext`
-    and `textcoords` replace `dx`, `dy` and the offset points.
+
+    `dx` and `dy` offset the label from (x, y) in points: 4 to the right
+    unless told. Under a style that draws a frame or tick marks on the right,
+    a label that would meet them there starts past them instead, with a
+    hairline leader when that takes it well off its point, as those of
+    `label_lines` do. A `dx` you give is kept, and `collisions` reports a
+    label the frame then runs through. Keywords pass to `ax.annotate` and
+    override the defaults, the offset included: `xytext` and `textcoords`
+    replace `dx`, `dy` and the offset points.
 
     Returns the label, in a one-element list.
     """
     fontsize = _text_size() if fontsize is None else fontsize
     _make_room(_whole_figure(ax))
+    framed = dx is None and not _styled() and not {'xytext', 'textcoords'} & kw.keys()
+    leader = framed and 'arrowprops' not in kw
+    # As that of `label_lines`, and standing off the point by what a dot takes.
+    drawn = {'arrowprops': {'arrowstyle': '-', 'color': color, 'lw': 0.6, 'alpha': 0.55, 'shrinkA': 0, 'shrinkB': 5,
+                            'relpos': (0, 0.5)}} if leader else {}
     ann = ax.annotate(text, xy=(x, y),
-                      **_merged({'xytext': (dx, dy),
+                      **drawn,
+                      **_merged({'xytext': (_LAST_GAP if dx is None else dx, dy),
                                  'textcoords': 'offset points',
                                  'color': color, 'fontsize': fontsize,
                                  'va': 'center', 'clip_on': False},
                                 kw, mpl.text.Text))
+    if leader:
+        ann.arrow_patch.set_visible(False)
+    if framed:
+        _defer(ax, partial(_place_last, ax=ax, ann=ann, leader=leader))
     return _Drawn([ann])
