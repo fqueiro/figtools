@@ -4,54 +4,71 @@ Each release lists first the changes that alter how a figure is drawn, so that a
 
 ## 0.15.0 (unreleased)
 
-A review of the package found figures that came out wrong without an error: data cut off, files showing the labels elsewhere than the check had passed them, axis labels printed over each other, a wrong slope, wrong names in the companion. They are fixed, and some figures change with them. `save` is also the one place a figure's values are now recorded: the Quarto hook, the store of displayed figures, the commands `render-digest` and `fig-check`, and `load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.
+Two reviews of the package found figures that came out wrong without an error: data cut off, labels printed over legends, steps and a second axis, files showing the labels elsewhere than the check had passed them, a wrong slope, wrong or missing names and values in the companion. They are fixed, and many figures change a little with them. `save` is also the one place a figure's values are now recorded: the Quarto hook, the store of displayed figures, the commands `render-digest` and `fig-check`, and `load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.
 
 ### Changes that alter figures
 
-- When just one line ends at the margin, `label_lines` now keeps its label inside the panel even if the line ends very near the top or bottom.
-- The files show the labels where the check passed them. Labels at the ends of lines, on rules and shaded periods, beside points and in a key were placed again while each file was written, and text measures a little differently in the PDF's renderer and at a PNG's resolution, so a label near its wrapping width could break otherwise there and move those around it, over a line or off the page.
-- `label_lines` ends the panel where the data end, not where the last labelled line does: a scatter, a band, a bar or an unlabelled line that runs further is no longer cut off. Panels sharing the x-axis end at the data of the longest, whichever is labelled first. The limits of an equal aspect stay. A point at 0 on a log axis, which is not drawn, no longer moves the end.
-- An axis goes on autoscaling after a helper has made room on it. A rule's or a shaded period's label, or names inside the panel, used to fix the limits, so a taller series drawn next, or in the next panel of a shared axis, was cut off. As in matplotlib alone, ticks that widen an axis past the data therefore go after everything plotted, shaded periods included.
-- The room made at the top for the name of a shaded period or a vertical rule over dense data is what the name takes. It was measured before the axis had scaled to the data, and could leave the axis many times as tall as they are. Room is also made over bars and markers, and enough of it on a log axis, where `save` refused the figure.
-- The gap between a line's end and its label holds when the x-range changes after `label_lines`, whose labels are now placed anew across the panel as well as up it: their column is set with `x`, not by moving them.
-- Labels in a subfigure are placed at every draw, as in a figure.
-- `dotplot` leaves rows with equal values in the order given.
+- The files show the labels where the check passed them. Labels were placed again while each file was written, and text measures a little differently in the PDF's renderer and at a PNG's resolution, so a label could move over a line or off the page.
+- `label_lines` ends the panel where the data end, not where the last labelled line does: a scatter, a band, a bar or an unlabelled line that runs further is no longer cut off. Panels sharing the x-axis end at the data of the longest. The limits of an equal aspect stay, a point at 0 on a log axis no longer moves the end, and with all data at a single x the limits are left alone.
+- The panel also ends past the whole of a marker at the end of the data, and the label starts 2 points past it. The last marker was cut in half on slides and in figures of several panels.
+- Names in the margin keep apart by half the height of each two neighbours, where the tallest used to set the distance for all. Beside a name broken onto two or three lines, the one-line names stay on their lines. A lone name stays inside the panel where its line ends close to the top or bottom (reported by ryurikoneko, fixed by MakaBaka67).
+- The gap between a line's end and its label holds when the x-range changes after `label_lines`, whose labels are placed anew across the panel as well as up it: their column is set with `x`, not by moving them.
+- Labels keep clear of lines as they are drawn. A stepped line is followed step by step, the gap of a missing value is free, and a line cut off by a limit ends at the panel's edge. A line that is switched off counts for nothing, and `label_lines` and `label_lines_inside` do not name it.
+- Labels keep clear of dots drawn with `plot`, `errorbar` and `pointrange`, as of a scatter's; of a legend and a boxed note such as 'N = 1,234'; of what a second axis draws in the same place; and of insets.
+- An axis goes on autoscaling after a helper has made room on it. A rule's or a shaded period's label, or names inside the panel, used to fix the limits, so a taller series drawn next was cut off. As in matplotlib alone, ticks that widen an axis past the data therefore go after everything plotted, shaded periods included.
+- The room made at the top for the name of a shaded period or a vertical rule is what the name takes, over bars and markers too, and on a log axis. It could leave the axis many times as tall as the data, or too little room, so that `save` refused the figure.
+- `shade` writes a period's name over the part of the period that shows, and inside the panel. The name of a forecast shaded past the data stood in the margin.
+- A name of three words with no room on one line is tried on two lines before three, in `label_lines_inside` and `label_area`. `label_area` puts a name beside a reference rule through the area where it has the room, and `label_lines_inside` reads a place given as a list, `[2004, 'below']`, as it reads the tuple.
+- An axis of whole numbers has whole ticks whatever draws them, bars and histograms included: sixteen bars over 2008–2023 read 2010, 2015, 2020 on a slide, not 2007.5, 2010.0, 2012.5. Panels sharing an axis take ticks that suit the data of all, and bars of shares beside a line at 1 no longer have 0 and 1 for their only ticks.
+- A figure's own title and axis labels (`fig.suptitle`, `fig.supxlabel`, `fig.supylabel`) are set at the base size, as a panel's are. They came out a fifth larger.
+- `pointrange` draws a column of dates against a date axis, and category names against theirs. It drew dates as counts of days or nanoseconds.
+- `pointrange`, `dotplot` and `band` leave out a value that a NumPy mask hides. They drew it.
+- Labels in a subfigure are placed at every draw, as in a figure. `dotplot` leaves rows with equal values in the order given. A figure whose axes box is placed by hand (`layout='none'`) keeps it when a script calls matplotlib's own `savefig` before `save`.
 
 ### What the check reports
 
 `save` refuses a figure for these where it wrote one before.
 
 - Tick labels, axis labels, titles and figure-level text printed over one another or over a label, as `'text/text'`: the years of an axis at a slide's size, the titles of neighbouring panels, the ticks of an inset or a secondary axis. Two texts are reported when their letters overlap, or when they stand on one line with less than half a space between them.
+- A label on a step of a line, on a dot drawn with `plot`, `errorbar` or `pointrange` (`'label/marker'`), on what a second axis draws in the same place, or under an inset.
+- The name of a shaded period wholly out of view, as `'label/area'`.
 - A fit whose axis was made logarithmic after it was drawn, as `'fit/scale'`.
 
-It no longer refuses one for text matplotlib does not draw, such as a note at a point outside the panel, nor for a secondary axis, whose tick labels were taken for one block of text. A line whose label was cleared is reported as unlabelled; with `set_label(None)` the check raised.
+It no longer refuses one for text matplotlib does not draw, for a secondary axis, or for a label in the gap of a line, beside a step, or over what is switched off or past the panel's edge.
 
 ### Errors where a figure was wrong
 
+- `label_lines` raises beside an axis that writes its scale in the right margin, as that of `twinx` does; for a labelled `axhline` or `axvline`, which `refline` draws and names; and for a line that ends where the axis has no place, such as at 0 on a log scale. `label_points` names the labels whose point is missing, where matplotlib stopped with an empty error.
 - `label_scatter` with `fit` or `note`, and `binscatter`'s fit, raise on an axis that is not linear, where the line drawn was the fit neither in levels nor in logs.
 - `dotplot` raises when an earlier call on the same y-axis has its rows in another order: the second call renamed the rows of the first.
-- `binscatter` raises when the controls determine x, or x is constant.
+- `binscatter` raises when the controls determine x, when x is constant, and on values a NumPy mask hides. `dotplot` and `binscatter` raise on dates, as `pointrange` and `band` do for dates on y.
 
 ### Values corrected
 
 - `binscatter` with controls gave a wrong slope and wrong bin means when a control was large in scale or a polynomial, such as a year and its square, from some 30,000 observations. The controls are now centred and scaled before they are partialled out.
-- In the companion: a rule inside a shaded period keeps its name, which went to the period, whose own was lost; series sharing a colour that several key entries have are left unnamed rather than all given the last entry's name; a band is named after the line it was drawn around; dates drawn by pandas' `.plot()` are the periods of its axis, not dates in 1970.
-- `save` failed on a rule or a shaded period named at a date or a category, and on error bars with a missing value. The companion now gives the date or the name, and NA for a bar that is missing or left out by `errorevery`. `shade` names a period between two categories, which raised, and puts the name in its middle on an axis pandas drew.
-- `save` kept a PDF as current when the code of a tick formatter, of a scale's function or of a function called on a change of limits had changed. A figure carrying code of your own is now written every time. One with categories on an axis is left as it is when current on Python 3.14 too.
+- A figure drawn while the digest is off, by `setup(digest=False)` or inside `with ft.style(digest=False)`, is saved without its values wherever that happens, unless `save` is told `digest=True`. Saved after the block, it had them all written. If such companions are tracked in git, look at what the earlier versions hold.
+- The companion no longer holds the values of points a scatter hides, masked in the data or with no value to be coloured by, nor of error bars and bars that were hidden or taken off.
+- In the companion, a series on an axis with named ticks is written by the names when each of its positions has one, and otherwise by position throughout: a share of 1 was recorded as 100 where it fell on a relabelled tick. A line `x ticks: 0 "North", 1 "Centre"` says which name stands where for grouped bars and heatmaps, whose names were nowhere.
+- In the companion, bars, points and intervals that differ in colour within a series are listed with each one's own, in a last column `colour`, or `colour value` for a scatter coloured by a variable. The whole series had the first one's colour, and the name of the key's entry in it.
+- In the companion, a rule inside a shaded period keeps its name, which went to the period, and a rule or a span named by `label=` or by a text beside it has that name; a band is named after the line it was drawn around; series sharing a colour that several key entries have are left unnamed rather than all given the last entry's.
+- In the companion, dates drawn by pandas' `.plot()` are the periods of its axis, not dates in 1970. Recession shading drawn by the height of the panel is a shaded span and not a band from 0 to 1. Bands drawn along y or in steps have the bounds they show, curves of one collection keep every point, and the reference row of a coefficient plot is no longer back to front. What is no band, line or point (hexagonal bins, arrows, a 3D panel) is listed as not digested.
+- `save` failed on a rule or a shaded period named at a date or a category, and on error bars with a missing value. `shade` names a period between two categories, which raised.
+- `save` kept a PDF as current when the code of a tick formatter, of a scale's function or of a function called on a change of limits had changed. A figure carrying code of your own is now written every time. A PNG cut short by a crash is written again.
 
 ### Other changes
 
+- `save` writes its files only once the figure has passed at every size, so a refusal leaves the earlier files and their companion as they were.
+- The companion also holds the insets, the figure's shared axis labels, source notes and legends, the label of a colour bar, the titles of subfigures and the label of a secondary axis. `help('figtools.digest')` describes the whole format.
 - `setup` no longer files the values of the figures a notebook displays under `~/.local/share/render-digests`, nor touches how a notebook displays them. A figure's values are kept when it is saved.
 - The post-render step `python -m figtools.digest post-render`, which wrote a rendered Quarto document's figures, tables and printed output as text, is gone, and the environment variable `FIGTOOLS_DIGEST_DIR` with it. `python -m figtools.digest` now exits with an error saying that it is not a command.
-- `fig-check` is gone, and the extra `figtools[check]` with it. `save` runs the same check at each size it writes, and `collisions(fig)` on any figure.
-- `render-digest` is gone. The companion is a text file, read as it is.
-- `save(..., retouch=True)` and `load`, which pickled a figure and reopened it, are gone.
-- `label_points` takes dates and category names.
+- `fig-check` is gone, and the extra `figtools[check]` with it. `save` runs the same check at each size it writes, and `collisions(fig)` on any figure. `render-digest` is gone: the companion is a text file, read as it is. `save(..., retouch=True)` and `load`, which pickled a figure and reopened it, are gone.
+- `label_points` and `label_scatter` take dates and category names.
 - The library is thirteen modules in place of one file. Functions, classes and warnings now come from modules such as `figtools._label_lines`; the public names and their signatures are as they were.
-- In `figtools.digest`, `describe(fig)` takes no `cap` and returns every point. `markdown`, `csv_rows` and the functions behind the commands are gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
+- In `figtools.digest`, `describe(fig)` takes no `cap`, returns every point, and has new keys for the entries above. `markdown`, `csv_rows` and the functions behind the commands are gone; `describe`, `companion`, `read_companion` and `find_companion` stay.
 - A cell run in a notebook kernel is placed in the `.py` or `.qmd` of the working directory that holds it, during a Quarto render too, where the document Quarto named used to be the only one searched. A cell that two files of the folder share gets no `source:` line.
-- `collisions` and `save` take a figure that has been closed, as a notebook closes each figure once it has shown it, and one made without pyplot. On matplotlib 3.11 they raised `this backend exposes no renderer`.
-- A figure whose axes box is placed by hand (`layout='none'`) keeps it when a script writes it with matplotlib's own `savefig` before `save`, as it does when a notebook displays it.
+- `collisions` and `save` work on a figure that has been closed, on one made without pyplot, and under matplotlib's `pdf`, `svg` and `ps` backends.
+- Zeros on a log axis, and many background lines under `label_lines_inside`, no longer make a figure slow to draw and save.
+- `python -m figtools readme` works on Python 3.15.
 
 ### Migrating from 0.14
 
@@ -60,10 +77,12 @@ It no longer refuses one for text matplotlib does not draw, such as a note at a 
 3. Replace a `fig-check` step by running the code: `save` raises on a figure whose labels collide. For a figure that is not saved, add `assert not ft.collisions(fig)`.
 4. Change `figtools[check]` to `figtools` in the project's dependencies.
 5. Delete `~/.local/share/render-digests` once nothing reads it.
-6. Where `save` now refuses a slide for text over text, show fewer ticks (`ax.set_xticks`), turn or shorten the labels, or write the paper version alone with `targets=('paper',)`.
-7. Drop `retouch=True` and `load`: rerun the code that draws the figure.
-8. Rerun the code behind any figure or `binscatter` result you pickled yourself: one pickled under an earlier version does not open.
-9. Code that gives `ft.PALETTE`, `ft.GREY`, `ft.TARGET_WIDTHS` or `ft.BASE_SIZE` a new value now raises. Change the first three in place, as in `ft.TARGET_WIDTHS['paper'] = 6.2`, or pass `widths=` to `save` and `base=` to `setup`.
+6. Where `save` now refuses a slide for text over text, show fewer ticks (`ax.set_xticks`), turn or shorten the labels, or write the paper version alone with `targets=('paper',)`: a figure refused at one size is written at none.
+7. Where `label_lines` now raises beside a second axis, name the lines with `label_lines_inside` or `key`, or hide that axis's numbers with `tick_params(labelright=False)`. Draw a labelled `axhline` or `axvline` with `refline`.
+8. Look at the ticks of bar charts and histograms, and set by hand any that should stand between whole numbers.
+9. Drop `retouch=True` and `load`: rerun the code that draws the figure. Do the same for any figure or `binscatter` result you pickled yourself: one pickled under an earlier version does not open.
+10. Code that gives `ft.PALETTE`, `ft.GREY`, `ft.TARGET_WIDTHS` or `ft.BASE_SIZE` a new value now raises. Change the first three in place, as in `ft.TARGET_WIDTHS['paper'] = 6.2`, or pass `widths=` to `save` and `base=` to `setup`.
+11. Companions of the figures under *Values corrected* change once. A program that reads them should allow for the new lines and columns, and code that looks for `'label/line'` in what `collisions` returns should look for `'label/marker'` where a series is markers alone.
 
 ## 0.14.0 (2026-12-30)
 

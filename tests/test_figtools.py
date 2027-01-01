@@ -2843,13 +2843,15 @@ def test_label_area_wraps_a_name_too_wide_for_its_area():
     ('wages', ['wages']), ('wages of\nmen and women', ['wages of\nmen and women']),
     ('growth in $y_t$ since', ['growth in $y_t$ since'])],
     ids=['three words', 'long ones', 'no narrower on three', 'two words', 'one', 'broken by hand', 'math'])
-@pytest.mark.filterwarnings('error')
 def test_a_name_is_set_whole_then_on_two_lines_then_on_three(name, ways):
     """Of three words or more, only the cut in three was tried."""
     ft.setup()
     fig, ax = plt.subplots()
     fig.canvas.draw()
-    found = _measure._wordings(fig.canvas.get_renderer(), ax.text(0, 0, ''), name)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        warnings.filterwarnings('ignore', message='.*deprecated')   # older matplotlibs' use of pyparsing
+        found = _measure._wordings(fig.canvas.get_renderer(), ax.text(0, 0, ''), name)
     assert [text for text, _, _ in found] == ways
     assert all(a[1] > b[1] and a[2] < b[2] for a, b in pairwise(found))   # narrower, and taller
     plt.close(fig)
@@ -3699,8 +3701,14 @@ def test_a_line_that_ends_where_a_log_axis_has_no_place_is_refused(last, nonposi
         else:
             ft.label_lines(ax)
             ax.set_yscale('log', nonpositive=nonpositive)
-            with pytest.raises(ValueError, match=says):
+            try:
                 fig.canvas.draw()
+            except ValueError as error:
+                assert re.search(says, str(error))
+            except StopIteration:   # older matplotlibs stop on the label's leader, before figtools is asked
+                assert nonpositive == 'mask' and last < 0 and matplotlib.__version_info__ < (3, 11)
+            else:
+                pytest.fail('drawn without an error')
         plt.close(fig)
     fig, ax = plt.subplots()   # a zero on the way, or at the other end, is no matter
     ax.plot([0, 1, 10, 100], [0, 1, 0, 3], label='a')
