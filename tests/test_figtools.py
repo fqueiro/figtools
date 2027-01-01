@@ -4792,6 +4792,215 @@ def test_a_legend_matplotlib_places_and_a_label_settle():
         plt.close(fig)
 
 
+# --- two axes in one place, and insets ------------------------------------------------
+
+def _two_scales(lay=None):
+    """A panel with a second one over it, each from 0 to 100 along x and its
+    own scale along y, set by hand."""
+    fig, ax = _hundred()
+    over = ax.twinx() if lay is None else lay(fig, ax)
+    over.set_xlim(0, 100)
+    over.set_ylim(0, 10 if lay is None else 100)
+    over.grid(False)
+    if lay is not None:
+        over.tick_params(labelleft=False, labelbottom=False)
+    return fig, ax, over
+
+
+@pytest.mark.parametrize('lay', [
+    None,
+    lambda fig, ax: ax.twiny(),
+    lambda fig, ax: fig.add_subplot(111, frameon=False),
+    lambda fig, ax: ax.inset_axes([0, 0, 1, 1], frameon=False)], ids=['twinx', 'twiny', 'laid by hand', 'whole inset'])
+@pytest.mark.parametrize('swap', [False, True], ids=['label below', 'label above'])
+def test_a_label_over_what_a_second_axis_draws_is_reported(lay, swap):
+    fig, ax, over = _two_scales(lay)
+    one, other = (over, ax) if swap else (ax, over)
+    unit = other.get_ylim()[1] / 100
+    other.plot([0, 100], [50 * unit, 50 * unit], label='prices')
+    other.plot([20], [20 * unit], 'o', ms=12)
+    other.bar([80], [30 * unit], width=20)
+    other.hlines([90 * unit], 0, 100)
+    for x, y, found in ((0.5, 0.5, {'label/line'}), (0.2, 0.2, {'label/marker'}), (0.7, 0.2, {'label/shape'}),
+                        (0.5, 0.9, {'label/line'}), (0.5, 0.7, set()), (0.8, 0.15, set())):
+        note = one.text(x, y, 'a note', transform=one.transAxes, ha='center', va='center')
+        assert _kinds(fig) == found, (x, y)
+        note.remove()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('name', ['key', 'rule', 'vertical rule', 'points', 'area', 'ends'])
+def test_the_placers_keep_off_what_a_second_axis_draws(name):
+    fig, ax, over = _two_scales()
+    over.tick_params(labelright=False)
+    x = np.arange(0, 101, 5)
+    ax.plot(x[:13] if name == 'ends' else x, 10 + 0 * (x[:13] if name == 'ends' else x), label='wages')
+    draw = {'key': (lambda: ft.key(ax, [('wages', 'C0'), ('prices', 'C1')]), [0, 30], [9, 9]),
+            'rule': (lambda: ft.refline(ax, 60, 'the target'), [0, 30], [6.3, 6.3]),
+            'vertical rule': (lambda: ft.refline(ax, 50, 'reform', axis='x'), [50, 70], [9.4, 9.4]),
+            'points': (lambda: ft.label_points(ax, [50], [50], ['Portugal']), [51, 80], [5, 5]),
+            'area': (lambda: ft.label_area(ax, ax.fill_between(x, 30, 70, color='0.9', lw=0), 'an area'),
+                     [0, 100], [5, 5]),
+            'ends': (lambda: ft.label_lines(ax), [62, 100], [1, 1])}
+    place, xs, ys = draw[name]
+    line, = over.plot(xs, ys, color='C1', label='prices')
+    place()
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.6)
+        assert ft.collisions(fig) == []
+        before = _where(fig)
+        ink = _measure._densify(line.get_transform().transform(line.get_xydata()), 1.0)
+        assert not any(_measure._crosses(matplotlib.transforms.Bbox(np.reshape(b, (2, 2))), ink) for b in before)
+        fig.canvas.draw()
+        np.testing.assert_allclose(_where(fig), before, atol=0.5)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('place', [ft.label_lines, ft.label_lines_inside])
+@pytest.mark.parametrize('first', [0, 1])
+def test_two_sets_of_names_on_two_scales_settle_clear_of_each_other(place, first):
+    """Were the names of each axes to dodge the other's, they would move at
+    every draw; the second set dodges the first."""
+    ft.setup()
+    x = np.arange(2000, 2021)
+    for seed in range(3):
+        r = np.random.default_rng(seed)
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        over = ax.twinx()
+        over.tick_params(labelright=False)
+        over.grid(False)
+        ax.plot(x, np.linspace(1, 5, 21) + r.normal(0, 0.1, 21), label='wages')
+        ax.plot(x, np.linspace(4, 1, 21) + r.normal(0, 0.1, 21), label='hours')
+        over.plot(x, np.linspace(r.uniform(10, 40), 50, 21), color='C2', label='prices')
+        ax.set_ylim(0, 6)
+        over.set_ylim(0, 60)   # both 'wages' and 'prices' end at five sixths of the panel
+        for axes in (ax, over)[::1 if first == 0 else -1]:
+            place(axes)
+        for width in (5.9, 4.1, 5.9):
+            fig.set_size_inches(width, width * 0.6)
+            found = ft.collisions(fig)
+            assert {kind for _, kind, _ in found} <= {'label/place'}   # said, and not silent
+            before = _where(fig)
+            for _ in range(2):
+                fig.canvas.draw()
+                np.testing.assert_allclose(_where(fig), before, atol=0.5)
+        assert found == [] or place is ft.label_lines_inside
+        plt.close(fig)
+
+
+def test_room_for_a_label_is_not_looked_for_above_a_second_axis():
+    """Raising one axis leaves the other's line where it is."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    ax.plot([2000, 2020], [0, 1])
+    over = ax.twinx()
+    over.plot([2000, 2020], [9, 9], color='C1')
+    over.set_ylim(0, 9.5)
+    top = ax.get_ylim()[1]
+    ft.shade(ax, 2002, 2006, 'crisis')
+    fig.canvas.draw()
+    assert ax.get_ylim()[1] == top
+    plt.close(fig)
+
+
+def test_the_ends_are_refused_where_an_axis_on_the_right_writes():
+    ft.setup()
+
+    def draw(**kw):
+        fig, ax = plt.subplots(figsize=(5.9, 3.6))
+        ax.plot([2000, 2020], [1, 2], label='wages')
+        over = ax.twinx()
+        over.plot([2000, 2020], [40, 20], color='C1', label='prices', **kw)
+        return fig, ax, over
+
+    for k in (1, 2):   # whichever of the two is labelled
+        made = draw()
+        with pytest.raises(ValueError, match=r'writes in the right margin .*labelright=False'):
+            ft.label_lines(made[k])
+        assert made[k].texts[:] == []
+        plt.close(made[0])
+    fig, ax, over = draw()
+    over.tick_params(labelright=False)
+    ft.label_lines(ax)
+    ft.label_lines(over)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    fig, ax, over = draw()
+    ft.label_lines(ax, x=2022)   # past the numbers of the second axis
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    fig, ax, over = draw()
+    ax.set_xlim(2000, 2026)      # before it
+    ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    fig, ax = plt.subplots()
+    ax.plot([2000, 2020], [1, 2], label='wages')
+    ax.yaxis.tick_right()
+    with pytest.raises(ValueError, match='right margin'):
+        ft.label_lines(ax)
+    plt.close(fig)
+
+
+def test_panels_beside_each_other_are_not_in_one_place():
+    """Two subfigures give their axes the same position, each in its own."""
+    ft.setup()
+    fig = plt.figure(figsize=(5.9, 3))
+    axes = [sub.subplots() for sub in fig.subfigures(1, 2)]
+    for ax in axes:
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+    axes[0].plot([0, 1], [0.5, 0.5])
+    _note(axes[1], 0.5, 0.5)
+    assert ft.collisions(fig) == []
+    assert _measure._same_place(axes[0]) == [axes[0]]
+    plt.close(fig)
+    fig, grid = plt.subplots(2, 2, gridspec_kw={'hspace': 0, 'wspace': 0}, layout='none')
+    r = fig.canvas.get_renderer()
+    assert all(_measure._Panel(ax, r).insets == [] and len(_measure._Panel(ax, r).axes) == 1 for ax in grid.flat)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('lay', [
+    lambda fig, ax: ax.inset_axes([0.05, 0.55, 0.4, 0.4]),
+    lambda fig, ax: fig.add_axes([0.16, 0.55, 0.3, 0.3])], ids=['inset_axes', 'laid by hand'])
+def test_a_label_hidden_under_an_inset_is_reported_and_the_placers_keep_off_it(lay):
+    ft.setup()
+    fig = plt.figure(figsize=(5.9, 3.6), layout='none')
+    ax = fig.add_axes([0.1, 0.12, 0.85, 0.83])
+    ax.plot([0, 100], [5, 10], label='wages')
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 100)
+    small = lay(fig, ax)
+    small.plot([0, 1], [0, 1], label='small')
+    note = _note(ax, 25, 75, 'hidden')
+    assert ft.collisions(fig) == [(0, 'label/shape', "'hidden' under an inset")]
+    small.set_frame_on(False)   # with no background it hides nothing
+    assert ft.collisions(fig) == []
+    small.set_frame_on(True)
+    note.remove()
+    entries = ft.key(ax, [('wages', 'C0'), ('prices', 'C1')])
+    ft.refline(ax, 70, 'the target')
+    ft.label_points(ax, [47], [85], ['a point beside it'])
+    ft.label_area(ax, ax.fill_between([0, 100], 20, 99, color='0.95', lw=0, zorder=0), 'an area')
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.6)
+        assert ft.collisions(fig) == []
+    assert entries[0].get_ha() == 'right'
+    plt.close(fig)
+
+
+def test_the_labels_of_an_inset_are_checked_against_its_own_lines():
+    fig, axes = plt.subplots(1, 2, figsize=(5.9, 3.6))
+    small = axes[1].inset_axes([0.3, 0.3, 0.6, 0.6])
+    small.plot([0, 1], [0, 1], label='small')
+    small.text(0.5, 0.5, 'on the line', ha='center', va='center')
+    assert (1, 'label/line', "'on the line' over the 'small' line") in ft.collisions(fig)
+    axes[1].set_visible(False)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
 # --- fits ---------------------------------------------------------------------
 
 @pytest.mark.parametrize('controls', ['year and its square', 'euros'])

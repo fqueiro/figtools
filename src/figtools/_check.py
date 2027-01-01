@@ -12,13 +12,14 @@ from matplotlib.transforms import Bbox
 
 from ._engine import _draw_quietly, _renderer
 from ._measure import (
+    _and_insets,
     _away,
     _axis_texts,
     _crosses,
     _holds,
     _joined,
-    _left_axis_texts,
     _letter_boxes,
+    _margin_texts,
     _meets,
     _name,
     _pad_box,
@@ -171,10 +172,10 @@ def _overprinted(fig, renderer, panels):
     # the y-axis with the labels that share its margin.
     inside, margin = {}, {}
     for n, panel in enumerate(panels):
-        for t in chain(panel.ax.texts, *panel.packed):
+        for t in chain(panel.ax.texts, *(texts for texts, _ in panel.packed)):
             inside[id(t)] = n
         if any(getattr(t, '_figtools_left', False) for t in panel.ax.texts):
-            margin |= {id(t): n for t in _left_axis_texts(panel.ax)}
+            margin |= {id(t): n for t in _margin_texts(panel.ax, 'left')}
     piece = {id(t): id(a) for _, _, artists in _text_holders(fig)
              for a, ts in _text_blocks(artists) for t in ts}
     size = np.array([renderer.points_to_pixels(t.get_fontsize()) for _, t in drawn])
@@ -255,7 +256,7 @@ def _labels(panel):
                           _letter_boxes(t, panel.renderer, panel.inv)
                           if getattr(t, '_figtools_beside', False) else None))
     return out + [_Label(' '.join(_words(t) for t in texts), box)
-                  for texts, box in zip(panel.packed, panel.packed_boxes())]
+                  for texts, box in panel.packed]
 
 
 def _bent_fits(ax):
@@ -279,7 +280,7 @@ def _over_labels(labels, panel, pad):
     # Labels at the lines' starts share the left margin with the y-axis,
     # which other labels have no cause to reach.
     left = [b for b in labels if getattr(b.artist, '_figtools_left', False)]
-    for t in _left_axis_texts(panel.ax) if left else ():
+    for t in _margin_texts(panel.ax, 'left') if left else ():
         box = panel.box(t)
         for b in left:
             if _pad_box(b.box, pad).overlaps(box):
@@ -315,6 +316,15 @@ def _over_lines(labels, panel, pad):
             if _crosses(_pad_box(b.box, pad), away) and (
                     b.letters is None or any(_crosses(_pad_box(c, pad), away) for c in b.letters)):
                 yield 'label/line', f'{b.text!r} over the {name!r} line'
+
+
+def _under_insets(labels, panel, pad):
+    """Each label that an axes drawn over the panel hides, in part or whole.
+    Names that are the marks themselves may be hidden as the data are."""
+    for box in [ax.bbox.transformed(panel.inv) for ax in panel.insets]:
+        for b in labels:
+            if not b.mark and _pad_box(b.box, pad).overlaps(box):
+                yield 'label/shape', f'{b.text!r} under an inset'
 
 
 def _reaches(box, boxes):
@@ -387,6 +397,14 @@ def collisions(fig, pad=0.004):
     measured at their drawn size, with the same allowance near a label's own
     anchor as lines.
 
+    Axes drawn in one place, such as a panel and the second scale `twinx`
+    lays over it, are read together: a label in either is measured against
+    what both draw. An inset (`inset_axes`, or axes laid over a part of the
+    panel by hand) hides what its background covers, so a label of the panel
+    that reaches under it is reported, as a 'label/shape'; the inset's own
+    labels are checked like a panel's, under the number of the panel that
+    holds it.
+
     Tick labels, axis labels, titles and figure-level text are measured
     against one another and against the labels, in the panel or across
     panels: at a slide's size the years of an axis run together, and so do
@@ -430,11 +448,12 @@ def collisions(fig, pad=0.004):
     if r is None:
         raise RuntimeError('collisions: this backend exposes no renderer')
 
-    panels = [_Panel(ax, r) for ax in fig.axes]
-    found = [*_off_the_edge(fig, r), *_overprinted(fig, r, panels)]
-    for n, panel in enumerate(panels):
+    panels = [(n, _Panel(a, r)) for n, ax in enumerate(fig.axes) for a in _and_insets([ax])]
+    found = [*_off_the_edge(fig, r), *_overprinted(fig, r, [panel for _, panel in panels])]
+    for n, panel in panels:
         labels = _labels(panel)
         for report in (_bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
-                       _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad)):
+                       _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
+                       _under_insets(labels, panel, pad)):
             found += [(n, *problem) for problem in report]
     return found

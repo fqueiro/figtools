@@ -47,13 +47,16 @@ def _headroom(panel, box, want):
     Only used where a label that must sit at a fixed x has no clear height
     left to occupy: the alternative is printing it over a line. The data are
     the curves in the label's column, and then any bar, area or marker the
-    label would still stand on above them. A top set by hand stays, and the
+    label would still stand on above them: those of these axes alone, since
+    the limit moves none of a second axis's. A top set by hand stays, and the
     label stays on the data for `collisions` to report. Returns whether the
     limit moved.
     """
     ax = panel.ax
     if not _may_move(ax, 'y'):
         return False
+    if len(panel.axes) > 1:
+        panel = _Panel(ax, panel.renderer, alone=True)
 
     def height(points):
         inside = (points[:, 0] >= box.x0 - 0.01) & (points[:, 0] <= box.x1 + 0.01)

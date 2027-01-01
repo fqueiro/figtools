@@ -26,6 +26,7 @@ from ._measure import (
     _Panel,
     _plotted_lines,
     _refuse_alike,
+    _same_place,
     _settled_texts,
     _stroke,
     _to_axes,
@@ -146,6 +147,9 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
         if not np.isfinite(np.asarray(ln.get_xydata(), float)).all(axis=1).any():
             raise ValueError(f'label_lines_inside: series {ln.get_label()!r} is empty')
     places = _places(ax, lines, at)
+    # The names written before on the axes in the same place, if any, which
+    # stay where they are: were each to dodge the other's, they would never settle.
+    earlier = [t for a in _same_place(ax) for t in a.texts if getattr(t, '_figtools_beside', False)]
     names = []
     for ln, text in zip(lines, words):
         # In fractions of the panel, where the placement works. Kept out of
@@ -158,7 +162,7 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
         name._figtools_inside = True    # belongs in the panel (`collisions`)
         name._figtools_astray = None    # why it has no acceptable place, if so
         names.append(name)
-    _defer(ax, partial(_place_beside, ax=ax, names=names, lines=lines, places=places))
+    _defer(ax, partial(_place_beside, ax=ax, names=names, lines=lines, places=places, earlier=earlier))
     return _Drawn(names)
 
 
@@ -291,7 +295,7 @@ class _Spots(NamedTuple):
     astray: str | None   # why none is acceptable, when none is
 
 
-def _ground(renderer, ax, lines, size, spare):
+def _ground(renderer, ax, lines, earlier, size, spare):
     """The `_Ground` of a panel, its own names left out."""
     scale = 1 / renderer.points_to_pixels(1.0)
     extent = ax.get_window_extent(renderer)
@@ -339,9 +343,8 @@ def _ground(renderer, ax, lines, size, spare):
         return inside[at[:, 1], at[:, 0]].mean()
 
     band = {}
-    for c in ax.collections:
-        if (not isinstance(c, mpl.collections.PolyCollection) or not c.get_visible()
-                or not len(c.get_facecolor())):
+    for c in panel.shown('collections'):
+        if not isinstance(c, mpl.collections.PolyCollection) or not len(c.get_facecolor()):
             continue
         alike = [k for k, ln in every.items()
                  if np.allclose(mpl.colors.to_rgb(ln.get_color()), c.get_facecolor()[0][:3])]
@@ -362,19 +365,21 @@ def _ground(renderer, ax, lines, size, spare):
     for _, inside in band.values():
         tint = np.where(inside, 3.0, tint)
     spans = [inv.transform_path(pa.get_transform().transform_path(pa.get_path()))
-             for pa in ax.patches if pa.get_visible() and _is_span(pa, ax)]
+             for pa in panel.shown('patches') if _is_span(pa, pa.axes)]
     for path in spans:
         tint = np.maximum(tint, 3.0 * filled(path))
 
-    texts = [b.extents for b in panel.taken(t for t in _settled_texts(ax) if t.get_text().strip())]
+    texts = [b.extents for b in panel.taken(t for t in [*_settled_texts(ax), *earlier]
+                                            if t.get_text().strip())]
     shapes = grid([c for solid in panel.shapes for c in outline(solid.outline)])
     # The lines, with their markers, are kept clear of by their distance to
     # the letters.
     marks = shapes | grid(panel.strokes, [*texts, *panel.marker_boxes(line=False)[0]])
     ruled = grid(panel.rules + [c for path in spans for c in outline(path)]
-                 + [_curve(ax, ln) for ln in ax.get_lines()
+                 + [_curve(ax, ln) for ln in panel.shown('lines')
                     if getattr(ln, '_figtools_refcurve', False)],
-                 [b.extents for b in panel.boxes(t for t in _axis_texts(ax) if t.get_text().strip())])
+                 [b.extents for b in panel.boxes(t for a in panel.axes for t in _axis_texts(a)
+                                                 if t.get_text().strip())])
     # The check's own padding and a little over, for text that another
     # renderer draws a hair wider.
     pad = 0.004 * w + 0.5, 0.004 * h + 0.5
@@ -566,9 +571,10 @@ def _assign(spots, goal):
     return best
 
 
-def _place_beside(renderer, ax, names, lines, places):
-    """Put each line's name beside its line (`label_lines_inside`); return
-    whether a name moved or the panel's limits did.
+def _place_beside(renderer, ax, names, lines, places, earlier):
+    """Put each line's name beside its line (`label_lines_inside`), clear of
+    the `earlier` names of the axes in the same place; return whether a name
+    moved or the panel's limits did.
 
     Everything is measured in points from the panel's lower left corner, so
     the check's render and the files' find the same places.
@@ -586,7 +592,7 @@ def _place_beside(renderer, ax, names, lines, places):
     if size_then != inches or lost:
         times = 0
     spare = int(np.ceil((2.5 + _NAME_GAP_MOST) * size)) if _may_move(ax, 'y') and times < 2 else 0
-    ground = _ground(renderer, ax, lines, size, spare)
+    ground = _ground(renderer, ax, lines, earlier, size, spare)
     w, h = ground.w, ground.h
 
     spots = {}   # by name; a line that shows nowhere has none

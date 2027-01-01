@@ -13,12 +13,13 @@ from ._measure import (
     _hits,
     _holds,
     _in_data,
-    _left_axis_texts,
+    _margin_texts,
     _name,
     _offsets,
     _Panel,
     _plotted_lines,
     _refuse_alike,
+    _same_place,
     _settled_texts,
     _to_axes,
     _to_data,
@@ -446,6 +447,11 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         ft.label_lines(ax, texts=first, side='left')
         ft.label_lines(ax, texts=last)
 
+    A second axis that writes its scale in the right margin (`twinx`) leaves
+    the labels no room there, so the call is an error, unless `x` or a limit
+    set by hand puts them elsewhere. Of two axes laid over each other, each
+    can be labelled: the labels written second keep clear of the first.
+
     The left margin is the y-axis's, whose tick labels the values stand in
     for, so while the y-axis writes anything there the call is an error;
     hide the tick labels with `ax.tick_params(labelleft=False)`, which keeps
@@ -509,11 +515,13 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         ends.append((xd[j], yd[j]))
 
     # Said before anything is drawn. Limits set by hand may leave the labels
-    # room inside the panel, so there it is left for `collisions` to see.
-    if side == 'left' and _may_move(ax, 'x'):
-        taken = [' '.join(t.get_text().split()) for t in _left_axis_texts(ax)]
-        if taken:
-            shown = ', '.join(repr(t) for t in taken[:3]) + (', ...' if len(taken) > 3 else '')
+    # room inside the panel, and `x` may take them past the axis, so there it
+    # is left for `collisions` to see.
+    taken = ([' '.join(t.get_text().split()) for a in _same_place(ax) for t in _margin_texts(a, side)]
+             if _may_move(ax, 'x') and (x is None or side == 'left') else [])
+    if taken:
+        shown = ', '.join(repr(t) for t in taken[:3]) + (', ...' if len(taken) > 3 else '')
+        if side == 'left':
             raise ValueError(
                 f'label_lines: the y-axis writes in the left margin ({shown}), where '
                 "side='left' puts its labels. Hide the tick labels, which values at "
@@ -521,6 +529,12 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
                 'with ax.set_yticks([]) to drop the grid too, and leave out '
                 'ax.set_ylabel; or keep the axis and make room for the labels between '
                 'it and the lines with ax.set_xlim(left=...)')
+        raise ValueError(
+            f'label_lines: a y-axis writes in the right margin ({shown}), where the '
+            'labels go. Name the lines in the panel, with label_lines_inside or key; '
+            'hide what the axis on the right writes, with '
+            'tick_params(labelright=False) on its axes; or write the labels before the '
+            'axis, in room made with ax.set_xlim(right=...), or past it, at x=')
 
     _hold_ticks(ax, side)
     _end_panel(ax, side)

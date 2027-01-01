@@ -55,17 +55,38 @@ def _from_data(transform, ax):
         start is ax.transData for start, _ in transform._iter_break_from_left_to_right())
 
 
+def _and_insets(axes):
+    """Those of the axes that are shown, and the axes drawn inside them
+    (`inset_axes`). A secondary axis is another scale of its axes, and none
+    itself."""
+    shown = [ax for ax in axes if ax.get_visible()]
+    for ax in shown:
+        shown += [a for a in ax.child_axes if a.get_visible() and isinstance(a, mpl.axes.Axes)]
+    return shown
+
+
+def _same_place(ax):
+    """The axes drawn where `ax` is, itself first: the one `twinx` lays over
+    it for a second scale, or one laid there by hand. A label in any of them
+    stands on what they all show."""
+    here = ax.bbox.extents
+    return [ax, *(a for a in _and_insets(ax.figure.figure.axes)
+                  if a is not ax and np.abs(a.bbox.extents - here).max() < 0.5)]
+
+
 def _settled_texts(ax):
-    """The texts on `ax` that a label being placed keeps clear of: all but
-    the names `label_lines_inside` wrote.
+    """The texts on `ax`, and on the axes in the same place, that a label
+    being placed keeps clear of: all but the names `label_lines_inside` wrote.
 
     Those have the whole length of their line to choose from, where a rule's
     label, an area's name or a margin label has a few spots, so they are the
     ones that give way: they dodge every other text, and no other text
     dodges them. Were both to dodge, the two would chase each other from
-    one draw to the next.
+    one draw to the next. So would the labels of two axes in one place: a
+    helper takes this list when it is called, and its labels keep clear of
+    those written before them alone.
     """
-    return [t for t in ax.texts if not getattr(t, '_figtools_beside', False)]
+    return [t for a in _same_place(ax) for t in a.texts if not getattr(t, '_figtools_beside', False)]
 
 
 def _to_axes(ax, pts):
@@ -245,15 +266,16 @@ class _Dots(NamedTuple):
 
 class _Panel:
     """What a drawn panel holds that a label may have to keep clear of, in
-    fractions of the panel.
+    fractions of the panel: what its axes draw, and what the others in the
+    same place do (`_same_place`), unless it is to be read `alone`.
 
     Each kind of thing has one reading, for every placer and for the check.
     Which kinds a label heeds is each caller's to name, so a kind added here
     protects a label only once its placer asks for it:
 
       - all of them, and the check, heed `curves`, `shapes`, the markers,
-        and what `taken` gives the placers: the texts they name and the
-        `packed` ones, such as a legend;
+        the `insets`, and what `taken` gives the placers: the texts they name
+        and the `packed` ones, such as a legend;
       - `rules` by `key` and `label_lines_inside`, as a short label may cross
         one;
       - `layers` by `label_area`, and by the check for an area's name.
@@ -264,9 +286,17 @@ class _Panel:
     one check, not the next draw.
     """
 
-    def __init__(self, ax, renderer):
+    def __init__(self, ax, renderer, alone=False):
         self.ax, self.renderer = ax, renderer
+        self.axes = [ax] if alone else _same_place(ax)
         self.inv = ax.transAxes.inverted()
+        for a in self.axes[1:]:   # has matplotlib apply an autoscale it has pending
+            a.get_xlim(), a.get_ylim()
+
+    def shown(self, kind):
+        """The artists of one `kind` ('lines', 'collections', 'patches') that
+        are not switched off."""
+        return [a for ax in self.axes for a in getattr(ax, kind) if a.get_visible()]
 
     def box(self, text, to=None):
         """The extent of a text (`_box`), in fractions of the panel or, with
@@ -279,26 +309,45 @@ class _Panel:
 
     def taken(self, texts, to=None):
         """The extents of what a label being placed may not stand on at all:
-        those of the texts that are visible, and each legend or boxed note."""
-        return self.boxes(texts, to) + self.packed_boxes(to)
+        those of the texts that are visible, each legend or boxed note, and
+        each inset with its tick labels."""
+        packed = [t for ax in self.axes for _, t in _text_blocks(ax.get_children())]
+        return (self.boxes(texts, to) + [self._around(t, to) for t in packed]
+                + [ax.get_tightbbox(self.renderer).transformed(self.inv if to is None else to)
+                   for ax in self.insets])
 
     @cached_property
     def packed(self):
-        """The texts of each box that packs some: a legend, an
-        `AnchoredText`, a key assembled from offset boxes. What the helper
-        `key` writes are texts of the axes like any other."""
-        return [texts for _, texts in _text_blocks(self.ax.get_children())]
+        """The texts of each box of these axes that packs some, and the
+        extent of the box: a legend, an `AnchoredText`, a key assembled from
+        offset boxes. What the helper `key` writes are texts of the axes like
+        any other."""
+        return [(texts, self._around(texts)) for _, texts in _text_blocks(self.ax.get_children())]
 
-    def packed_boxes(self, to=None):
-        """The extent of each of the `packed` boxes, by the texts in it."""
-        return [Bbox.union([mpl.text.Text.get_window_extent(t, self.renderer) for t in texts]
-                           ).transformed(self.inv if to is None else to) for texts in self.packed]
+    def _around(self, texts, to=None):
+        """The extent of several texts together."""
+        return Bbox.union([mpl.text.Text.get_window_extent(t, self.renderer) for t in texts]
+                          ).transformed(self.inv if to is None else to)
+
+    @cached_property
+    def insets(self):
+        """The axes drawn over a part of the panel, in it (`inset_axes`) or
+        laid on it by hand, whose background hides what it covers."""
+        every = self.ax.figure.figure.axes
+        over = [a for ax in self.axes for a in ax.child_axes if isinstance(a, mpl.axes.Axes)]
+        if self.ax in every:
+            rank = {ax: (ax.get_zorder(), k) for k, ax in enumerate(every)}
+            over += [a for a in every if rank[a] > rank[self.ax] and a not in self.axes
+                     and (np.minimum(a.bbox.max, self.ax.bbox.max)
+                          - np.maximum(a.bbox.min, self.ax.bbox.min) > 1).all()]
+        return [a for a in over if a.get_visible() and a not in self.axes and a.axison and a.get_frame_on()
+                and a.patch.get_visible() and a.patch.get_facecolor()[3] > 0]
 
     @cached_property
     def lines(self):
         """Every line drawn in data space (`_data_lines`) and not switched
         off, with its path."""
-        return [(ln, _curve(self.ax, ln)) for ln in _data_lines(self.ax) if ln.get_visible()]
+        return [(ln, _curve(self.ax, ln)) for ax in self.axes for ln in _data_lines(ax) if ln.get_visible()]
 
     @cached_property
     def curves(self):
@@ -314,15 +363,13 @@ class _Panel:
         but live in `ax.collections`, where a reader of lines does not see
         them. Those not in the units of the data along both axes are `rules`."""
         out = []
-        for coll in self.ax.collections:
-            if not coll.get_visible():
-                continue
+        for coll in self.shown('collections'):
             if isinstance(coll, mpl.contour.ContourSet) and not coll.filled:
                 # One path per level, each holding the level's separate pieces.
                 tr, within = coll.get_transform(), _shown_within(coll, self.ax)
                 out += [_densify(self.inv.transform(piece), within=within) for path in coll.get_paths()
                         for piece in tr.transform_path(path).to_polygons(closed_only=False)]
-            elif isinstance(coll, mpl.collections.LineCollection) and _from_data(coll.get_transform(), self.ax):
+            elif isinstance(coll, mpl.collections.LineCollection) and _from_data(coll.get_transform(), coll.axes):
                 out += self._each_stroke(coll)
         return [path for path in out if len(path)]
 
@@ -337,11 +384,10 @@ class _Panel:
         axis or none: reference rules (`axhline`, `axvline`, `axline`), and
         strokes from edge to edge, as `vlines` draws them when told to measure
         their ends by the panel (`transform=ax.get_xaxis_transform()`)."""
-        out = [_curve(self.ax, ln) for ln in self.ax.get_lines()
-               if ln.get_visible() and not _from_data(ln.get_transform(), self.ax)]
-        for coll in self.ax.collections:
-            if (isinstance(coll, mpl.collections.LineCollection) and coll.get_visible()
-                    and not _from_data(coll.get_transform(), self.ax)):
+        out = [_curve(self.ax, ln) for ln in self.shown('lines') if not _from_data(ln.get_transform(), ln.axes)]
+        for coll in self.shown('collections'):
+            if (isinstance(coll, mpl.collections.LineCollection)
+                    and not _from_data(coll.get_transform(), coll.axes)):
                 out += self._each_stroke(coll)
         return [path for path in out if len(path)]
 
@@ -356,16 +402,16 @@ class _Panel:
         `layers` of filled contours.
         """
         out = []
-        for pa in self.ax.patches:
-            if pa.get_visible() and not _is_span(pa, self.ax):
+        for pa in self.shown('patches'):
+            if not _is_span(pa, pa.axes):
                 path = pa.get_transform().transform_path(pa.get_path())
                 out.append(_Shape(_name(pa) if _name(pa) != 'unlabelled' else type(pa).__name__,
                                   pa.get_clip_on(), self.inv.transform_path(path),
                                   isinstance(pa, mpl.patches.FancyArrowPatch)))
-        for coll in self.ax.collections:
+        for coll in self.shown('collections'):
             if isinstance(coll, mpl.contour.ContourSet):
                 continue
-            if (not coll.get_visible() or len(coll.get_offsets()) > 1
+            if (len(coll.get_offsets()) > 1
                     or not isinstance(coll, (mpl.collections.PolyCollection,
                                              mpl.collections.PatchCollection))):
                 continue
@@ -386,8 +432,8 @@ class _Panel:
         line's number could not sit anywhere at all.
         """
         out = []
-        for coll in self.ax.collections:
-            if isinstance(coll, mpl.contour.ContourSet) and coll.filled and coll.get_visible():
+        for coll in self.shown('collections'):
+            if isinstance(coll, mpl.contour.ContourSet) and coll.filled:
                 tr = coll.get_transform()
                 out += [_Shape(f'contour layer {i + 1}', coll.get_clip_on(),
                                self.inv.transform_path(tr.transform_path(p)))
@@ -405,8 +451,8 @@ class _Panel:
         the square root of that in points, so a large dot is measured large.
         """
         unit, out = self.ax.figure.dpi / 72, []
-        for coll in self.ax.collections:
-            if not isinstance(coll, mpl.collections.PathCollection) or not coll.get_visible():
+        for coll in self.shown('collections'):
+            if not isinstance(coll, mpl.collections.PathCollection):
                 continue
             off = _offsets(coll)
             if off.size == 0:
@@ -418,8 +464,8 @@ class _Panel:
             scale = (np.sqrt(sizes[k % len(sizes)]) * unit if len(sizes)
                      else np.ones(len(off)))[:, None]
             out.append(self._dots(coll, coll.get_offset_transform().transform(off), ext[k % len(ext)] * scale))
-        for ln in self.ax.get_lines():
-            if (ln.get_visible() and _marked(ln) and _from_data(ln.get_transform(), self.ax)
+        for ln in self.shown('lines'):
+            if (_marked(ln) and _from_data(ln.get_transform(), ln.axes)
                     and not getattr(ln, '_figtools_refcurve', False)):
                 out.append(self._dots(ln, ln.get_transform().transform(_marks(ln)), _marker_reach(ln) * unit))
         return out
@@ -603,19 +649,21 @@ def _x_at(ax, frac):
         ax.transAxes.transform((frac, 0.0)))[0])
 
 
-def _left_axis_texts(ax):
-    """What the y-axis writes in the left margin: its tick labels in view,
-    its label and its offset text, those with something to show."""
+def _margin_texts(ax, side):
+    """What the y-axis writes in the margin on one `side`, 'left' or 'right':
+    its tick labels in view, its label and its offset text, those with
+    something to show."""
     axis = ax.yaxis
     if not ax.axison or not axis.get_visible():
         return []
     axis.get_majorticklabels()   # matplotlib writes the ticks' texts on asking
     lo, hi = sorted(axis.get_view_interval())
-    texts = [tick.label1 for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]
+    texts = [tick.label1 if side == 'left' else tick.label2
+             for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]
              if tick.get_visible() and lo <= tick.get_loc() <= hi]
-    if axis.get_label_position() == 'left':
+    if axis.get_label_position() == side:
         texts.append(axis.label)
-    if axis.get_offset_text().get_ha() == 'left':
+    if axis.get_offset_text().get_ha() == side:
         texts.append(axis.get_offset_text())
     return [t for t in texts if t.get_visible() and t.get_text().strip()]
 
