@@ -2,7 +2,7 @@
 
 Each release lists first the changes that alter how a figure is drawn, so that a project can tell whether upgrading will change its figures, and then the steps to upgrade.
 
-## 0.15.0 (unreleased)
+## 0.15.0 (2027-01-01)
 
 Two reviews of the package found figures that came out wrong without an error: data cut off, labels printed over legends, steps and a second axis, files showing the labels elsewhere than the check had passed them, a wrong slope, wrong or missing names and values in the companion. They are fixed, and many figures change a little with them. `save` is also the one place a figure's values are now recorded: the Quarto hook, the store of displayed figures, the commands `render-digest` and `fig-check`, and `load` with `save`'s `retouch` are gone. *Migrating*, below, has the steps.
 
