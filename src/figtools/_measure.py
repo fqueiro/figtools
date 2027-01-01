@@ -251,10 +251,9 @@ class _Panel:
     Which kinds a label heeds is each caller's to name, so a kind added here
     protects a label only once its placer asks for it:
 
-      - all of them, and the check, heed `curves`, `shapes`, the markers and
-        the texts they pass to `boxes`;
-      - `packed` texts, such as a legend, are heeded by `label_area`,
-        `label_lines_inside` and the check alone;
+      - all of them, and the check, heed `curves`, `shapes`, the markers,
+        and what `taken` gives the placers: the texts they name and the
+        `packed` ones, such as a legend;
       - `rules` by `key` and `label_lines_inside`, as a short label may cross
         one;
       - `layers` by `label_area`, and by the check for an area's name.
@@ -274,9 +273,14 @@ class _Panel:
         `to`, wherever that transform takes display pixels."""
         return _box(text, self.renderer, self.inv if to is None else to)
 
-    def boxes(self, texts):
+    def boxes(self, texts, to=None):
         """The extents of those of the texts that are visible."""
-        return [self.box(t) for t in texts if t.get_visible()]
+        return [self.box(t, to) for t in texts if t.get_visible()]
+
+    def taken(self, texts, to=None):
+        """The extents of what a label being placed may not stand on at all:
+        those of the texts that are visible, and each legend or boxed note."""
+        return self.boxes(texts, to) + self.packed_boxes(to)
 
     @cached_property
     def packed(self):

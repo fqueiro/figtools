@@ -4714,6 +4714,84 @@ def test_a_point_that_is_not_drawn_is_in_nobodys_way(leave_out):
     plt.close(fig)
 
 
+# --- legends and boxed notes --------------------------------------------------------
+
+def _where(fig):
+    """Where each label of a figure stands, in pixels."""
+    r = fig.canvas.get_renderer()
+    return [matplotlib.text.Text.get_window_extent(t, r).extents for ax in fig.axes for t in ax.texts]
+
+
+@pytest.mark.parametrize('box', ['legend', 'note'])
+@pytest.mark.parametrize('name, loc', [
+    ('key', 'upper left'), ('rule', 'upper left'), ('vertical rule', 'upper left'), ('points', 'upper left'),
+    ('ends', 'lower right'), ('inside', 'upper left'), ('area', 'upper left')])
+def test_every_placer_keeps_off_a_legend_and_a_boxed_note(name, loc, box):
+    from matplotlib.offsetbox import AnchoredText
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 4.4))
+    ax.set_ylim(0.9, 2.2)
+    x = np.arange(2000, 2021)
+    short = name == 'ends'   # a line that stops short of the box, where its name would reach it
+    ax.plot(x[:13] if short else x, np.linspace(1.1, 1.0, 13) if short else np.linspace(1.3, 1.4, 21),
+            label='North region')
+    ax.plot(x, np.linspace(1.2, 1.6, 21), label='South')
+    ax.set_xlim(1999, 2021)
+    if box == 'legend':
+        ax.legend(loc=loc)
+    else:
+        ax.add_artist(AnchoredText('N = 1,234', loc=loc, frameon=False))
+    draw = {'key': lambda: ft.key(ax, [('North region', ft.PALETTE[0]), ('South', ft.PALETTE[1])]),
+            'rule': lambda: ft.refline(ax, 2.08, 'the average'),
+            'vertical rule': lambda: ft.refline(ax, 2001, 'reform', axis='x'),
+            'points': lambda: ft.label_points(ax, [2000.5], [2.07], ['Portugal']),
+            'ends': lambda: ft.label_lines(ax), 'inside': lambda: ft.label_lines_inside(ax),
+            'area': lambda: ft.label_area(ax, ax.fill_between([1990, 2030], 1.65, 2.19, color='0.9', lw=0), 'an area')}
+    draw[name]()
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 4.4 / 5.9)
+        assert ft.collisions(fig) == []
+        before = _where(fig)
+        fig.canvas.draw()
+        np.testing.assert_allclose(_where(fig), before, atol=0.5)
+    plt.close(fig)
+
+
+def test_a_shaded_periods_name_under_a_legend_raises_no_limit():
+    """It stays near the top of its band: where the legend covers that, room
+    made above the data would be no use, and the check reports it."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6))
+    for i, name in enumerate(('North', 'Centre', 'South', 'Islands')):
+        ax.plot([2000, 2020], [1, 2 + i], label=name)
+    top = ax.get_ylim()[1]
+    ax.legend(loc='upper left')
+    ft.shade(ax, 2000, 2004, 'crisis')
+    assert _kinds(fig) == {'label/label'}
+    assert ax.get_ylim()[1] == top
+    plt.close(fig)
+
+
+def test_a_legend_matplotlib_places_and_a_label_settle():
+    """A legend at the best place dodges the texts of the panel, and the
+    labels dodge it: they must not chase each other."""
+    ft.setup()
+    for seed in range(8):
+        r = np.random.default_rng(seed)
+        fig, ax = plt.subplots(figsize=(5.9, 3.2))
+        for i in range(3):
+            ax.plot(np.arange(20), np.cumsum(r.normal(0, 0.5, 20)), label=f'series {i}')
+        ax.legend()
+        ft.key(ax, [('one', 'C0'), ('two', 'C1')])
+        ft.refline(ax, 0, 'zero')
+        fig.canvas.draw()
+        before = _where(fig)
+        for _ in range(4):
+            fig.canvas.draw()
+            np.testing.assert_allclose(_where(fig), before, atol=0.5)
+        plt.close(fig)
+
+
 # --- fits ---------------------------------------------------------------------
 
 @pytest.mark.parametrize('controls', ['year and its square', 'euros'])

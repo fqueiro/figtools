@@ -143,7 +143,7 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
     flipped = rule and _rule_side(renderer, ax, ann, axis, raise_top=grows)
     panel = _Panel(ax, renderer)
     box = panel.box(ann)
-    others, (dots, _) = panel.boxes(fixed), panel.marker_boxes()
+    others, (dots, _) = panel.taken(fixed), panel.marker_boxes()
     j = 0 if axis == 'y' else 1
     here = ann.xy[j]
     for w in order:

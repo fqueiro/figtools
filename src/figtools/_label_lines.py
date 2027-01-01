@@ -147,7 +147,7 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     for i, f in zip(at_edge, spread):
         want[i] = f
 
-    blocked = panel.boxes(fixed)
+    blocked = panel.taken(fixed)
     dots, centres = panel.marker_boxes()
 
     def rect(i, y):

@@ -48,7 +48,7 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
     spots, reach = _to_axes(ax, list(pts) + list(cloud)), (2.5 * ux, 2.5 * uy)
     marks = np.vstack([np.column_stack([spots - reach, spots + reach]), panel.marker_boxes(2.5, line=False)[0]])
     plotted, centres = panel.marker_boxes(2.5, line=True)
-    blocked = panel.boxes(fixed)
+    blocked = panel.taken(fixed)
     # Lines and strokes (dumbbell connectors, stems, intervals) are data ink
     # that `collisions` measures, so a label must not rest on one either.
     # The stretch next to the point is left out, as `collisions` leaves it
@@ -192,7 +192,7 @@ def _place_key(renderer, ax, anns, lineheight, order, fixed):
     # A key parked across a rule reads as clutter, where a short label may
     # cross one.
     curves = panel.curves + panel.rules
-    others, (dots, _) = panel.boxes(fixed), panel.marker_boxes()
+    others, (dots, _) = panel.taken(fixed), panel.marker_boxes()
 
     for loc in order:
         ha, va, x0, y0, step = _corner(loc, lineheight, len(anns))

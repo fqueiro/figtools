@@ -366,8 +366,7 @@ def _ground(renderer, ax, lines, size, spare):
     for path in spans:
         tint = np.maximum(tint, 3.0 * filled(path))
 
-    texts = [b.extents for b in panel.boxes(t for t in _settled_texts(ax) if t.get_text().strip())
-             + panel.packed_boxes()]
+    texts = [b.extents for b in panel.taken(t for t in _settled_texts(ax) if t.get_text().strip())]
     shapes = grid([c for solid in panel.shapes for c in outline(solid.outline)])
     # The lines, with their markers, are kept clear of by their distance to
     # the letters.
