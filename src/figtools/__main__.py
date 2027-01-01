@@ -15,7 +15,8 @@ def main(argv=None):
     if not args:
         text = files('figtools').joinpath('guide.md').read_text(encoding='utf-8')
     elif args == ['readme']:
-        text = metadata('figtools').get_payload()
+        # Not the payload, where it also stands until Python 3.15 leaves it empty.
+        text = metadata('figtools').get('Description')
         if not text:
             sys.exit('figtools: this install carries no README; upgrade it with '
                      '`uv lock --upgrade-package figtools`')

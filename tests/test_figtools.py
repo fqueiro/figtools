@@ -14,6 +14,7 @@ other, since a detector that never fires would pass a chart full of overlaps.
 import contextlib
 import copy
 import datetime as dt
+import email.message
 import functools
 import importlib
 import importlib.metadata
@@ -1353,9 +1354,9 @@ def test_setup_derives_every_text_size_from_the_base():
     ft.key(ax, [('a', ft.PALETTE[0])])
     ft.refline(ax, 0.5, 'half')
     assert {t.get_fontsize() for t in ax.texts} == {11.5}
-    plt.close(fig)
     whole = [fig.suptitle('t'), fig.supxlabel('x'), fig.supylabel('y'), ax.set_title('p')]
     assert {t.get_fontsize() for t in whole} == {12.0}
+    plt.close(fig)
     ft.setup()   # restore the default for the tests that follow
 
 
@@ -6012,6 +6013,20 @@ def test_scatter_names_sit_two_points_below_the_running_size_and_the_note_at_it(
     assert {t.get_fontsize() for t in names} == {size - 2}
     assert note.get_fontsize() == size
     plt.close(fig)
+
+
+def test_the_readme_is_read_where_every_python_keeps_it(monkeypatch, capsysbinary):
+    """Python 3.15 leaves the metadata's payload empty, and the text in its
+    Description field alone."""
+    command = importlib.import_module('figtools.__main__')
+    meta = email.message.Message()
+    meta['Description'] = '# figtools\n\nQueiró'
+    monkeypatch.setattr(command, 'metadata', {'figtools': meta}.get)
+    command.main(['readme'])
+    assert capsysbinary.readouterr().out.decode('utf-8') == '# figtools\n\nQueiró'
+    monkeypatch.setattr(command, 'metadata', {'figtools': email.message.Message()}.get)
+    with pytest.raises(SystemExit, match='carries no README'):
+        command.main(['readme'])
 
 
 def test_the_version_is_the_installed_package_version():
