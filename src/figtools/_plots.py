@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._engine import _may_move, _set_lim
-from ._measure import _data_lines
+from ._measure import _data_lines, _in_units
 from ._rules import refcurve
 from ._style import GREY, PALETTE, _Drawn, _text_size, grid_axis
 
@@ -35,9 +35,10 @@ def _numbers(v, what):
 
 def _positions(axis, v, what):
     """`v` as the numbers it is plotted at on `axis`: dates and names take the
-    axis's units, which they set as plotting them would."""
-    axis.update_units(v)
-    return _numbers(axis.convert_units(v), what)
+    axis's units, which they set as plotting them would when it has none."""
+    if not axis.have_units():
+        axis.update_units(v)
+    return _numbers(_in_units(axis, v), what)
 
 
 def dotplot(ax, labels: ArrayLike, values: ArrayLike,
@@ -161,7 +162,7 @@ def band(ax, x: ArrayLike, lo: ArrayLike, hi: ArrayLike, color=None,
                              'pass color=')
         around = lines[-1]
         color = around.get_color()
-    drawn = ax.fill_between(x, lo, hi, color=color, alpha=alpha, lw=0, zorder=1.5)
+    drawn = ax.fill_between(_in_units(ax.xaxis, x), lo, hi, color=color, alpha=alpha, lw=0, zorder=1.5)
     drawn._figtools_around = around   # whose uncertainty it is, for the digest
     return _Drawn([drawn])
 
@@ -189,6 +190,7 @@ def pointrange(ax, x: ArrayLike, y: ArrayLike, lo: ArrayLike, hi: ArrayLike,
                          f'{len(lo)}/{len(hi)} bounds')
     if np.any(lo > hi):
         raise ValueError('pointrange: lower bound above upper bound')
+    x = _in_units(ax.xaxis, x)
     kw = {'label': label} if label is not None else {}
     if color is not None:
         kw['color'] = color

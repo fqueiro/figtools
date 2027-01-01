@@ -139,6 +139,31 @@ def _plotted(ax, xy):
     return number(ax.convert_xunits(x)), number(ax.convert_yunits(y))
 
 
+def _in_units(axis, v):
+    """Dates or names `v` as the numbers they stand at on `axis`, where it has
+    units already; numbers, and anything on an axis without, as they are.
+
+    `Axes.plot` has the axis take its units from whatever it is given last. An
+    axis pandas drew counts the months or the quarters since 1970, and after
+    dates plotted on it that way it counted days: what was there was read as
+    days in 1970, and the new marks stood far outside the panel."""
+    if not axis.have_units():
+        return v
+    given = np.ma.asarray(v)
+    if given.dtype.kind in 'biufm':
+        return v
+    if given.dtype.kind == 'M':   # the missing ones have no place in pandas' count
+        there = ~np.ma.getmaskarray(given) & ~np.isnat(given.data)
+        at = np.full(len(given), np.nan)
+        if there.any():
+            at[there] = axis.convert_units(given.data[there])
+        return at
+    # An axis of pandas' converts lists, arrays and indexes, those of periods
+    # by their length too, and hands any other column back as it came.
+    column = hasattr(v, 'to_numpy') and not hasattr(v, 'freqstr')
+    return axis.convert_units(np.asarray(v) if column else v)
+
+
 def _to_data(ax, pts):
     """Axes fraction -> data coordinates."""
     pts = np.atleast_2d(np.asarray(pts, float))

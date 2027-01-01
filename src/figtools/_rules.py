@@ -15,6 +15,7 @@ from ._measure import (
     _densify,
     _has_place,
     _hits,
+    _in_units,
     _meets,
     _Panel,
     _settled_texts,
@@ -38,8 +39,8 @@ def refcurve(ax, x: ArrayLike, y: ArrayLike, lw=1.0, **kw):
 
     Returns the curve, in a one-element list.
     """
-    ln, = ax.plot(x, y, **_merged({'color': GREY['rule'], 'linewidth': lw,
-                                   'zorder': 1}, kw, mpl.lines.Line2D))
+    ln, = ax.plot(_in_units(ax.xaxis, x), y, **_merged(
+        {'color': GREY['rule'], 'linewidth': lw, 'zorder': 1}, kw, mpl.lines.Line2D))
     ln._figtools_refcurve = True
     return _Drawn([ln])
 

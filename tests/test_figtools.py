@@ -6681,6 +6681,64 @@ def test_positions_may_be_dates_in_any_column(helper, dates):
     plt.close(fig)
 
 
+_BY_DATE = {
+    'pointrange': lambda ax, x, y: ft.pointrange(ax, x, y, y - 1, y + 1, color='C1'),
+    'refcurve': lambda ax, x, y: ft.refcurve(ax, x, y),
+    'band': lambda ax, x, y: ft.band(ax, x, y - 1, y + 1, color='C1'),
+    'label_scatter': lambda ax, x, y: ft.label_scatter(ax, x, y, list('abcdefgh'))}
+
+
+@pytest.mark.parametrize('dates', [*_DATES, 'pandas periods'])
+@pytest.mark.parametrize('helper', _BY_DATE)
+@pytest.mark.parametrize(('freq', 'names'), [
+    ('MS', [f'2020-0{m}' for m in range(1, 9)]), ('QS', [f'2020Q{(m + 2) // 3}' for m in range(1, 9)]),
+    ('D', [f'2020-0{m}-01' for m in range(1, 9)])])
+def test_dates_stand_by_the_periods_of_an_axis_pandas_drew(freq, names, helper, dates):
+    """They turned its months or quarters into days: the marks stood far
+    outside the panel, `save` wrote the figure without them, and its
+    companion read the months as days in 1971."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    pd.Series(1.0, pd.date_range('2019-01-01', '2020-12-31', freq=freq), name='North').plot(ax=ax)
+    limits = ax.get_xlim()
+    ft.refline(ax, pd.Timestamp('2019-07-01'), 'reform', axis='x')
+    x = pd.DatetimeIndex(_MONTHS).to_period('M') if dates == 'pandas periods' else _DATES[dates]
+    if dates == 'pandas periods' and freq == 'D':
+        names = [str(p.end_time.date()) for p in x]
+    _BY_DATE[helper](ax, x, np.arange(8.0))
+    fig.canvas.draw()
+    assert ax.get_xlim() == limits
+    p, = digest.describe(fig)['panels']
+    at = ([q['x'] for q in p['points']] if helper == 'label_scatter'
+          else next(s for s in p['series'] if s['kind'] != 'line' or s.get('role'))['x'])
+    assert list(dict.fromkeys(at)) == list(dict.fromkeys(names))   # several months may be one quarter
+    assert p['series'][0]['x'][0].startswith('2019')
+    assert p['rules'][0]['value'].startswith('2019') and p['rules'][0]['label'] == 'reform'
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('helper', _BY_DATE)
+@pytest.mark.parametrize('draw', [
+    lambda ax, x: pd.Series(1.0, pd.DatetimeIndex(x)).plot(ax=ax),
+    lambda ax, x: pd.Series(1.0, pd.DatetimeIndex(x)).plot(ax=ax, x_compat=True),
+    lambda ax, x: ax.plot(x, [1] * 8)], ids=['periods', 'dates by pandas', 'dates'])
+def test_a_missing_date_leaves_its_mark_out(draw, helper):
+    ft.setup()
+    fig, ax = plt.subplots()
+    draw(ax, _MONTHS)
+    limits = ax.get_xlim()
+    _BY_DATE[helper](ax, pd.Series(pd.to_datetime([*_MONTHS[:3], None, *_MONTHS[4:]])), np.arange(8.0))
+    fig.canvas.draw()
+    p, = digest.describe(fig)['panels']
+    at = ([q['x'] for q in p['points']] if helper == 'label_scatter'
+          else [x for s in p['series'] if s['kind'] != 'line' or s.get('role') for x in s.get('x', ())])
+    whole = [x[:7] for x in at if x]
+    assert whole == [str(d)[:7] for d in (*_MONTHS[:3], *_MONTHS[4:])]
+    assert (None in at) == (helper != 'band')
+    assert ax.get_xlim() == limits
+    plt.close(fig)
+
+
 @pytest.mark.parametrize('names', [list('cab'), np.array(list('cab')), pd.Series(list('cab')), pl.Series(list('cab'))])
 def test_positions_may_be_names(names):
     ft.setup()
