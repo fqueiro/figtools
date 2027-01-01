@@ -93,6 +93,101 @@ def test_bars_read_categories_and_values_both_ways():
     assert t['orientation'] == 'horizontal' and t['category'] == ['p', 'q'] and t['value'] == [0.5, 1.5]
 
 
+def grouped(ax):
+    for shift, name in ((-.2, 'men'), (.2, 'women')):
+        ax.bar(np.arange(3) + shift, [1, 2, 3], width=.4, label=name)
+    ax.set_xticks(range(3), ['North', 'Centre, inland', 'South'])
+
+
+def shares(ax):
+    ax.plot([0, 1, 2, 3], [0, .4, .75, 1])
+    ax.plot([0, 3], [0, 1])
+    ax.axhline(1)
+    ax.set_yticks([0, .25, .5, .75, 1], ['0', '25', '50', '75', '100'])
+
+
+@pytest.mark.parametrize(('draw', 'ticks', 'table'), [
+    (grouped, 'x ticks: 0 "North", 1 "Centre, inland", 2 "South"',
+     ['category\tvalue', '-0.2\t1', '0.8\t2', '1.8\t3']),
+    (shares, 'y ticks: 0 "0", 0.25 "25", 0.5 "50", 0.75 "75", 1 "100"',
+     ['x\ty', '0\t0', '1\t0.4', '2\t0.75', '3\t1']),
+    (lambda ax: (ax.plot(range(2008, 2013), range(5)), ax.set_xticks([2000, 2010], ["'00", "'10"])),
+     '''x ticks: 2000 "'00", 2010 "'10"''', ['x\ty', '2008\t0', '2009\t1', '2010\t2', '2011\t3', '2012\t4']),
+    (lambda ax: (ax.semilogy([0, 1, 2], [1e6, 1234567, 2e6]), ax.invert_yaxis(), ax.set_yticks([1e6, 2e6], ['1', '2'])),
+     'y ticks: 1000000 "1", 2000000 "2"', ['x\ty', '0\t1000000', '1\t1234567', '2\t2000000']),
+    # estimates of two models, dodged around their rows
+    (lambda ax: (ax.errorbar([1, 2], [.1, 1.1], xerr=.5, fmt='o'), ax.set_yticks([0, 1], ['schooling', 'tenure'])),
+     'y ticks: 0 "schooling", 1 "tenure"', ['x\ty\tx lo\tx hi', '1\t0.1\t0.5\t1.5', '2\t1.1\t1.5\t2.5']),
+    # names that are numbers, in the place of rows
+    (lambda ax: (ax.bar([0, 1], [5, 6]), ax.axvline(.5), ax.set_xticks([0, 1], ['1990', '2000'])),
+     'x ticks: 0 "1990", 1 "2000"', ['category\tvalue', '1990\t5', '2000\t6'])])
+def test_a_series_is_by_the_names_on_the_ticks_or_by_its_positions(draw, ticks, table):
+    """Positions that fell on a named tick took its text, among others that
+    did not, and the names of an axis whose ticks no value stands on were
+    nowhere."""
+    text = one_text(draw)
+    assert f'\n{ticks}\n' in text
+    assert rows(text, 1) == table
+
+
+def test_a_whole_axis_is_by_position_where_percent_stand_for_shares():
+    """The second series and the rule stand on named ticks alone: by their
+    names, 100 would be the height that is 1 in the first."""
+    text = one_text(shares)
+    assert rows(text, 2) == ['x\ty', '0\t0', '3\t1']
+    assert '\nreference line: y = 1\n' in text
+
+
+def test_names_are_written_where_every_position_has_one():
+    """Between whole positions too, and with no line to explain them."""
+    def draw(ax):
+        ax.plot([.25, .5, .75], [1, 2, 3])
+        ax.scatter([.1 + .2 - .05, .75], [1, 3])
+        ax.set_xticks([.25, .5, .75], ['low', 'mid', 'high'])
+        ax.set_yticks([1, 2, 3], ['1', '2', '3+'])   # years since, the last of them open
+    text = one_text(draw)
+    assert ' ticks' not in text
+    assert rows(text, 1)[1:] == ['low\t1', 'mid\t2', 'high\t3+']
+    assert rows(text, 2)[1:] == ['low\t1', 'high\t3+']
+
+
+def test_labels_that_write_the_positions_out_are_not_explained():
+    def draw(ax):
+        ax.plot([2000, 2003, 2005], [1000, 1 / 3, 2500])
+        ax.set_xticks([2000, 2005], ['2000', '2005'])
+        ax.set_yticks([1 / 3, 1000, 2000], ['0.33', '1,000', '2\N{NO-BREAK SPACE}000'])
+    text = one_text(draw)
+    assert ' ticks' not in text
+    assert rows(text, 1)[1:] == ['2000\t1000', '2003\t0.333333', '2005\t2500']
+
+
+@pytest.mark.parametrize('draw', [
+    lambda ax: ax.imshow([[1, .2], [.2, 1]]),
+    lambda ax: ax.pcolormesh([[1, .2], [.2, 1]])])
+def test_the_names_of_a_heatmaps_rows_and_columns_are_listed(draw):
+    def drawn(ax):
+        draw(ax)
+        ax.set_xticks([0, 1], ['wage', 'age'])
+        ax.set_yticks([.5, 1.5], ['men', 'women'])
+    text = one_text(drawn)
+    assert '\nx ticks: 0 "wage", 1 "age"\n' in text and '\ny ticks: 0.5 "men", 1.5 "women"\n' in text
+
+
+def test_names_plotted_as_such_are_the_values_though_they_read_as_numbers():
+    def draw(ax):
+        ax.bar(['1990', '2000'], [1, 2])
+        ax.axhline(1)
+    text = one_text(draw)
+    assert ' ticks' not in text and rows(text, 1) == ['category\tvalue', '1990\t1', '2000\t2']
+    fig, ax = plt.subplots()
+    draw(ax)
+    ax.axvline(.5)   # between the two, which no name says
+    p = panel(fig)
+    assert p['xticks'] == [[0, '1990'], [1, '2000']]
+    assert p['series'][0]['category'] == ['1990', '2000'] and p['rules'][1]['value'] == .5
+    assert all(type(v) is str for v in p['series'][0]['category'])
+
+
 def test_a_line_against_category_names_reads_back_the_names():
     fig, ax = plt.subplots()
     ax.plot([0.2, 0.5, 0.8], ['Portugal', 'Spain', 'Italy'], label='gap')

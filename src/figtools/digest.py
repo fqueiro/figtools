@@ -56,6 +56,17 @@ of them where a collection holds both directions, are listed by their two
 ends, as `x0`, `y0`, `x1`, `y1`. Curves drawn as one collection are one line,
 with a row of missing values between two of them, as a broken line has. The
 stems of `dotplot` are left out: they say no more than its dots.
+
+On an axis with names on its ticks, categories plotted as such or ticks given
+labels by hand, a series is written by those names when each of its positions
+there has one, and otherwise by its positions throughout, as bars beside each
+other at every category are. The line `x ticks: 0 "North", 1 "Centre"`
+(`xticks` in the dict, as pairs, and so for y) then says which name stands
+where. It is there when something on the axis is by position, when the panel
+holds an image, whose rows and columns the names are of, and when the names
+are numbers other than the positions, as the percent of a share, where one
+series by position puts the whole axis by position. It is left out where the
+labels only write the positions out.
 """
 
 import math
@@ -64,8 +75,10 @@ import re
 import sys
 import time
 import warnings
+from bisect import bisect_left
 from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 import matplotlib as mpl
 import matplotlib.category
@@ -122,9 +135,76 @@ def _period_name(axis, converter):
     return name
 
 
+def _number_at(label, at):
+    """Whether a tick's label is the position `at` written out, rounded
+    perhaps, as '1,000' is at 1000 and '0.33' at a third, or another number,
+    as the 50 per cent at 0.5 is; None for a label that is no number."""
+    plain = label.replace('\N{MINUS SIGN}', '-')
+    number = None
+    for text in (plain, re.sub(r'[,\s]', '', plain), plain.replace(',', '.')):
+        try:
+            off = abs(float(text) - at)
+        except ValueError:
+            continue
+        number = bool(number) or off < 0.5 * 10.0 ** -len(text.partition('.')[2])
+    return number
+
+
+class _Names:
+    """The names written on the ticks of an axis, from `names`, position to
+    label. `by_hand` says they were put there over positions in numbers, and
+    are not the data themselves, as strings plotted directly are."""
+
+    def __init__(self, names, by_hand):
+        self.ticks = sorted((at, label) for at, label in names.items() if label.strip())
+        numbers = [_number_at(label, at) for at, label in self.ticks]
+        self.plain = all(numbers)   # the positions written out, which name nothing
+        # Labels that could be taken for positions, and are others: the
+        # percent of a share, or the years of bars that stand at 0, 1, 2.
+        self.renumbered = by_hand and False in numbers
+        # A number stands for its tick only at a whole position, where it may
+        # be the name of a row: at any other it is the value there, rounded.
+        self.named = [tick for tick, number in zip(self.ticks, numbers, strict=True)
+                      if number is None or tick[0] == round(tick[0])]
+        self.slack = 1e-9 * (max((abs(at) for at, _ in self.ticks), default=0) or 1)
+
+    def at(self, position):
+        """The name at a position, None where no named tick stands."""
+        i = bisect_left(self.named, position - self.slack, key=lambda tick: tick[0])
+        near = i < len(self.named) and self.named[i][0] <= position + self.slack
+        return self.named[i][1] if near else None
+
+
+class _Spot(NamedTuple):
+    """A position on an axis with names on its ticks, and the name there or
+    None: what an entry holds until `_Reading.settle` knows which to write."""
+
+    axis: str
+    at: float
+    name: str | None
+
+
+def _spots(v):
+    """The spots among the values of an entry, at any depth."""
+    if isinstance(v, _Spot):
+        yield v
+    elif isinstance(v, (list, dict)):
+        for w in v.values() if isinstance(v, dict) else v:
+            yield from _spots(w)
+
+
+def _settled(v, by_position):
+    """A value of an entry with each spot in it written as its name, or as
+    its position on the axes in `by_position`."""
+    if isinstance(v, _Spot):
+        return v.at if v.axis in by_position else v.name
+    return [_settled(w, by_position) for w in v] if isinstance(v, list) else v
+
+
 def _axis_kind(axis):
     """How an axis is read: ('number' | 'date' | 'category', what turns a
-    position into its label: a dict, or for pandas' periods a function)."""
+    position into its label: the `_Names` of its ticks, or for pandas'
+    periods a function)."""
     fmt = axis.get_major_formatter()
     conv = (axis.get_converter() if hasattr(axis, 'get_converter')
             else getattr(axis, 'converter', None))
@@ -136,7 +216,7 @@ def _axis_kind(axis):
     if isinstance(fmt, matplotlib.category.StrCategoryFormatter):
         # Strings plotted directly: the formatter holds category -> position.
         units = getattr(fmt, '_units', None) or getattr(axis.get_units(), '_mapping', {})
-        return 'category', {float(v): str(k) for k, v in dict(units).items()}
+        return 'category', _Names({float(v): str(k) for k, v in dict(units).items()}, by_hand=False)
     # Ticks set by hand with labels (`set_yticks(y, labels)`): a fixed locator
     # with a fixed formatter, or the dict-backed function formatter matplotlib
     # builds for it. Any other function formatter is a number format.
@@ -148,12 +228,13 @@ def _axis_kind(axis):
         locs = list(locator.locs)
         mapping = {float(loc): str(fmt(loc, i)) for i, loc in enumerate(locs) if str(fmt(loc, i))}
         if mapping:
-            return 'category', mapping
+            return 'category', _Names(mapping, by_hand=True)
     return 'number', None
 
 
-def _reader(kind, mapping):
-    """A function turning one coordinate on an axis into the value recorded."""
+def _reader(name, kind, mapping):
+    """A function turning one coordinate on the axis `name`, 'x' or 'y', into
+    the value recorded; where its ticks carry names, into a `_Spot`."""
     def read(v):
         try:
             f = float(v)
@@ -168,11 +249,7 @@ def _reader(kind, mapping):
             if (t.hour, t.minute, t.second, t.microsecond) == (0, 0, 0, 0):
                 return t.date().isoformat()
             return t.replace(tzinfo=None).isoformat(timespec='minutes')
-        if kind == 'category' and mapping:
-            r = float(round(f))
-            if abs(f - r) < 1e-9 and r in mapping:
-                return mapping[r]
-        return _num(f)
+        return _num(f) if mapping is None else _Spot(name, _num(f), mapping.at(f))
     return read
 
 
@@ -586,14 +663,18 @@ class _Reading:
     they find to its lists, and the `_name_...` functions then complete the
     entries.
 
-    `X` and `Y` turn a coordinate into the value recorded. The lists hold
-    the digest's entries in the order they are found, and `missing` the
-    remarks on what could not be read. A key that starts with an underscore
-    is a mark an entry carries for the naming; `found` takes it off.
+    `X` and `Y` turn a coordinate into the value recorded, and `names` holds
+    the `_Names` of an axis, 'x' or 'y', that has names on its ticks. The
+    lists hold the digest's entries in the order they are found, and
+    `missing` the remarks on what could not be read. A key that starts with
+    an underscore is a mark an entry carries for the naming; `found` takes it
+    off.
     """
 
-    def __init__(self, ax, X, Y):
-        self.ax, self.X, self.Y = ax, X, Y
+    def __init__(self, ax, kinds):
+        self.ax = ax
+        self.X, self.Y = (_reader(a, *kinds[a]) for a in 'xy')
+        self.names = {a: names for a, (kind, names) in kinds.items() if kind == 'category'}
         self.series, self.rules, self.shades = [], [], []
         self.points, self.notes, self.images, self.missing = [], [], [], []
         self.claimed = set()   # the artists read with their container, by id
@@ -611,16 +692,40 @@ class _Reading:
         text = ' '.join(label.get_text().split())
         return {'label': text} if text and label.get_visible() else {}
 
+    def settle(self):
+        """Write each position on an axis with names on its ticks: those of
+        an entry by name, when every one of them has a name there, and
+        otherwise all by position, since of 0, 0.4 and 100 nobody can tell
+        that the last is a tick's text. Where the names are numbers other
+        than the positions, one series by position puts every entry by
+        position, for the same reason. Return the ticks to list, by axis, for
+        the reader to go from one to the other: where something is by
+        position, where the names are such numbers, and under an image, whose
+        rows and columns they name."""
+        entries = [*self.series, *self.rules, *self.shades, *self.points]
+        held = [list(_spots(entry)) for entry in entries]
+        unnamed = [{s.axis for s in spots if s.name is None} for spots in held]
+        in_series = set().union(*unnamed[:len(self.series)])
+        for entry, by_position in zip(entries, unnamed, strict=True):
+            by_position |= {a for a in in_series if self.names[a].renumbered}
+            entry |= {key: _settled(v, by_position) for key, v in entry.items()}
+        grid = self.images or any(isinstance(c, (mpl.collections.QuadMesh, mpl.collections.PolyQuadMesh))
+                                  and c.get_visible() for c in self.ax.collections)
+        listed = set().union(*unnamed) | {s.axis for spots in held for s in spots if self.names[s.axis].renumbered}
+        return {f'{a}ticks': [[_num(at), label] for at, label in names.ticks]
+                for a, names in self.names.items() if not names.plain and (grid or a in listed)}
+
     def found(self):
-        """The lists that hold anything, by their names in the digest, their
-        entries without the marks."""
+        """The ticks to list and the lists that hold anything, by their names
+        in the digest, their entries without the marks."""
         for entry in (*self.series, *self.rules, *self.shades, *self.notes):
             for mark in [key for key in entry if key.startswith('_')]:
                 del entry[mark]
+        ticks = self.settle() if self.names else {}
         lists = {'series': self.series, 'rules': self.rules, 'shades': self.shades,
                  'points': self.points, 'notes': self.notes, 'images': self.images,
                  'incomplete': self.missing}
-        return {name: entries for name, entries in lists.items() if entries}
+        return ticks | {name: entries for name, entries in lists.items() if entries}
 
 
 def _read_containers(reading):
@@ -893,15 +998,14 @@ def _panel(ax):
     Each list of the digest keeps the order in which its entries are found
     here, which is thus part of its format.
     """
-    xk, xmap = _axis_kind(ax.xaxis)
-    yk, ymap = _axis_kind(ax.yaxis)
+    kinds = {'x': _axis_kind(ax.xaxis), 'y': _axis_kind(ax.yaxis)}
     p = {'title': next((t for t in (ax.get_title(loc) for loc in ('left', 'center', 'right')) if t), None),
          'xlabel': ax.get_xlabel() or None, 'ylabel': ax.get_ylabel() or None,
-         'xkind': xk, 'ykind': yk}
+         'xkind': kinds['x'][0], 'ykind': kinds['y'][0]}
     for name, scale in (('xscale', ax.get_xscale()), ('yscale', ax.get_yscale())):
         if scale != 'linear':
             p[name] = scale
-    reading = _Reading(ax, _reader(xk, xmap), _reader(yk, ymap))
+    reading = _Reading(ax, kinds)
 
     _read_containers(reading)   # first, to claim the artists the axes lists again
     _read_lines(reading)
@@ -1019,6 +1123,9 @@ def _panel_text(p, k):
         kind = p[f'{a}kind'] + (f', {p[a + "scale"]} scale' if p.get(f'{a}scale') else '')
         label = f'{_plain(p[a + "label"])} ' if p.get(f'{a}label') else ''
         lines.append(f'{a}: {label}({kind})')
+        if p.get(f'{a}ticks'):
+            lines.append(f'{a} ticks: ' + ', '.join(f'{_plain(at)} "{_plain(name)}"'
+                                                    for at, name in p[f'{a}ticks']))
     lines.append('')
     series = p.get('series', [])
     for j, s in enumerate(series, start=1):
