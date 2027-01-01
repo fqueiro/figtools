@@ -10,12 +10,14 @@ import warnings
 import weakref
 from contextlib import contextmanager
 
+import numpy as np
 from matplotlib.backend_bases import FigureCanvasBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.layout_engine import PlaceHolderLayoutEngine
 
-# Figures `save` is writing, whose labels stay where they are (`_on_draw`).
-# Kept beside the figures, off them, so the fingerprint never sees it.
+# Figures `save` is writing or `_draw_settled` is measuring, whose labels stay
+# where they are (`_on_draw`). Kept beside the figures, off them, so the
+# fingerprint never sees it.
 _writing = weakref.WeakSet()
 
 
@@ -177,6 +179,42 @@ def _draw_quietly(fig):
         fig.canvas.draw()
     finally:
         _quiet.discard(fig)
+
+
+def _draw_settled(fig):
+    """Draw `fig`, again until its layout stands still, without warnings.
+
+    Constrained layout measures what stands around the panels as the last
+    draw left it. Where that depends on the panel's own size, as beside one
+    with an equal aspect (a heatmap, a map, a 3D panel), each draw brings it
+    nearer, in up to nine: read after the first, a row's name ran off the
+    figure that the file showed whole. Now and then it swings between two
+    layouts for good, and then either will do, as `save` holds the one it
+    checked.
+
+    The draws in between only measure: nothing is rendered, which for a large
+    scatter takes most of the time, and no label placed."""
+    _draw_quietly(fig)
+    renderer = _renderer(fig)
+    if renderer is None:
+        return
+
+    def boxes():
+        return np.array([ax.get_position().extents for ax in fig.axes])
+
+    for _ in range(6):
+        before = boxes()
+        _writing.add(fig)
+        try:
+            with renderer._draw_disabled():
+                fig.draw(renderer)
+        finally:
+            _writing.discard(fig)
+        if np.abs(boxes() - before).max(initial=0) < 5e-4:
+            return
+        _draw_quietly(fig)
+        if np.abs(boxes() - before).max(initial=0) < 5e-4:
+            return
 
 
 def _warn_astray(fig):

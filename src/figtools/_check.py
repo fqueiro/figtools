@@ -10,7 +10,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.transforms import Bbox
 
-from ._engine import _draw_quietly, _measurable, _renderer
+from ._engine import _draw_settled, _measurable, _renderer
 from ._measure import (
     _and_insets,
     _away,
@@ -382,8 +382,8 @@ def collisions(fig, pad=0.004):
     tight bounding box grows for most of it, which quietly breaks the
     figure's physical size, but never for an axis label's height, so a
     y-axis label taller than the panel is simply cut. This measures the drawn
-    figure instead. Call it on any figure, not only ones built with
-    `label_lines`.
+    figure instead, once its layout stands still. Call it on any figure, not
+    only ones built with `label_lines`.
 
     A key assembled from offset boxes (`TextArea`s packed in an
     `AnchoredOffsetbox`, `AnchoredText`) or a legend counts as one label,
@@ -459,7 +459,7 @@ def collisions(fig, pad=0.004):
     'text/edge' or 'fit/scale'.
     """
     with _measurable(fig):
-        _draw_quietly(fig)
+        _draw_settled(fig)
         r = _renderer(fig)
         if r is None:
             raise RuntimeError(f'collisions: the window of this figure ({type(fig.canvas).__name__}) '

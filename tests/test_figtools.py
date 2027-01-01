@@ -5008,6 +5008,101 @@ def test_the_files_show_every_label_where_the_check_passed_it(tmp_path, monkeypa
     assert len(seen) >= 6 and all(seen)
 
 
+def _heatmap(rows):
+    """A square matrix with a number in each cell and a colour bar."""
+    cells = np.random.default_rng(0).uniform(0, 1, (len(rows), len(rows)))
+    fig, ax = plt.subplots()
+    image = ax.imshow(cells, cmap='Blues')
+    ax.grid(False)
+    ax.set_xticks(range(len(rows)), [f'Q{i + 1}' for i in range(len(rows))])
+    ax.set_yticks(range(len(rows)), rows)
+    for (i, j), share in np.ndenumerate(cells):
+        ax.text(j, i, f'{share:.1f}', ha='center', va='center')
+    fig.colorbar(image, label='Share')
+    return fig
+
+
+def _surface():
+    fig = plt.figure()
+    ax = fig.add_subplot(projection='3d')
+    x, y = np.meshgrid(np.arange(5), np.arange(5))
+    ax.plot_surface(x, y, x * y)
+    ax.set_zlabel('Output')
+    return fig
+
+
+def _panel_boxes(fig):
+    return np.array([ax.get_position().extents for ax in fig.axes])
+
+
+@pytest.mark.parametrize('draw', [
+    lambda: _heatmap(['Primary', 'Secondary', 'Post-secondary', 'Tertiary']),
+    lambda: _heatmap(['Bottom', '2nd', '3rd', '4th', 'Top']), _surface], ids=['rows', 'longer first', '3D'])
+def test_the_check_reads_the_layout_once_it_stands_still(draw, tmp_path):
+    """Constrained layout takes several draws beside a panel with an equal
+    aspect: after the first, the name of a row ran off the figure, and it was
+    refused for that, though the file would have shown it whole."""
+    ft.setup()
+    for width in (5.9, 4.1):
+        fig = draw()
+        fig.set_size_inches(width, width * 0.75)
+        assert ft.collisions(fig) == []
+        boxes = _panel_boxes(fig)
+        fig.canvas.draw()
+        np.testing.assert_allclose(_panel_boxes(fig), boxes, atol=1e-3)
+        plt.close(fig)
+    fig = draw()
+    ft.save(fig, tmp_path / 'f')
+    assert (tmp_path / 'f_slides.pdf').exists()
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('draw', [lambda: _heatmap(['Bottom', '2nd', '3rd', '4th', 'Top']),
+                                  lambda: _crowded_figure()], ids=['heatmap', 'lines'])
+def test_a_check_leaves_the_figure_drawn_as_it_checked_it(draw):
+    """The draws that only measure leave the picture and the labels alone."""
+    ft.setup()
+    fig = draw()
+    fig.set_size_inches(4.1, 3.0)
+    ft.collisions(fig)
+    shown, places = np.asarray(fig.canvas.buffer_rgba()).astype(float), _where(fig)
+    fig.canvas.draw()
+    assert np.abs(np.asarray(fig.canvas.buffer_rgba()) - shown).mean() < 1 < np.ptp(shown)
+    np.testing.assert_allclose(_where(fig), places, atol=0.5)
+    plt.close(fig)
+
+
+def _never_still():
+    """Two panels with an equal aspect whose layout moves at every draw."""
+    r = np.random.default_rng(29)
+    fig, axes = plt.subplots(1, 2)
+    for ax in axes:
+        ax.scatter(r.normal(size=20), r.normal(size=20))
+        ax.set_aspect('equal')
+    return fig
+
+
+@pytest.mark.parametrize('draw', [_never_still, lambda: _heatmap(['Bottom', '2nd', '3rd', '4th', 'Top']),
+                                  lambda: _crowded_figure()], ids=['never still', 'heatmap', 'lines'])
+def test_the_files_have_the_panels_where_the_check_saw_them(draw, tmp_path, monkeypatch):
+    """Writing a file ran the layout once more, in the file's own measures of
+    the text, which moved every panel a little and some by several points."""
+    ft.setup()
+    fig = draw()
+    checked, written, savefig = [], [], matplotlib.figure.Figure.savefig
+    monkeypatch.setattr(importlib.import_module('figtools._save'), 'collisions',
+                        lambda fig: [ft.collisions(fig), checked.append(_panel_boxes(fig))][0])
+    monkeypatch.setattr(matplotlib.figure.Figure, 'savefig',
+                        lambda fig, *args, **kw: [savefig(fig, *args, **kw), written.append(_panel_boxes(fig))][0])
+    engine = fig.get_layout_engine()
+    ft.save(fig, tmp_path / 'f', png=200)
+    assert len(written) == 2 * len(checked) == 4
+    for k, boxes in enumerate(written):
+        np.testing.assert_allclose(boxes, checked[k // 2], atol=1e-9)
+    assert fig.get_layout_engine() is engine
+    plt.close(fig)
+
+
 # --- text over text -----------------------------------------------------------
 
 def _texts_reported(fig):

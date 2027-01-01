@@ -269,8 +269,11 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
             # bbox_inches=None would not do: savefig reads None as the
             # rcParam. A file already current is left as it is.
             # The labels are held where the check above placed them (see
-            # `_on_draw`), so the files show what passed.
+            # `_on_draw`), and the panels where it saw them, so the files
+            # show what passed: the layout would otherwise run once more.
             _writing.add(fig)
+            layout = fig.get_layout_engine()
+            fig.set_layout_engine('none')
             try:
                 with mpl.rc_context({'savefig.bbox': 'standard'}):
                     if not image_current:
@@ -284,6 +287,7 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
                         drawn.append((out, _with_fingerprint(data.getvalue(), key) if key
                                       else data.getvalue()))
             finally:
+                fig.set_layout_engine(layout)
                 _writing.discard(fig)
             written += outs
     finally:
