@@ -2656,6 +2656,36 @@ def test_label_area_wraps_a_name_too_wide_for_its_area():
     plt.close(fig)
 
 
+@pytest.mark.parametrize('name, ways', [
+    ('real wage growth', ['real wage growth', 'real wage\ngrowth', 'real\nwage\ngrowth']),
+    ('labour market institutions', ['labour market institutions', 'labour market\ninstitutions',
+                                    'labour\nmarket\ninstitutions']),
+    ('men and deindustrialization', ['men and deindustrialization', 'men and\ndeindustrialization']),
+    ('North West', ['North West', 'North\nWest']),
+    ('wages', ['wages']), ('wages of\nmen and women', ['wages of\nmen and women']),
+    ('growth in $y_t$ since', ['growth in $y_t$ since'])],
+    ids=['three words', 'long ones', 'no narrower on three', 'two words', 'one', 'broken by hand', 'math'])
+@pytest.mark.filterwarnings('error')
+def test_a_name_is_set_whole_then_on_two_lines_then_on_three(name, ways):
+    """Of three words or more, only the cut in three was tried."""
+    ft.setup()
+    fig, ax = plt.subplots()
+    fig.canvas.draw()
+    found = _measure._wordings(fig.canvas.get_renderer(), ax.text(0, 0, ''), name)
+    assert [text for text, _, _ in found] == ways
+    assert all(a[1] > b[1] and a[2] < b[2] for a, b in pairwise(found))   # narrower, and taller
+    plt.close(fig)
+
+
+def test_a_name_of_three_words_takes_two_lines_where_they_fit():
+    ft.setup()
+    fig, ax, cs = _route_map(boundary=(3.5, 6.5))
+    (name,) = ft.label_area(ax, cs, 'labour market institutions', value=1)
+    assert ft.collisions(fig) == []
+    assert name.get_text() == 'labour market\ninstitutions' and not name.arrow_patch.get_visible()
+    plt.close(fig)
+
+
 def test_a_band_too_thin_for_its_name_gets_a_callout():
     """A name that fits nowhere inside goes outside, clear of the band,
     with a leader to a point inside it."""

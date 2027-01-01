@@ -625,28 +625,33 @@ def _wrapped(renderer, ann, text, cap):
     cannot be brought under it: the label is then cut as narrow as three
     lines allow and left to the author, who can shorten it.
     """
-    words = text.split(' ')
-    if '\n' in text or '$' in text or len(words) == 1:
+    words = _breakable(text)
+    if len(words) == 1:
         return text
-    fp = ann.get_fontproperties()
-
-    def width(s):
-        return renderer.get_text_width_height_descent(s, fp, ismath=False)[0]
-
-    if width(text) <= cap:
-        return text
-    best = None
+    best = _even_cut(renderer, ann, words, 1)
     for n in range(2, min(3, len(words)) + 1):
-        for cuts in combinations(range(1, len(words)), n - 1):
-            lines = [' '.join(words[a:b])
-                     for a, b in pairwise((0, *cuts, len(words)))]
-            widths = [width(s) for s in lines]
-            key = (max(widths), max(widths) - min(widths))
-            if best is None or key < best[0]:
-                best = (key, lines)
         if best[0][0] <= cap:
             break
-    return '\n'.join(best[1])
+        best = min(best, _even_cut(renderer, ann, words, n), key=lambda cut: cut[0])
+    return best[1]
+
+
+def _breakable(text):
+    """The words at whose spaces a label may be broken into lines: one, the
+    whole text, when it was broken by hand or holds math."""
+    return [text] if '\n' in text or '$' in text else text.split(' ')
+
+
+def _even_cut(renderer, label, words, n):
+    """The `words` of a label on `n` lines, cut as evenly as they can be: the
+    cut whose widest line is narrowest, ties going to the most even. As (what
+    decides between cuts, the widest line in pixels first; the text)."""
+    font, cuts = label.get_fontproperties(), []
+    for at in combinations(range(1, len(words)), n - 1):
+        lines = [' '.join(words[a:b]) for a, b in pairwise((0, *at, len(words)))]
+        widths = [renderer.get_text_width_height_descent(s, font, ismath=False)[0] for s in lines]
+        cuts.append(((max(widths), max(widths) - min(widths)), '\n'.join(lines)))
+    return min(cuts, key=lambda cut: cut[0])
 
 
 def _x_frac(ax, x):
@@ -769,18 +774,16 @@ def _inside(rings, xy):
 
 
 def _wordings(renderer, label, words):
-    """The ways to set an area's name: whole, then on two and on three
-    lines, each as (text, width, height) in pixels."""
-    label.set_text(words)
-    full = mpl.text.Text.get_window_extent(label, renderer).width
-    out = []
-    for lines in (1, 2, 3):
-        text = words if lines == 1 else _wrapped(renderer, label, words, full / lines * 1.05)
-        if lines > 1 and text.count('\n') + 1 != lines:
-            continue
+    """The ways to set a name: whole, then on two and on three lines, each
+    cut as evenly as it can be, as (text, width, height) in pixels. Another
+    line that leaves the name as wide as before is no way to set it."""
+    parts, out = _breakable(words), []
+    for n in range(1, min(3, len(parts)) + 1):
+        text = words if n == 1 else _even_cut(renderer, label, parts, n)[1]
         label.set_text(text)
         ext = mpl.text.Text.get_window_extent(label, renderer)
-        out.append((text, ext.width, ext.height))
+        if not out or ext.width < out[-1][1]:
+            out.append((text, ext.width, ext.height))
     return out
 
 
