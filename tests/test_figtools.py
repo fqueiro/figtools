@@ -4534,6 +4534,99 @@ def test_dots_at_the_panels_end_send_no_label_off_its_line(draw, side):
     plt.close(fig)
 
 
+_YEARS = np.arange(2017, 2025)
+
+
+def _contributions(ax):
+    """Growth and its parts, stacked up from zero and down from it."""
+    up, down = np.zeros(8), np.zeros(8)
+    for shade, part in zip(('0.55', '0.7', '0.85'), ([1.3, -.8, .3, -.7, 1.6, .6, .7, -1.2],
+                                                     [.4, -.7, .7, .9, -.4, 2.1, .4, -.3],
+                                                     [-.3, 2.1, -.1, -.1, -.2, 1.1, -.1, -.1])):
+        part = np.array(part)
+        ax.bar(_YEARS, part, bottom=np.where(part > 0, up, down), color=shade)
+        up, down = up + part.clip(0), down + part.clip(max=0)
+    return _YEARS, up + down
+
+
+def _side_by_side(ax):
+    for k in (-1, 0, 1):
+        ax.bar(_YEARS + 0.27 * k, 3 + k + np.arange(8) % 3, 0.25, color=f'{0.8 + 0.05 * k}')
+    return _YEARS, 2 + np.arange(8) % 2
+
+
+def _one_call_each(ax):
+    for name, height in zip('abc', (3, 5, 4)):
+        ax.bar(name, height, color='0.85')
+    return list('abc'), [4, 4.5, 3.5]
+
+
+def _by_month(ax):
+    months = np.array([dt.date(2023, m, 1) for m in range(1, 13)])
+    ax.bar(months, np.linspace(5, 9, 12), width=25, color='0.85')
+    return months, np.linspace(8, 7, 12)
+
+
+def _on_a_second_axis(ax):
+    bars = ax.figure.axes[0].twinx()
+    bars.bar(_YEARS, np.arange(8) + 1, color='0.85')
+    bars.tick_params(labelright=False)
+    return _YEARS, np.arange(8) + 0.5
+
+
+@pytest.mark.parametrize('side', ['right', 'left'])
+@pytest.mark.parametrize('bars', [
+    _contributions, _side_by_side, _one_call_each, _by_month, _on_a_second_axis,
+    lambda ax: (ax.bar(_YEARS, np.arange(8) + 1.0, color='0.85'), ax.invert_xaxis()) and (_YEARS, np.full(8, 0.7)),
+    lambda ax: (ax.bar(_YEARS, 5, align='edge', color='0.85'), (_YEARS, np.full(8, 4.9)))[1]],
+    ids=['contributions', 'side by side', 'one call each', 'by month', 'second axis', 'inverted', 'from the edge'])
+def test_a_line_over_bars_is_named_past_the_last_bar(bars, side):
+    """Level with its end, as past a marker. The line ends in the middle of
+    the bar, whole in the panel: the name began there, was printed across the
+    bar's edge, and was refused for it or sent far from its line."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.5))
+    x, y = bars(ax)
+    ax.plot(x, y, color='k', marker='o', ms=4, label='growth')
+    ax.tick_params(labelleft=False)
+    name, = ft.label_lines(ax, side=side)
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.6)
+        assert [f for f in ft.collisions(fig) if f[1] != 'text/text'] == []
+        box = _text_box(name, fig)
+        end = ax.transData.transform(matplotlib.dates.date2num(name.xy) if isinstance(name.xy[0], dt.date) else name.xy)
+        assert abs((box.y0 + box.y1) / 2 - end[1]) < 0.55 * box.height
+        drawn = [r.get_window_extent() for a in fig.axes for c in a.containers for r in c]
+        white = box.x0 - max(b.x1 for b in drawn) if side == 'right' else min(b.x0 for b in drawn) - box.x1
+        assert 2 < white * 72 / fig.dpi < 8
+        before = _where(fig)
+        fig.canvas.draw()
+        np.testing.assert_allclose(_where(fig), before, atol=0.5)
+    plt.close(fig)
+
+
+def test_bars_a_line_does_not_end_at_leave_its_name_where_it_was():
+    """One that stops a bar earlier, or runs past them all, is named beside
+    its end, as over no bars; `x` stands; bars that lie along x have no last
+    one; and a limit that cuts the bar ends it."""
+    ft.setup()
+    flat = np.full(8, 9.0)
+    for bars, x, kw, ends in (
+            (lambda ax: ax.bar(_YEARS, 5), _YEARS[:7], {}, 2023),
+            (lambda ax: ax.bar(_YEARS[:5], 5), _YEARS, {}, 2024),
+            (lambda ax: ax.bar(_YEARS, 5), _YEARS, {'x': 2024.1}, 2024.1),
+            (lambda ax: ax.barh(np.arange(8), _YEARS - 2000, left=2000), _YEARS, {}, 2024),
+            (lambda ax: (ax.bar(_YEARS, 5), ax.set_xlim(2016, 2024)), _YEARS, {}, 2024)):
+        fig, ax = plt.subplots(figsize=(5.9, 3.5))
+        bars(ax)
+        ax.plot(x, flat[:len(x)], color='k', label='growth')
+        name, = ft.label_lines(ax, **kw)
+        fig.canvas.draw()
+        start = ax.transAxes.inverted().transform(_text_box(name, fig).get_points())[0, 0]
+        assert start == pytest.approx(_measure._x_frac(ax, ends) + _label_lines._LABEL_GAP, abs=0.003)
+        plt.close(fig)
+
+
 @pytest.mark.parametrize('side', ['right', 'left'])
 def test_points_at_a_single_x_are_labelled_whatever_the_year(side):
     """The panel's end went to the point itself, which rounding put in or

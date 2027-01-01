@@ -112,6 +112,39 @@ def _starts(at, near, side, extra, white):
     return [max(s for s, other in zip(starts, at) if abs(other - here) < 1e-6) for here in at]
 
 
+def _past_bars(panel, at, side):
+    """Where the labels of lines that end `at` belong, in fractions of the
+    panel width: there, or at the outer edge of the last bar for a line that
+    ends at that bar.
+
+    The panel holds the whole of the last bar (`_end_panel`), while the line
+    ends in the middle of it: a label beside that point would be printed
+    across the bar's edge, or start in the panel and hang over its edge. A
+    line ends at the bar when it ends within half the way to the one before,
+    as a line through the middle of each group of bars does.
+    """
+    def turned(u):   # so that the side labelled is the one the fractions grow to
+        return u if side == 'right' else 1 - u
+
+    last = []   # of each set of bars: its outer edge, half the way to the next, its middle
+    for ax in panel.axes:
+        for bars in ax.containers:
+            if not isinstance(bars, mpl.container.BarContainer) or bars.orientation != 'vertical':
+                continue
+            x = np.array([b.get_bbox().intervalx for b in bars if b.axes is ax and b.get_visible()], float)
+            pts = np.column_stack([x.ravel(), np.zeros(x.size)])
+            x = turned(panel.inv.transform(ax.get_xaxis_transform().transform(pts))[:, 0]).reshape(-1, 2)
+            x = np.sort(x[np.isfinite(x).all(axis=1) & (x.min(axis=1) < 1)], axis=1)   # those in view
+            if len(x):
+                x = x[np.argsort(x.sum(axis=1))]
+                middle = x.mean(axis=1)
+                last.append((min(x[-1, 1], 1.0), max([np.ptp(x[-1]), *np.diff(middle[-2:])]) / 2, middle[-1]))
+    if not last:
+        return at
+    edge, reach, middle = max(last)
+    return [turned(max(turned(u), edge)) if abs(turned(u) - middle) <= reach + 1e-6 else u for u in at]
+
+
 def _refuse_rule(ax, line):
     """Raise ValueError for a labelled line drawn across the panel rather
     than in the units of the data (`axhline`): the panel's edge is where it
@@ -163,7 +196,7 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
     anchors = _to_axes(ax, ends)
     # The gap between a line's end and its label is measured on screen, so
     # where the label stands in the data follows the limits.
-    at = [a[0] if x is None else _x_frac(ax, x) for a in anchors]
+    at = _past_bars(panel, [a[0] for a in anchors], side) if x is None else [_x_frac(ax, x)] * len(anchors)
     near = [drawn[~_away(middles, a)] for a in anchors]
     for ann, start in zip(anns, _starts(at, near, side, extra, white=2 / panel_size[0])):
         px, py = ann.get_position()
@@ -300,7 +333,7 @@ def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=No
 # (`_end_panel`). A label starts `_LABEL_GAP` of the panel width past its line
 # end, which puts a margin label just beyond the panel edge and an
 # early-ending one just past where its line stops, or past the marker there
-# (`_starts`). Both are distances on screen (see `_x_frac`), so a log axis
+# (`_starts`) or the last bar (`_past_bars`). Both are distances on screen (see `_x_frac`), so a log axis
 # gets the same pad and gap as a linear one.
 _END_PAD = 0.012
 _LABEL_GAP = 0.018
@@ -528,7 +561,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     data the labels sit inside the panel at their line ends. Panels sharing
     the x-axis end at the data of the longest. The gap between a line end and
     its label is a fixed share of the panel width on screen, on a log axis as
-    on a linear one, or what it takes to clear the marker there.
+    on a linear one, or what it takes to clear the marker there, or the whole
+    of the last bar for a line that ends at it.
 
     Labels are spread apart by the measured heights of each two neighbours,
     so one on three lines sets none but those beside it apart, and moved
