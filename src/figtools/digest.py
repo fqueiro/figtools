@@ -84,6 +84,19 @@ key, has no value there, and is among what was not digested. A rule or a span
 is named by the label `refline` or `shade` wrote, else by the `label=` it was
 drawn with, else by a text written beside it by hand: on the rule, or alone
 in the span.
+
+The axes are the panels, numbered in the order the figure holds them. One
+laid over another is "a second axis over panel 1" (`twin_of`), and the insets
+come after all the others, each "an inset in panel 1" (`inset_of`). A colour
+bar is no panel: what it says it shows, its title and label, is the line
+`colour bar:` of the panels it was drawn for (`color_bars`). A panel with
+several titles has a line for each (`title` and `more_titles`), and the label
+of a secondary axis is the line `second x axis:` (`second_axes`). Before the
+panels stand the figure's own title, its shared axis labels as `x:` and `y:`
+(`xlabel`, `ylabel`), and as notes its other texts, the entries of its
+legends that name no series, and the titles of its subfigures. Of a 3D panel
+there are only the titles and the three axis labels, and a remark that the
+rest was not digested, as there is for a table.
 """
 
 import math
@@ -970,7 +983,8 @@ def _read_images(reading):
 def _read_patches(reading):
     """The patches: as shaded spans the rectangles `axvspan` and `axhspan`
     draw, across the whole of an axis; as one series of bars, after all
-    others, the rectangles in data coordinates; any other is remarked on."""
+    others, the rectangles in data coordinates; any other is remarked on, and
+    so is a table."""
     ax, X, Y = reading.ax, reading.X, reading.Y
     loose = []
     for pa in ax.patches:
@@ -994,6 +1008,7 @@ def _read_patches(reading):
         reading.missing.append(f'{type(pa).__name__} not digested; see the image')
     if loose:
         reading.series += _loose_bar_series(loose, X)
+    reading.missing += ['Table not digested; see the image' for table in ax.tables if table.get_visible()]
 
 
 def _plotted_at(v, convert):
@@ -1099,6 +1114,23 @@ def _read_boxes(reading):
             reading.notes += lines
 
 
+def _labels(entries):
+    """The labels that entries of the digest carry, as a legend shows them."""
+    return {' '.join(e['label'].split()) for e in entries if e.get('label')}
+
+
+def _legend_notes(leg, carried):
+    """A legend as notes: its title, and each entry in its handle's colour,
+    but for those whose text is in `carried`, the names already given."""
+    title = leg.get_title()
+    notes = [{'text': ' '.join(title.get_text().split())}] if title.get_visible() and title.get_text().strip() else []
+    for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
+        txt = ' '.join(t.get_text().split())
+        if txt and t.get_visible() and txt not in carried:
+            notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
+    return notes
+
+
 def _read_legend(reading):
     """The legend, as notes: its title, and the entries that name no series.
 
@@ -1108,16 +1140,8 @@ def _read_legend(reading):
     the handle is drawn from that series.
     """
     leg = reading.ax.get_legend()
-    if leg is None or not leg.get_visible():
-        return
-    title = ' '.join(leg.get_title().get_text().split())
-    if title and leg.get_title().get_visible():
-        reading.notes.append({'text': title})
-    labels = {' '.join(s['label'].split()) for s in reading.series if s.get('label')} | reading.in_legend
-    for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
-        txt = ' '.join(t.get_text().split())
-        if txt and t.get_visible() and txt not in labels:
-            reading.notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
+    if leg is not None and leg.get_visible():
+        reading.notes += _legend_notes(leg, _labels(reading.series) | reading.in_legend)
 
 
 def _name_rules(reading, beside):
@@ -1187,12 +1211,27 @@ def _panel(ax):
     here, which is thus part of its format.
     """
     kinds = {'x': _axis_kind(ax.xaxis), 'y': _axis_kind(ax.yaxis)}
-    p = {'title': next((t for t in (ax.get_title(loc) for loc in ('left', 'center', 'right')) if t), None),
+    title, *more = [t for t in (ax.get_title(loc) for loc in ('left', 'center', 'right')) if t] or [None]
+    p = {'title': title,
          'xlabel': ax.get_xlabel() or None, 'ylabel': ax.get_ylabel() or None,
          'xkind': kinds['x'][0], 'ykind': kinds['y'][0]}
+    if more:
+        p['more_titles'] = more
     for name, scale in (('xscale', ax.get_xscale()), ('yscale', ax.get_yscale())):
         if scale != 'linear':
             p[name] = scale
+    if hasattr(ax, 'zaxis'):
+        # Once drawn, its artists hold places on the page and no data.
+        p |= {'zlabel': ax.get_zlabel() or None, 'zkind': _axis_kind(ax.zaxis)[0]}
+        if ax.get_zscale() != 'linear':
+            p['zscale'] = ax.get_zscale()
+        return p | {'incomplete': ['a 3D panel; see the image']}
+    # The axes inside this one are its insets, of the class `Axes`, and its secondary axes.
+    second = [[a, label] for child in ax.child_axes
+              if not isinstance(child, mpl.axes.Axes) and child.get_visible()
+              for a, label in (('x', child.get_xlabel()), ('y', child.get_ylabel())) if label]
+    if second:
+        p['second_axes'] = second
     reading = _Reading(ax, kinds)
 
     _read_containers(reading)   # first, to claim the artists the axes lists again
@@ -1210,26 +1249,76 @@ def _panel(ax):
     return p | reading.found()
 
 
+def _figure_notes(fig, panels):
+    """The texts and legends a figure holds outside its panels, as notes, and
+    those of its subfigures, their titles included. Left out are what its own
+    title and shared axis labels say, which have a place of their own, and
+    the legend entries that are names in its panels."""
+    own = {id(getattr(fig, name, None)) for name in ('_suptitle', '_supxlabel', '_supylabel')}
+    carried = _labels(e for p in panels for kind in ('series', 'rules', 'shades') for e in p.get(kind, ()))
+    notes, figures = [], [fig]
+    for f in figures:
+        figures += [sub for sub in f.subfigs if sub.get_visible()]
+        notes += [{'text': ' '.join(t.get_text().split()), 'color': _color(t.get_color())}
+                  for t in f.texts if id(t) not in own and t.get_visible() and t.get_text().strip()]
+        notes += [n for a in f.artists if a.get_visible() for n in map(_line_note, _text_lines(a)) if n['text']]
+        notes += [{key: v for key, v in n.items() if key != '_names'}
+                  for leg in f.legends if leg.get_visible() for n in _legend_notes(leg, carried)]
+    return notes
+
+
+def _name_color_bars(bars, panels):
+    """Write what each colour bar says it shows on the panels it was drawn
+    for, or, when it was given an axes of its own, on that of the image or
+    scatter it explains. `bars` holds each with the axes it is an inset of,
+    or None, and `panels` the panels by the id of their axes."""
+    for bar, parent in bars:
+        ax = bar.ax
+        said = [*(ax.get_title(loc) for loc in ('left', 'center', 'right')), ax.get_ylabel(), ax.get_xlabel()]
+        text = '; '.join(' '.join(t.split()) for t in said if t.strip())
+        owners = getattr(ax, '_colorbar_info', {}).get('parents') or [getattr(bar.mappable, 'axes', None) or parent]
+        for p in (panels.get(id(owner)) for owner in owners):
+            if text and p is not None:
+                p.setdefault('color_bars', []).append(text)
+
+
 def describe(fig):
     """The figure's plotted content as a dict of plain Python values, with
     every point (see the module doc)."""
-    panels, seen = [], {}
+    panels, seen, of_axes, bars = [], {}, {}, []
     d = {'size_in': [round(float(v), 3) for v in fig.get_size_inches()],
          'panels': panels}
-    sup = getattr(fig, '_suptitle', None)
-    if sup is not None and sup.get_text().strip():
-        d['title'] = ' '.join(sup.get_text().split())
-    for ax in fig.axes:
-        if not ax.get_visible() or ax.get_label() == '<colorbar>':
+    for key, name in (('title', '_suptitle'), ('xlabel', '_supxlabel'), ('ylabel', '_supylabel')):
+        text = getattr(fig, name, None)
+        if text is not None and text.get_text().strip():
+            d[key] = ' '.join(text.get_text().split())
+    axes = [(ax, None) for ax in fig.axes]
+    for ax, parent in axes:   # which grows by the insets of each, after all the others
+        if not ax.get_visible():
             continue
-        key = tuple(round(float(v), 4) for v in ax.get_position().bounds)
-        p = _panel(ax)
+        bar = getattr(ax.get_axes_locator(), '_cbar', None)
+        if ax.get_label() == '<colorbar>' or (bar is not None and parent is not None):
+            bars += [(bar, parent)] if bar is not None else []
+            continue
+        p = of_axes[id(ax)] = _panel(ax)
         p['index'] = len(panels)
+        panels.append(p)
+        axes += [(child, ax) for child in ax.child_axes if isinstance(child, mpl.axes.Axes)]
+        if parent is not None:
+            p['inset_of'] = of_axes[id(parent)]['index']
+            continue
+        # Two axes in one place are two scales of one panel. An axes knows its
+        # place in its subfigure, which is that of others in theirs.
+        place = ax.get_position().transformed(ax.figure.transSubfigure - fig.transFigure)
+        key = tuple(round(float(v), 4) for v in place.bounds)
         if key in seen:
             p['twin_of'] = seen[key]
         else:
             seen[key] = p['index']
-        panels.append(p)
+    _name_color_bars(bars, of_axes)
+    notes = _figure_notes(fig, panels)
+    if notes:
+        d['notes'] = notes
     return d
 
 
@@ -1299,35 +1388,45 @@ def _series_text(s, j, series):
     return lines
 
 
+def _in_brackets(color):
+    return f' ({color})' if color else ''
+
+
+def _note_lines(notes):
+    return [f'note: {_plain(n["text"])}{_in_brackets(n.get("color"))}' for n in notes]
+
+
 def _panel_text(p, k):
     head = f'panel {k + 1}'
     if p.get('twin_of') is not None:
         head += f', a second axis over panel {p["twin_of"] + 1}'
+    if p.get('inset_of') is not None:
+        head += f', an inset in panel {p["inset_of"] + 1}'
     lines = [head]
-    if p.get('title'):
-        lines.append(f'title: {_plain(p["title"])}')
-    for a in ('x', 'y'):
+    lines += [f'title: {_plain(title)}' for title in (p.get('title'), *p.get('more_titles', ())) if title]
+    for a in ('x', 'y', 'z'):
+        if f'{a}kind' not in p:
+            continue
         kind = p[f'{a}kind'] + (f', {p[a + "scale"]} scale' if p.get(f'{a}scale') else '')
         label = f'{_plain(p[a + "label"])} ' if p.get(f'{a}label') else ''
         lines.append(f'{a}: {label}({kind})')
         if p.get(f'{a}ticks'):
             lines.append(f'{a} ticks: ' + ', '.join(f'{_plain(at)} "{_plain(name)}"'
                                                     for at, name in p[f'{a}ticks']))
+    lines += [f'second {a} axis: {_plain(label)}' for a, label in p.get('second_axes', ())]
+    lines += [f'colour bar: {_plain(text)}' for text in p.get('color_bars', ())]
     lines.append('')
     series = p.get('series', [])
     for j, s in enumerate(series, start=1):
         lines += _series_text(s, j, series) + ['']
-
-    def colour(c):
-        return f' ({c})' if c else ''
 
     extra = [f'reference line: {r["axis"]} = {_plain(r["value"])}{_quoted(r.get("label"))}'
              for r in p.get('rules', [])]
     extra += [f'shaded: {s["axis"]} from {_plain(s["from"])} to {_plain(s["to"])}'
               f'{_quoted(s.get("label"))}' for s in p.get('shades', [])]
     extra += [f'point: {_plain(q["text"])} at {_plain(q["x"])}, {_plain(q["y"])}'
-              f'{colour(q.get("color"))}' for q in p.get('points', [])]
-    extra += [f'note: {_plain(n["text"])}{colour(n.get("color"))}' for n in p.get('notes', [])]
+              f'{_in_brackets(q.get("color"))}' for q in p.get('points', [])]
+    extra += _note_lines(p.get('notes', []))
     for im in p.get('images', []):
         span = (f', values from {_plain(im["min"])} to {_plain(im["max"])}'
                 if 'min' in im else '')
@@ -1365,8 +1464,11 @@ def companion(name, source, files, d, created=None):
         return '\n'.join(lines) + '\n'
     lines += [('digest: every plotted value, one per line, to six significant digits; '
                'tab-separated columns'), '']
-    if d.get('title'):
-        lines += [f'title: {_plain(d["title"])}', '']
+    own = [f'{head}: {_plain(d[key])}' for key, head in (('title', 'title'), ('xlabel', 'x'), ('ylabel', 'y'))
+           if d.get(key)]
+    own += _note_lines(d.get('notes', []))
+    if own:
+        lines += [*own, '']
     for k, p in enumerate(d['panels']):
         lines += _panel_text(p, k)
     return '\n'.join(lines).rstrip('\n') + '\n'

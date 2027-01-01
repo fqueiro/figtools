@@ -20,6 +20,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.collections import LineCollection, PolyCollection
+from matplotlib.offsetbox import AnchoredText
 from matplotlib.transforms import (
     Affine2D,
     ScaledTranslation,
@@ -49,15 +50,16 @@ def companion(fig):
     return digest.companion('fig', None, [('fig.pdf', 5.9, 4.0)], digest.describe(fig))
 
 
-def one_text(draw):
-    """The companion's text for the figure `draw(ax)` makes, once it is found
-    the same in two runs, and read before and after the figure is drawn and
-    drawn again at the size of a slide."""
-    fig, ax = plt.subplots()
-    draw(ax)
-    text = companion(fig)
-    again, ax = plt.subplots()
-    draw(ax)
+def one_text(draw, whole=False):
+    """The companion's text for the figure `draw(ax)` makes, or with `whole`
+    `draw(fig)`, once it is found the same in two runs, and read before and
+    after the figure is drawn and drawn again at the size of a slide."""
+    def made():
+        fig = plt.figure()
+        draw(fig if whole else fig.add_subplot())
+        return fig
+    text = companion(made())
+    again = made()
     again.canvas.draw()
     assert companion(again) == text
     again.set_size_inches(4.1, 3)
@@ -976,6 +978,109 @@ def test_date_axes_read_as_iso_dates_and_twins_are_marked():
     assert d['panels'][0]['xkind'] == 'date'
     assert d['panels'][0]['series'][0]['x'] == ['2000-01-01', '2001-07-01']
     assert d['panels'][1]['twin_of'] == 0 and d['panels'][1]['series'][0]['label'] == 't'
+
+
+def body(text):
+    """A companion's text after the lines about its files."""
+    return text.split('\n\n', 1)[1]
+
+
+def test_what_a_figure_says_outside_its_panels_is_recorded():
+    """Its shared axis labels, its source and its legend, whose entries that
+    are the labels of a series or a rule say nothing new."""
+    def draw(fig):
+        a, b = fig.subplots(1, 2, sharey=True)
+        a.plot([1, 2], [1, 2], label='men', color=A)
+        a.axhline(1, label='parity')
+        b.plot([1, 2], [2, 1], color=B)
+        fig.suptitle('Pay')
+        fig.supxlabel('Year')
+        fig.supylabel('Share,\nper cent')
+        fig.text(.01, .01, 'Source:  INE', color='.5')
+        fig.text(.5, .5, 'unseen', visible=False)
+        fig.add_artist(AnchoredText('preliminary', 'upper left', bbox_to_anchor=(0, 1), bbox_transform=fig.transFigure))
+        fig.legend([*a.lines, *b.lines], ['men', 'parity', 'women'], title='Workers')
+    text = body(one_text(draw, whole=True))
+    assert text.startswith('title: Pay\nx: Year\ny: Share, per cent\nnote: Source: INE (#808080)\n'
+                           f'note: preliminary (#000000)\nnote: Workers\nnote: women ({B})\n\npanel 1\nx: (number)\n')
+    assert f'\npanel 2\nx: (number)\ny: (number)\n\nseries 1: unlabelled line 1 (line, {B})\n' in text
+    assert 'unseen' not in text
+
+
+def test_every_title_of_a_panel_and_its_secondary_axes_are_recorded():
+    def draw(ax):
+        ax.plot([1, 2], [1, 2])
+        ax.set_title('(a)', loc='left')
+        ax.set_title('Employment', loc='center')
+        ax.set_xlabel('Days')
+        ax.secondary_xaxis('top', functions=(lambda x: x * 24, lambda x: x / 24)).set_xlabel('Hours')
+        ax.secondary_yaxis('right')   # with nothing to say
+    assert body(one_text(draw)).startswith('panel 1\ntitle: (a)\ntitle: Employment\nx: Days (number)\ny: (number)\n'
+                                           'second x axis: Hours\n\nseries 1')
+
+
+def test_an_inset_is_a_panel_after_the_others():
+    """So the numbers of the others stay. One in an inset is its own."""
+    def draw(fig):
+        a, b = fig.subplots(1, 2)
+        a.plot([1, 2], [1, 2], label='whole')
+        b.plot([1, 2], [1, 2], label='other')
+        inset = a.inset_axes((.1, .6, .3, .3))
+        inset.plot([1, 1.1], [1, 1.1], label='part')
+        inset.inset_axes((.5, .5, .4, .4)).plot([1, 2], [1, 2], label='part of it')
+        b.inset_axes((.1, .6, .3, .3)).set_visible(False)
+    text = one_text(draw, whole=True)
+    assert [line for line in text.splitlines() if line.startswith(('panel', 'series'))] == [
+        'panel 1', f'series 1: whole (line, {A})', 'panel 2', f'series 1: other (line, {A})',
+        'panel 3, an inset in panel 1', f'series 1: part (line, {A})',
+        'panel 4, an inset in panel 3', f'series 1: part of it (line, {A})']
+
+
+def test_what_a_colour_bar_shows_is_said_on_its_panels():
+    """It is no panel, and its label, the unit of the values, was nowhere."""
+    def draw(fig):
+        a, b, c, d = fig.subplots(1, 4)
+        fig.colorbar(a.imshow([[1, 2], [3, 4]]), label='Share, %')
+        fig.colorbar(b.scatter([1, 2], [1, 2], c=[1, 2]), cax=b.inset_axes((1.1, 0, .05, 1))).ax.set_title('GDP')
+        fig.colorbar(c.imshow([[1, 2], [3, 4]]), ax=[c, d], orientation='horizontal', label='Both')
+        fig.colorbar(d.imshow([[1, 2], [3, 4]]), cax=c.inset_axes((1.1, 0, .05, 1)))   # with no label
+    text = one_text(draw, whole=True)
+    assert [line for line in text.splitlines() if line.startswith(('panel', 'colour bar'))] == [
+        'panel 1', 'colour bar: Share, %', 'panel 2', 'colour bar: GDP', 'panel 3', 'colour bar: Both',
+        'panel 4', 'colour bar: Both']
+    assert '\ny: (number)\ncolour bar: Share, %\n\nimage: ' in text
+
+
+def test_the_panels_of_subfigures_are_side_by_side():
+    """Each axes knows its place in its own subfigure, so the second panel was
+    a second axis over the first. Two scales of one panel still are."""
+    def draw(fig):
+        for half, name in zip(fig.subfigures(1, 2), ('Left half', 'Right half'), strict=True):
+            half.suptitle(name)
+            ax = half.subplots()
+            ax.plot([1, 2], [1, 2])
+            ax.twinx().plot([1, 2], [3, 4])
+    text = body(one_text(draw, whole=True))
+    assert text.startswith('note: Left half (#000000)\nnote: Right half (#000000)\n\npanel 1\n')
+    assert [line for line in text.splitlines() if line.startswith('panel')] == [
+        'panel 1', 'panel 2, a second axis over panel 1', 'panel 3', 'panel 4, a second axis over panel 3']
+
+
+def test_a_table_is_remarked_on_and_a_3d_panel_read_by_its_labels():
+    """Once drawn, a 3D panel's artists hold places on the page, which were
+    listed as data, and the third coordinate was nowhere."""
+    def draw(ax):
+        ax.table([['1', '2']])
+    assert one_text(draw).endswith('\n\nnot digested: Table not digested; see the image\n')
+
+    def solid(fig):
+        ax = fig.add_subplot(projection='3d')
+        ax.scatter([1, 2], [3, 4], [5, 6])
+        ax.plot_surface(*np.meshgrid([0., 1], [0., 1]), np.ones((2, 2)))
+        ax.set(title='Wages', xlabel='Age', ylabel='Schooling', zlabel='Log wage')
+    assert body(one_text(solid, whole=True)) == (
+        'panel 1\ntitle: Wages\nx: Age (number)\ny: Schooling (number)\nz: Log wage (number)\n\n'
+        'not digested: a 3D panel; see the image\n')
 
 
 def test_small_image_grids_are_digested_in_full_and_large_ones_flagged():
