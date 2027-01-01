@@ -95,6 +95,20 @@ def _joined(line):
     return line.get_linestyle() not in ('None', ' ', '') and bool(line.get_linewidth())
 
 
+def _marked(line):
+    """Whether a line draws markers at its points."""
+    return line.get_marker() not in (None, '', ' ', 'None', 'none') and line.get_markersize() > 0
+
+
+def _marks(line):
+    """The points a line draws its markers at, in its own units: all of
+    them, or those `markevery` picks, as matplotlib picks them."""
+    xy, every = np.asarray(line.get_xydata(), float), line.get_markevery()
+    if every is None or not len(xy):
+        return xy
+    return mpl.lines._mark_every_path(every, Path(xy), line.get_transform(), line.axes).vertices
+
+
 def _stroke(line):
     """The corners of a line's stroke, in its own units: those of its steps
     when it has steps, and NaN where a missing value breaks it.
@@ -129,7 +143,9 @@ def _curve(ax, line, step=0.004):
     within = _shown_within(line, ax)
     if _joined(line):
         return _densify(_on_panel(ax, line, _stroke(line)), step, within)
-    pts = _on_panel(ax, line, np.asarray(line.get_xydata(), float))
+    if not _marked(line):
+        return np.empty((0, 2))
+    pts = _on_panel(ax, line, _marks(line))
     return pts[_falls_in(pts, within)]
 
 
@@ -218,12 +234,13 @@ class _Shape(NamedTuple):
 
 
 class _Dots(NamedTuple):
-    """The markers of one scatter, at their drawn size."""
+    """The markers of one scatter or line, at their drawn size."""
 
     name: str
     clipped: bool
     centres: np.ndarray   # (N, 2)
     boxes: np.ndarray     # (N, 4), as x0, y0, x1, y1
+    line: bool            # are they drawn along with a line (`plot`)?
 
 
 class _Panel:
@@ -375,51 +392,84 @@ class _Panel:
 
     @cached_property
     def markers(self):
-        """The markers of each scatter.
+        """The markers of each scatter and of each line plotted with some,
+        those of a single point included.
 
         Scatters and dot plots draw their data as a collection rather than a
         line, so testing lines alone would let a label land on a point. A
         marker's size is its area in points squared, and its path is drawn at
         the square root of that in points, so a large dot is measured large.
         """
-        ap = self.ax.get_window_extent()
-        unit = self.ax.figure.dpi / 72
-        out = []
+        unit, out = self.ax.figure.dpi / 72, []
         for coll in self.ax.collections:
             if not isinstance(coll, mpl.collections.PathCollection) or not coll.get_visible():
                 continue
-            off = np.asarray(coll.get_offsets(), float)
+            off = _offsets(coll)
             if off.size == 0:
                 continue
             k = np.arange(len(off))
-            px = coll.get_offset_transform().transform(off)
             ext = np.array([p.get_extents().extents for p in coll.get_paths()])
-            ext = ext[k % len(ext)]
             sizes = np.asarray(coll.get_sizes(), float)
             # With no sizes the paths are drawn as they are, in pixels.
             scale = (np.sqrt(sizes[k % len(sizes)]) * unit if len(sizes)
                      else np.ones(len(off)))[:, None]
-            box = np.column_stack([px, px]) + ext * scale
-            ok = np.isfinite(box).all(axis=1)
-            origin = np.array([ap.x0, ap.y0, ap.x0, ap.y0])
-            span = np.array([ap.width, ap.height, ap.width, ap.height])
-            out.append(_Dots(_name(coll), coll.get_clip_on(),
-                             (px[ok] - origin[:2]) / span[:2], (box[ok] - origin) / span))
+            out.append(self._dots(coll, coll.get_offset_transform().transform(off), ext[k % len(ext)] * scale))
+        for ln in self.ax.get_lines():
+            if (ln.get_visible() and _marked(ln) and _from_data(ln.get_transform(), self.ax)
+                    and not getattr(ln, '_figtools_refcurve', False)):
+                out.append(self._dots(ln, ln.get_transform().transform(_marks(ln)), _marker_reach(ln) * unit))
         return out
 
-    def marker_boxes(self, size=3.0):
-        """Boxes around the markers, at their drawn size and reaching at least
-        `size` points from each centre, for placement to dodge. The floor
-        keeps small markers from being passed too closely; the drawn size
+    def _dots(self, artist, centres, reach):
+        """The `_Dots` of an artist, from its markers' centres and how far
+        they reach from there, in pixels."""
+        box = np.column_stack([centres, centres]) + reach
+        ok = np.isfinite(box).all(axis=1)
+        (x0, y0), (w, h) = self.ax.get_window_extent().min, self.ax.get_window_extent().size
+        return _Dots(_name(artist), artist.get_clip_on(),
+                     (centres[ok] - (x0, y0)) / (w, h), (box[ok] - (x0, y0, x0, y0)) / (w, h, w, h),
+                     isinstance(artist, mpl.lines.Line2D))
+
+    def marker_boxes(self, size=3.0, line=None):
+        """Boxes around the markers, one (x0, y0, x1, y1) a row, and the
+        markers' centres. The boxes, for placement to dodge, have the drawn
+        size and reach at least `size` points from each centre: the floor
+        keeps small markers from being passed too closely, and the drawn size
         keeps a large dot from being passed at all, which `collisions` would
-        refuse."""
-        ap = self.ax.get_window_extent()
-        ux = size * self.ax.figure.dpi / 72 / ap.width
-        uy = size * self.ax.figure.dpi / 72 / ap.height
-        return [Bbox.from_extents(min(x0, cx - ux), min(y0, cy - uy),
-                                  max(x1, cx + ux), max(y1, cy + uy))
-                for dots in self.markers
-                for (cx, cy), (x0, y0, x1, y1) in zip(dots.centres, dots.boxes)]
+        refuse. What the axes cut off at the panel's edge is left out. With
+        `line` True or False, those drawn along with a line alone, or those
+        of scatters."""
+        reach = size * self.ax.figure.dpi / 72 / self.ax.get_window_extent().size
+        out = [np.empty((0, 6))]
+        for dots in self.markers:
+            if line in (None, dots.line):
+                boxes = np.column_stack([np.minimum(dots.boxes[:, :2], dots.centres - reach),
+                                         np.maximum(dots.boxes[:, 2:], dots.centres + reach)])
+                if dots.clipped:
+                    boxes = boxes.clip(0, 1)
+                out.append(np.column_stack([boxes, dots.centres])[(boxes[:, :2] < boxes[:, 2:]).all(axis=1)])
+        out = np.vstack(out)
+        return out[:, :4], out[:, 4:]
+
+
+def _offsets(coll):
+    """Where a collection repeats its shape, in its own units: NaN for a
+    point matplotlib leaves out, masked or with no value to colour it by."""
+    return np.ma.filled(np.ma.asarray(coll.get_offsets(), float), np.nan)
+
+
+def _marker_reach(line):
+    """How far a line's markers reach from their centres, in points: to the
+    left, below, to the right and above, half the width of their edge
+    included."""
+    style, size, edge = line._marker, line.get_markersize(), line.get_markeredgewidth() / 2
+    if isinstance(style.get_marker(), str) and style.get_marker() == ',':
+        size, edge = 1, 0   # a pixel, whatever the size asked for
+    shapes = [(style.get_path(), style.get_transform())]
+    if style.get_alt_path() is not None:   # the other half of one in two colours
+        shapes.append((style.get_alt_path(), style.get_alt_transform()))
+    box = Bbox.union([path.get_extents(transform) for path, transform in shapes])
+    return box.extents * size + (-edge, -edge, edge, edge)
 
 
 def _meets(box, shape):
@@ -461,11 +511,18 @@ def _crosses(rect, curve):
          & (curve[:, 1] >= rect.y0) & (curve[:, 1] <= rect.y1)).any())
 
 
-def _hits(box, boxes, curves, pad=0.006, shapes=()):
-    """Does `box` (axes fraction) touch another label or a marker, cross a
-    data line, or cross the edge of a filled shape?"""
+def _touched(box, boxes):
+    """Which of `boxes`, one (x0, y0, x1, y1) a row, does `box` touch?"""
+    return ((boxes[:, 0] <= box.x1) & (boxes[:, 2] >= box.x0)
+            & (boxes[:, 1] <= box.y1) & (boxes[:, 3] >= box.y0))
+
+
+def _hits(box, boxes, dots, curves, pad=0.006, shapes=()):
+    """Does `box` (axes fraction) touch another label, of those in `boxes`,
+    or a marker (`marker_boxes`), cross a data line, or cross the edge of a
+    filled shape?"""
     r = _pad_box(box, pad)
-    return (any(r.overlaps(b) for b in boxes)
+    return (any(r.overlaps(b) for b in boxes) or _touched(r, dots).any()
             or any(_crosses(r, c) for c in curves)
             or any(_meets(r, s) for s in shapes))
 
@@ -601,9 +658,9 @@ def _mark_boxes(grid, boxes, x0, y0):
     """Mark in `grid` every cell each box (left, bottom, right, top, in
     points) touches, as `_mark_points` marks points."""
     rows, cols = grid.shape
-    for bx0, by0, bx1, by1 in boxes:
-        a, b = max(int(np.floor(bx0)) - x0, 0), min(int(np.ceil(bx1)) - x0, cols - 1)
-        c, d = max(int(np.floor(by0)) - y0, 0), min(int(np.ceil(by1)) - y0, rows - 1)
+    first = np.maximum(np.floor(boxes[:, :2]).astype(int) - (x0, y0), 0)
+    last = np.minimum(np.ceil(boxes[:, 2:]).astype(int) - (x0, y0), (cols - 1, rows - 1))
+    for (a, c), (b, d) in zip(first.tolist(), last.tolist()):
         if a <= b and c <= d:
             grid[c:d + 1, a:b + 1] = True
 

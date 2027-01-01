@@ -16,6 +16,7 @@ from ._measure import (
     _axis_texts,
     _crosses,
     _holds,
+    _joined,
     _left_axis_texts,
     _letter_boxes,
     _meets,
@@ -301,8 +302,9 @@ def _misplaced(labels):
 
 def _over_lines(labels, panel, pad):
     """Each label on a plotted line or stroke. A name that is itself the mark
-    sits on lines as a dot would."""
-    curves = [(_name(ln), path) for ln, path in panel.lines]
+    sits on lines as a dot would. A series of markers alone has no line, and
+    is measured by them."""
+    curves = [(_name(ln), path) for ln, path in panel.lines if _joined(ln)]
     curves += [('unlabelled stroke', path) for path in panel.strokes]
     for b in labels:
         for name, path in curves if not b.mark else ():
@@ -313,6 +315,14 @@ def _over_lines(labels, panel, pad):
             if _crosses(_pad_box(b.box, pad), away) and (
                     b.letters is None or any(_crosses(_pad_box(c, pad), away) for c in b.letters)):
                 yield 'label/line', f'{b.text!r} over the {name!r} line'
+
+
+def _reaches(box, boxes):
+    """Which markers, given by the boxes around them, a letter reaches, each
+    taken for a disc: `label_lines_inside` keeps its letters that far from
+    them, where the corner of a marker's box may be nearer and empty."""
+    middle, half = (boxes[:, :2] + boxes[:, 2:]) / 2, (boxes[:, 2:] - boxes[:, :2]) / 2
+    return (((middle.clip(box.min, box.max) - middle) / half) ** 2).sum(axis=1) < 1
 
 
 def _over_shapes_and_markers(labels, panel, pad):
@@ -333,6 +343,8 @@ def _over_shapes_and_markers(labels, panel, pad):
                    & (dots.boxes[:, 1] < seen.y1) & (dots.boxes[:, 3] > seen.y0))
             if b.anchor is not None:
                 hit &= _away(dots.centres, b.anchor)
+            if b.letters is not None and hit.any():
+                hit &= np.any([_reaches(_pad_box(c, pad), dots.boxes) for c in b.letters], axis=0)
             if hit.any():
                 yield 'label/marker', f'{b.text!r} over the {dots.name!r} markers'
 
@@ -369,9 +381,11 @@ def collisions(fig, pad=0.004):
     area's name (`label_area`) belongs wholly inside its area, so it has no
     such allowance, and to it alone each layer of a filled contour map
     (`contourf`) is a shape; to other labels the layers are a field of
-    colour, as heatmap cells are. Shaded spans (`shade`, `axvspan`) are furniture a label may cross,
-    as reference rules are, and strokes whose ends are measured by the panel. Scatter markers are measured at their drawn
-    size, with the same allowance near a label's own anchor as lines.
+    colour, as heatmap cells are. Shaded spans (`shade`, `axvspan`) are
+    furniture a label may cross, as reference rules are, and strokes whose
+    ends are measured by the panel. Markers, of a scatter or of a line, are
+    measured at their drawn size, with the same allowance near a label's own
+    anchor as lines.
 
     Tick labels, axis labels, titles and figure-level text are measured
     against one another and against the labels, in the panel or across

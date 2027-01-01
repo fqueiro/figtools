@@ -14,10 +14,12 @@ from ._measure import (
     _away,
     _hits,
     _holds,
+    _pad_box,
     _Panel,
     _plotted,
     _settled_texts,
     _to_axes,
+    _touched,
 )
 from ._style import GREY, _Drawn, _merged, _text_size
 
@@ -43,10 +45,9 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
 
     # A label must not cover a point either, its own or an unlabelled one,
     # nor a scatter's marker at its drawn size.
-    marks = [Bbox.from_bounds(p[0] - 2.5 * ux, p[1] - 2.5 * uy,
-                              5 * ux, 5 * uy)
-             for p in _to_axes(ax, list(pts) + list(cloud))]
-    marks += panel.marker_boxes(2.5)
+    spots, reach = _to_axes(ax, list(pts) + list(cloud)), (2.5 * ux, 2.5 * uy)
+    marks = np.vstack([np.column_stack([spots - reach, spots + reach]), panel.marker_boxes(2.5, line=False)[0]])
+    plotted, centres = panel.marker_boxes(2.5, line=True)
     blocked = panel.boxes(fixed)
     # Lines and strokes (dumbbell connectors, stems, intervals) are data ink
     # that `collisions` measures, so a label must not rest on one either.
@@ -67,6 +68,10 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
         # a shape holding the point (the bar or band it belongs to) is its own
         own = [s for s in panel.shapes if not _holds(s, at[i])]
         near = [c[_away(c, at[i])] for c in curves]
+        # A marker drawn along with a line at the very point named: its label
+        # stands beside it, as near as `offset` says, but not on it.
+        mine = np.abs(centres - at[i]).max(axis=1, initial=0) < 1e-6
+        dots = np.vstack([marks, plotted[~mine]])
         for k in (1.0, 2.0, 3.4, 5.0, 7.0, 9.5, 12.0, 15.0):
             for ha, va, sx, sy in _SPOTS:
                 dx, dy = sx * k * offset * ux, sy * k * offset * uy
@@ -78,7 +83,8 @@ def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
                 if box.x0 < 0.002 or box.x1 > 0.998 or \
                         box.y0 < 0.002 or box.y1 > 0.998:
                     continue
-                if not _hits(box, blocked + marks, near, pad=0.005, shapes=own):
+                if not (_hits(box, blocked, dots, near, pad=0.005, shapes=own)
+                        or _touched(_pad_box(box, -0.002), plotted[mine]).any()):
                     best = (ha, va, sx * k * offset, sy * k * offset, k)
                     break
             if best:
@@ -186,13 +192,13 @@ def _place_key(renderer, ax, anns, lineheight, order, fixed):
     # A key parked across a rule reads as clutter, where a short label may
     # cross one.
     curves = panel.curves + panel.rules
-    others = panel.boxes(fixed) + panel.marker_boxes()
+    others, (dots, _) = panel.boxes(fixed), panel.marker_boxes()
 
     for loc in order:
         ha, va, x0, y0, step = _corner(loc, lineheight, len(anns))
         left = x0 if ha == 'left' else x0 - w
         top = y0 if va == 'top' else y0 + max(b.height for b in boxes)
-        if not _hits(Bbox.from_bounds(left, top - h, w, h), others, curves,
+        if not _hits(Bbox.from_bounds(left, top - h, w, h), others, dots, curves,
                      shapes=panel.shapes):
             break
     else:

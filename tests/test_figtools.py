@@ -4437,11 +4437,11 @@ def test_a_line_drawn_in_steps_is_measured_step_by_step(where, on, off, marker):
     fig, ax = _hundred()
     ax.step([0, 50, 100], [10, 90, 50], where=where, marker=marker, label='tariff')
     note = _note(ax, 0, 0)
-    for places, found in ((on, {'label/line'}), (off, set())):
+    for places, found in ((on, True), (off, False)):
         for place in places:
             note.set_position(place)
             fig.canvas.draw()
-            assert _kinds(fig) == found, place
+            assert ('label/line' in _kinds(fig)) == found, place
     plt.close(fig)
 
 
@@ -4583,6 +4583,134 @@ def test_steps_and_gaps_leave_the_names_where_they_are_from_draw_to_draw(draw, p
         before = [t.get_position() for t in ax.texts]
         fig.canvas.draw()
         assert [t.get_position() for t in ax.texts] == before
+    plt.close(fig)
+
+
+# --- markers drawn with plot, and points left out ---------------------------------
+
+@pytest.mark.parametrize('draw', [
+    lambda ax, x, y: ax.plot(x, y, 'o', ms=20),
+    lambda ax, x, y: ax.plot(x, y, '-o', ms=20),
+    lambda ax, x, y: ax.plot(x, y, marker='o', ls='', ms=19, mew=1),
+    lambda ax, x, y: ax.errorbar(x, y, yerr=5, fmt='o', ms=20),
+    lambda ax, x, y: ft.pointrange(ax, x, y, y - 5, y + 5, markersize=20),
+    lambda ax, x, y: ax.scatter(x, y, s=400)], ids=['plot', 'line', 'no stroke', 'error bars', 'pointrange', 'scatter'])
+@pytest.mark.parametrize('n', [1, 3], ids=['one point', 'three'])
+def test_a_dot_is_measured_at_its_size_whatever_drew_it(draw, n):
+    fig, ax = _hundred()
+    draw(ax, np.array([50.0, 20, 80])[:n], np.array([50.0, 20, 20])[:n])
+    point = 100 * fig.dpi / 72 / ax.get_window_extent().width
+    note = ax.text(0, 50, 'a note', va='center')
+    for distance, found in ((8, {'label/marker'}), (13, set())):
+        note.set_x(50 + distance * point)
+        assert _kinds(fig) - {'label/line'} == found
+    plt.close(fig)
+
+
+def test_only_the_markers_drawn_are_measured():
+    fig, ax = _hundred()
+    x = np.arange(10, 100, 10)
+    dots, = ax.plot(x, 0 * x + 50, 'o', ms=14, markevery=2)
+    note = _note(ax, 20, 50, 'i')
+    assert ft.collisions(fig) == []
+    for every, found in ((None, True), ((1, 2), True), (slice(0, 1), False), ([1, 3], True), (0.5, False)):
+        dots.set_markevery(every)
+        assert bool(ft.collisions(fig)) == found, every
+    dots.set_markevery(None)
+    note.set_position((20, 54.5))   # over the edge of a dot, clear of its middle
+    for marker, found in (('o', True), (',', False), ('', False)):
+        dots.set_marker(marker)
+        assert bool(ft.collisions(fig)) == found, marker
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('size', [(5.9, 3.6), (4.1, 2.5), (2.2, 2.2)])
+@pytest.mark.parametrize('marker, ms', [('o', 4), ('s', 6), ('D', 12)])
+def test_a_margin_label_stays_level_with_the_marker_at_its_lines_end(size, marker, ms):
+    """A label stands a few points from its line's end, nearer than a large
+    marker reaches, and the markers at the ends of the lines around it do not
+    reach into the margin."""
+    ft.setup()
+    fig, ax = plt.subplots(figsize=size)
+    for y, last in ((1, 2020), (2, 2020), (3, 2012)):
+        ax.plot([2000, 2010, last], [y, y + 0.1, y + 0.2], ls='-', marker=marker, ms=ms, label=f'line {y}')
+    names = ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    at = [_measure._to_axes(ax, [t.get_position(), t.xy])[:, 1] for t in names]
+    assert all(abs(label - end) < 1e-3 for label, end in at)
+    plt.close(fig)
+
+
+def test_a_dot_cut_off_at_the_panels_edge_moves_no_label_in_the_margin():
+    fig, ax = _hundred()
+    ax.plot([0, 100], [50, 50], label='named')
+    ax.scatter([100, 130], [56, 50], s=300, color='0.6')
+    (name,) = ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    assert name.get_position()[1] == pytest.approx(50)
+    plt.close(fig)
+
+
+def test_point_labels_stand_beside_a_plotted_dot_and_off_the_others():
+    fig, ax = _hundred()
+    ax.plot([20, 50, 56], [50, 50, 50], 'o', ms=7)
+    label, other = ft.label_points(ax, [20, 50], [50, 50], ['one', 'two'])
+    assert ft.collisions(fig) == []
+    assert label.xyann == (5, 0) and not label.arrow_patch.get_visible()   # as without the dot
+    assert other.get_ha() == 'right'
+    plt.close(fig)
+    fig, ax = _hundred()
+    ax.plot([50], [50], 'o', ms=20)
+    label, = ft.label_points(ax, [50], [50], ['on a large one'])
+    fig.canvas.draw()
+    assert np.hypot(*label.xyann) >= 10
+    plt.close(fig)
+
+
+def test_a_key_keeps_off_a_single_plotted_dot():
+    fig, ax = _hundred()
+    ax.plot([0, 100], [5, 5])
+    ax.plot([6], [92], 'o', ms=9)
+    entries = ft.key(ax, [('one', 'C0'), ('two', 'C1')])
+    assert ft.collisions(fig) == []
+    assert entries[0].get_ha() == 'right'
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('marker', ['o', 's', '^'])
+@pytest.mark.parametrize('ms', [4, 9, 18])
+def test_names_inside_keep_their_distance_from_the_markers_and_pass(marker, ms):
+    """They are kept off a line's markers as off its stroke, by their
+    letters, so the check, which reads boxes around the markers, must not
+    find a name near the empty corner of one."""
+    fig, ax, _ = _lines(Exports=5 + YEAR * 1.2, Imports=30 - YEAR * 0.3)
+    for line in ax.lines:
+        line.set(marker=marker, markersize=ms)
+    names = ft.label_lines_inside(ax)
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.6)
+        assert ft.collisions(fig) == []
+    names[0].set_position(_measure._to_axes(ax, [(2010, 5 + 1.2 * 10)])[0])
+    ax.figure._figtools_jobs.clear()   # moved by hand onto its own line
+    assert {'label/line', 'label/marker'} <= _kinds(fig)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('leave_out', [
+    lambda ax, x, y, gone: ax.scatter(x, np.ma.masked_where(gone, y), s=60),
+    lambda ax, x, y, gone: ax.scatter(np.ma.masked_where(gone, x), y, s=60),
+    lambda ax, x, y, gone: ax.scatter(x, y, s=60, c=np.where(gone, np.nan, y)),
+    lambda ax, x, y, gone: ax.plot(x, np.ma.masked_where(gone, y), 'o', ms=8),
+    lambda ax, x, y, gone: ax.plot(x, np.where(gone, np.nan, y), 'o', ms=8)],
+    ids=['masked y', 'masked x', 'no colour', 'plot, masked', 'plot, nan'])
+def test_a_point_that_is_not_drawn_is_in_nobodys_way(leave_out):
+    fig, ax = _hundred()
+    x = np.array([20.0, 50, 80])
+    leave_out(ax, x, x, x == 50)
+    _note(ax, 50, 50)
+    assert ft.collisions(fig) == []
+    _note(ax, 80, 80)
+    assert _kinds(fig) == {'label/marker'}
     plt.close(fig)
 
 

@@ -21,6 +21,8 @@ from ._measure import (
     _letters_box,
     _mark_boxes,
     _mark_points,
+    _marked,
+    _marks,
     _Panel,
     _plotted_lines,
     _refuse_alike,
@@ -204,8 +206,8 @@ def _line_ink(ax, line, w, h):
     out = []
     if _joined(line):
         out.append((_densify(to_points(_stroke(line)), 0.5, ((0, 0), (w, h))), line.get_linewidth() / 2))
-    if line.get_marker() not in (None, '', ' ', 'None', 'none'):
-        out.append((to_points(np.asarray(line.get_xydata(), float)),
+    if _marked(line):
+        out.append((to_points(_marks(line)),
                     (line.get_markersize() + line.get_markeredgewidth()) / 2))
     shown = [(p[(p >= 0).all(axis=1) & (p <= (w, h)).all(axis=1)], r) for p, r in out]
     # A line through thousands of observations passes the same point many
@@ -308,7 +310,7 @@ def _ground(renderer, ax, lines, size, spare):
         for c in curves:
             if len(c):
                 _mark_points(out, c * (w, h), x0, y0)
-        _mark_boxes(out, [(b.x0 * w, b.y0 * h, b.x1 * w, b.y1 * h) for b in boxes], x0, y0)
+        _mark_boxes(out, np.asarray(boxes, float).reshape(-1, 4) * (w, h, w, h), x0, y0)
         return out
 
     def filled(path):
@@ -364,14 +366,16 @@ def _ground(renderer, ax, lines, size, spare):
     for path in spans:
         tint = np.maximum(tint, 3.0 * filled(path))
 
-    texts = panel.boxes(t for t in _settled_texts(ax) if t.get_text().strip()) + panel.packed_boxes()
+    texts = [b.extents for b in panel.boxes(t for t in _settled_texts(ax) if t.get_text().strip())
+             + panel.packed_boxes()]
     shapes = grid([c for solid in panel.shapes for c in outline(solid.outline)])
-    marks = shapes | grid(panel.strokes, texts + panel.marker_boxes())
-    # The lines themselves are kept clear of by the distance to the letters.
+    # The lines, with their markers, are kept clear of by their distance to
+    # the letters.
+    marks = shapes | grid(panel.strokes, [*texts, *panel.marker_boxes(line=False)[0]])
     ruled = grid(panel.rules + [c for path in spans for c in outline(path)]
                  + [_curve(ax, ln) for ln in ax.get_lines()
                     if getattr(ln, '_figtools_refcurve', False)],
-                 panel.boxes(t for t in _axis_texts(ax) if t.get_text().strip()))
+                 [b.extents for b in panel.boxes(t for t in _axis_texts(ax) if t.get_text().strip())])
     # The check's own padding and a little over, for text that another
     # renderer draws a hair wider.
     pad = 0.004 * w + 0.5, 0.004 * h + 0.5

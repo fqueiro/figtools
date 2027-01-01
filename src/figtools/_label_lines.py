@@ -15,6 +15,7 @@ from ._measure import (
     _in_data,
     _left_axis_texts,
     _name,
+    _offsets,
     _Panel,
     _plotted_lines,
     _refuse_alike,
@@ -146,7 +147,8 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     for i, f in zip(at_edge, spread):
         want[i] = f
 
-    blocked = panel.boxes(fixed) + panel.marker_boxes()
+    blocked = panel.boxes(fixed)
+    dots, centres = panel.marker_boxes()
 
     def rect(i, y):
         return Bbox.from_bounds(pos[i][0] + off[i][0], y + off[i][1],
@@ -154,8 +156,9 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
 
     def obstacles(i):
         # The label's own line runs right up to the anchor it is placed
-        # against, so that stretch is not something to dodge.
-        return [c[_away(c, anchors[i])] for c in panel.curves]
+        # against, so that stretch is not something to dodge, nor is a
+        # marker there.
+        return dots[_away(centres, anchors[i])], [c[_away(c, anchors[i])] for c in panel.curves]
 
     def walls(i):
         # Nor is a shape holding the line's end, such as the line's band.
@@ -165,11 +168,11 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
         """The height nearest the wanted one, on either side of it, where the
         label is clear of everything and above `floor`; None if none is."""
         step = max(heights[i] * 1.05, 0.028)
-        near, own = obstacles(i), walls(i)
+        (marks, near), own = obstacles(i), walls(i)
         for dy in [0.0] + [s * k * step for k in range(1, 13) for s in (1, -1)]:
             y = want[i] + dy
             if (y - heights[i] / 2 >= floor and y + heights[i] / 2 <= 0.995
-                    and not _hits(rect(i, y), blocked, near, shapes=own)):
+                    and not _hits(rect(i, y), blocked, marks, near, shapes=own)):
                 return y
         return None
 
@@ -316,7 +319,7 @@ def _x_reach(ax):
         if not coll.get_visible():
             continue
         if _in_data(coll.get_offset_transform(), ax):   # markers, arrows
-            at = np.ma.filled(np.ma.asarray(coll.get_offsets(), float), np.nan)
+            at = _offsets(coll)
             out += _ends(ax, at[np.isfinite(at).all(axis=1), 0])
         elif isinstance(coll.get_offset_transform(), AffineDeltaTransform):
             out += list(ax.dataLim.intervalx)   # `hexbin`, whose cells only the axes know

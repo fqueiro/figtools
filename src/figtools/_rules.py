@@ -19,6 +19,7 @@ from ._measure import (
     _settled_texts,
     _to_axes,
     _to_data,
+    _touched,
 )
 from ._style import GREY, _Drawn, _merged, _text_size
 
@@ -59,14 +60,14 @@ def _headroom(panel, box, want):
         return float(points[inside, 1].max(initial=0.0))
 
     column = (box.x0 - 0.01, 0), (box.x1 + 0.01, np.inf)
-    markers = panel.marker_boxes()
+    markers, _ = panel.marker_boxes()
     # An arrow may come from another panel, and end above this one's data.
     shapes = [s for s in panel.shapes if not s.arrow]
     top = max([1 - want, *map(height, panel.curves)])
     while True:
         # Where the label will be, in the panel as it is now.
         place = Bbox.from_extents(box.x0, top, box.x1, top / (1 - want))
-        on = [b.y1 for b in markers if b.overlaps(place)]
+        on = [*markers[_touched(place, markers), 3]]
         on += [height(_densify(p, within=column)) for s in shapes if _meets(place, s)
                for p in s.outline.to_polygons(closed_only=False)]
         if max(on, default=0.0) <= top + 1e-9:
@@ -142,7 +143,7 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
     flipped = rule and _rule_side(renderer, ax, ann, axis, raise_top=grows)
     panel = _Panel(ax, renderer)
     box = panel.box(ann)
-    others = panel.boxes(fixed) + panel.marker_boxes()
+    others, (dots, _) = panel.boxes(fixed), panel.marker_boxes()
     j = 0 if axis == 'y' else 1
     here = ann.xy[j]
     for w in order:
@@ -153,7 +154,7 @@ def _slide(renderer, ax, ann, axis, order, fixed, grow=False, rule=False):
         lo, hi = (cand.x0, cand.x1) if axis == 'y' else (cand.y0, cand.y1)
         if rule and (lo < 0 or hi > 1):
             continue
-        if not _hits(cand, others, panel.curves, shapes=panel.shapes):
+        if not _hits(cand, others, dots, panel.curves, shapes=panel.shapes):
             break
     else:
         # The data fills the panel wherever this label could go. Make room at

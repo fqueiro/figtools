@@ -58,6 +58,7 @@ import matplotlib.dates as mdates
 import matplotlib.offsetbox
 import numpy as np
 
+from ._measure import _offsets
 from ._style import GREY
 
 COMPANION = '.digest.txt'   # the suffix of the companion `save` writes beside a figure's PDFs
@@ -336,7 +337,7 @@ def _point_series(coll, X, Y):
     """The points of one `scatter` as a series, in the colour of their faces,
     or of their edges when they are hollow. A colour or a size that varies
     by point is remarked on and not listed."""
-    off = np.asarray(coll.get_offsets(), float)
+    off = _offsets(coll)
     if len(off) == 0:
         return []
     faces = np.atleast_2d(np.asarray(coll.get_facecolors()))

@@ -403,6 +403,16 @@ def test_error_bars_drawn_for_some_points_go_to_those_points():
     assert pc['incomplete'] == ['1 error bars that may be of several points not digested; see the image']
 
 
+@pytest.mark.parametrize('draw', [
+    lambda ax, x: ax.scatter(x, np.ma.masked_equal(x, 3.0)),
+    lambda ax, x: ax.scatter(x, x, c=np.where(x == 3, np.nan, x))], ids=['masked', 'no colour'])
+def test_a_point_the_scatter_leaves_out_keeps_its_value_out_of_the_companion(draw):
+    fig, ax = plt.subplots()
+    draw(ax, np.arange(1, 5.0))
+    text = companion(fig)
+    assert '\n2\t2\nNA\tNA\n4\t4\n' in text and '3\t3' not in text
+
+
 def test_an_error_missing_on_one_side_is_missing():
     """Matplotlib draws nothing of a bar one end of which is missing."""
     fig, ax = plt.subplots()
