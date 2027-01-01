@@ -3357,6 +3357,64 @@ def test_label_lines_refuses_two_series_drawn_alike():
     plt.close(fig)
 
 
+@pytest.mark.parametrize('rule, advice', [
+    (lambda ax: ax.axhline(5, label='target', color='C1'), r"refline\(ax, y, 'target'\)"),
+    (lambda ax: ax.axhline(5, 0.5, 1, label='target', color='C1'), r"refline\(ax, y, 'target'\)"),
+    (lambda ax: ax.axvline(2010, label='target', color='C1'), r"refline\(ax, x, 'target', axis='x'\)"),
+    (lambda ax: ax.axline((2000, 1), slope=0.2, label='target', color='C1'), 'between two points of the data'),
+    (lambda ax: ax.plot([0, 1], [0.5, 0.5], transform=ax.transAxes, label='target'), 'between two points'),
+], ids=['horizontal', 'half across', 'vertical', 'slanted', 'in shares of the panel'])
+@pytest.mark.parametrize('side', ['right', 'left'])
+def test_label_lines_refuses_a_rule_that_carries_a_label(rule, advice, side):
+    """Its ends are shares of the panel: read as values, they put its name at
+    x = 1, or asked for wider limits where the years start at 2000."""
+    ft.setup()
+    for x in (np.arange(2000, 2021), np.linspace(0, 10, 21)):
+        fig, ax = plt.subplots()
+        ax.plot(x, np.linspace(0, 10, 21), label='trade')
+        ax.tick_params(labelleft=False)
+        rule(ax)
+        with pytest.raises(ValueError, match=f"'target' is a rule drawn across the panel.*{advice}"):
+            ft.label_lines(ax, side=side)
+        assert not ax.texts
+        plt.close(fig)
+
+
+@pytest.mark.parametrize('nonpositive', ['clip', 'mask'])
+@pytest.mark.parametrize('last', [0.0, -1.0])
+@pytest.mark.filterwarnings('ignore')   # matplotlib's own, of a layout with a text a thousand decades off
+def test_a_line_that_ends_where_a_log_axis_has_no_place_is_refused(last, nonpositive):
+    """Whether the scale is set before the labels or after them: then the
+    label stood a thousand decades off, or the draw stopped on an error of
+    its own."""
+    says = f"'a' ends at .2020, {last:g}., and the y-axis, on a log scale, has no place for {last:g}"
+    for first in (True, False):
+        ft.setup()
+        fig, ax = plt.subplots()
+        ax.plot([2000, 2010, 2020], [3, 2, last], label='a')
+        ax.plot([2000, 2010, 2020], [1, 2, 3], label='b')
+        if first:
+            ax.set_yscale('log', nonpositive=nonpositive)
+            with pytest.raises(ValueError, match=f'{says}; end the line at its last positive value'):
+                ft.label_lines(ax)
+        else:
+            ft.label_lines(ax)
+            ax.set_yscale('log', nonpositive=nonpositive)
+            with pytest.raises(ValueError, match=says):
+                fig.canvas.draw()
+        plt.close(fig)
+    fig, ax = plt.subplots()   # a zero on the way, or at the other end, is no matter
+    ax.plot([0, 1, 10, 100], [0, 1, 0, 3], label='a')
+    ax.tick_params(labelleft=False)
+    ft.label_lines(ax)
+    ax.set_xscale('log', nonpositive=nonpositive)
+    ax.set_yscale('log', nonpositive=nonpositive)
+    fig.canvas.draw()
+    with pytest.raises(ValueError, match='starts at .0, 0., and the x-axis.*start the line at its first positive'):
+        ft.label_lines(ax, side='left', texts=['0'])
+    plt.close(fig)
+
+
 def test_label_lines_tells_lines_in_one_colour_apart_by_dashes_or_markers():
     ft.setup()
     fig, ax = plt.subplots(figsize=(5.9, 3.4))
@@ -5324,6 +5382,43 @@ def test_label_points_takes_dates():
     ax.plot(days, [1, 3, 2], 'o')
     ft.label_points(ax, days[:2], [1, 3], ['first', 'second'], avoid=[(days[2], 2)])
     assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('missing', ['nan', 'None', 'pandas NA', 'no date'])
+def test_label_points_names_the_label_whose_point_is_missing(missing):
+    import pandas as pd
+    ft.setup()
+    fig, ax = plt.subplots()
+    x, y = {'nan': ([1, 2, 3], [1, np.nan, 3]), 'None': ([1, None, 3], [1, 2, 3]),
+            'pandas NA': ([1, 2, 3], pd.Series([1, None, 3], dtype='Float64')),
+            'no date': (pd.to_datetime(['2001-01-01', None, '2003-01-01']), [1, 2, 3])}[missing]
+    ax.scatter(pd.Series(x), pd.Series(y, dtype=float))
+    with pytest.raises(ValueError, match="no place on the axes for the point of 'Spain'.*missing"):
+        ft.label_points(ax, x, y, ['Portugal', 'Spain', 'France'])
+    assert not ax.texts
+    here = [0, 2]   # a missing point among the unnamed ones is in nobody's way
+    ft.label_points(ax, pd.Series(x).iloc[here], pd.Series(y).iloc[here], ['Portugal', 'France'], avoid=zip(x, y))
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+@pytest.mark.filterwarnings('ignore')   # matplotlib's own, of a layout with a text a thousand decades off
+def test_label_points_refuses_a_point_a_log_axis_does_not_show():
+    for nonpositive in ('clip', 'mask'):
+        ft.setup()
+        fig, ax = plt.subplots()
+        ax.scatter([1, 2, 3], [0, 2, 3])
+        ax.set_yscale('log', nonpositive=nonpositive)
+        with pytest.raises(ValueError, match="the point of 'Malta'.*0 on a log one"):
+            ft.label_points(ax, [1, 2], [0, 2], ['Malta', 'Spain'])
+        plt.close(fig)
+    fig, ax = plt.subplots()   # the scale set last
+    ax.scatter([1, 2, 3], [0, 2, 3])
+    ft.label_points(ax, [1, 2], [0, 2], ['Malta', 'Spain'])
+    ax.set_yscale('log')
+    with pytest.raises(ValueError, match="the point of 'Malta'"):
+        fig.canvas.draw()
     plt.close(fig)
 
 

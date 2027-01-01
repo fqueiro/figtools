@@ -89,6 +89,13 @@ def _settled_texts(ax):
     return [t for a in _same_place(ax) for t in a.texts if not getattr(t, '_figtools_beside', False)]
 
 
+def _has_place(axis, v):
+    """Whether an axis has a place for the value `v`, which a log one has not
+    for 0: matplotlib leaves it out or puts it a thousand decades away."""
+    return (tuple(axis.limit_range_for_scale(v, v)) == (v, v)
+            and bool(np.isfinite(axis.get_transform().transform(np.array([float(v)]))).all()))
+
+
 def _to_axes(ax, pts):
     """Data coordinates -> axes fraction, honouring log and inverted scales."""
     pts = np.atleast_2d(np.asarray(pts, float))
@@ -97,10 +104,15 @@ def _to_axes(ax, pts):
 
 def _plotted(ax, xy):
     """A point given in data units (numbers, category names, dates) as the
-    numbers it is plotted at."""
+    numbers it is plotted at, NaN for a missing value."""
+    def number(v):
+        try:
+            return float(np.ravel(v)[0])
+        except TypeError:   # a pandas NA and None are no numbers at all
+            return np.nan
+
     x, y = xy
-    return (float(np.ravel(ax.convert_xunits(x))[0]),
-            float(np.ravel(ax.convert_yunits(y))[0]))
+    return number(ax.convert_xunits(x)), number(ax.convert_yunits(y))
 
 
 def _to_data(ax, pts):

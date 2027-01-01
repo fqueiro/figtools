@@ -12,6 +12,7 @@ from numpy.typing import ArrayLike
 from ._engine import _defer
 from ._measure import (
     _away,
+    _has_place,
     _hits,
     _holds,
     _pad_box,
@@ -31,9 +32,20 @@ _SPOTS = [('left', 'center', 1.0, 0.0), ('right', 'center', -1.0, 0.0),
           ('center', 'bottom', 0.0, 1.0), ('center', 'top', 0.0, -1.0)]
 
 
-def _place_points(renderer, ax, anns, pts, cloud, fixed, offset):
+def _refuse_nowhere(ax, pts, labels):
+    """Raise ValueError when a point to label has no place on the axes. Asked
+    at every draw too, as the scale may be set last."""
+    lost = [repr(str(text)) for (x, y), text in zip(pts, labels)
+            if not (_has_place(ax.xaxis, x) and _has_place(ax.yaxis, y))]
+    if lost:
+        raise ValueError(f'label_points: no place on the axes for the point of {", ".join(lost)}: its x or y is '
+                         'missing, or is a value the scale does not show, as 0 on a log one; leave it out')
+
+
+def _place_points(renderer, ax, anns, labels, pts, cloud, fixed, offset):
     """Find each point label a spot clear of the other labels, the points
     and the plotted lines."""
+    _refuse_nowhere(ax, pts, labels)
     panel = _Panel(ax, renderer)
     ap = ax.get_window_extent()
     # Offsets are given in points so they do not change with the data; the
@@ -128,7 +140,9 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
     `color` is one colour for every label (anything matplotlib reads as a
     colour, an RGB tuple included) or a sequence of one per label. `avoid`
     takes the remaining (x, y) of a scatter when only some of its points are
-    named, so a label does not land on an unlabelled one.
+    named, so a label does not land on an unlabelled one. A point to name
+    that is missing, or at 0 on a log axis, is an error; among `avoid` it is
+    in no label's way.
 
     Returns the labels.
     """
@@ -143,6 +157,8 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
         raise ValueError(f'label_points: {len(colors)} colours for '
                          f'{len(labels)} labels')
 
+    pts = [_plotted(ax, p) for p in zip(x, y)]
+    _refuse_nowhere(ax, pts, labels)
     fixed = _settled_texts(ax)
     anns = []
     for xi, yi, text, c in zip(x, y, labels, colors):
@@ -155,8 +171,7 @@ def label_points(ax, x: ArrayLike, y: ArrayLike, labels: ArrayLike,
         )
         ann.arrow_patch.set_visible(False)
         anns.append(ann)
-    _defer(ax, partial(_place_points, ax=ax, anns=anns,
-                       pts=[_plotted(ax, p) for p in zip(x, y)],
+    _defer(ax, partial(_place_points, ax=ax, anns=anns, labels=labels, pts=pts,
                        cloud=[_plotted(ax, p) for p in avoid], fixed=fixed, offset=offset))
     return _Drawn(anns)
 

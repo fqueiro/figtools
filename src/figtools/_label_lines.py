@@ -12,6 +12,8 @@ from ._engine import _defer, _may_move, _set_lim, _stretched
 from ._measure import (
     _away,
     _dot_reach,
+    _from_data,
+    _has_place,
     _hits,
     _holds,
     _in_data,
@@ -110,9 +112,41 @@ def _starts(at, near, side, extra, white):
     return [max(s for s, other in zip(starts, at) if abs(other - here) < 1e-6) for here in at]
 
 
-def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
-    """Position every direct label on one `side` of `ax`, at the lines'
-    `ends` or all at `x`; return whether anything moved.
+def _refuse_rule(ax, line):
+    """Raise ValueError for a labelled line drawn across the panel rather
+    than in the units of the data (`axhline`): the panel's edge is where it
+    ends, and the numbers there are shares of the panel, not values."""
+    transform, name = line.get_transform(), line.get_label()
+    if _from_data(transform, ax):
+        return
+    if transform is ax.get_yaxis_transform(which='grid'):
+        instead = f'draw it with refline(ax, y, {name!r}), which names it in place'
+    elif transform is ax.get_xaxis_transform(which='grid'):
+        instead = f"draw it with refline(ax, x, {name!r}, axis='x'), which names it in place"
+    else:
+        instead = 'draw it between two points of the data with ax.plot, or give it no label'
+    raise ValueError(f'label_lines: {name!r} is a rule drawn across the panel, with no end '
+                     f'in the data to name it at; {instead}')
+
+
+def _refuse_placeless(ax, names, ends, side):
+    """Raise ValueError when one of the lines `names` ends where an axis has
+    no place: 0 on a log scale, which would put the label hundreds of panels
+    away. Asked at every draw too, as the scale may be set last."""
+    verb, which = ('end', 'last') if side == 'right' else ('start', 'first')
+    for name, end in zip(names, ends):
+        for letter, axis, v in zip('xy', (ax.xaxis, ax.yaxis), end):
+            if not _has_place(axis, v):
+                scale = axis.get_scale()
+                raise ValueError(
+                    f'label_lines: series {name!r} {verb}s at ({end[0]:g}, {end[1]:g}), and the {letter}-axis, '
+                    f'on a {scale} scale, has no place for {v:g}; {verb} the line at its {which} '
+                    + ('positive value' if scale == 'log' else 'value that has one'))
+
+
+def _place(renderer, ax, anns, names, ends, fixed, gap, wrap, side='right', x=None):
+    """Position every direct label on one `side` of `ax`, at the `ends` of
+    the lines `names` or all at `x`; return whether anything moved.
 
     Two things have to be true of a finished label: it does not sit on another
     label, and it does not sit on a plotted line. Both are properties of the
@@ -121,6 +155,7 @@ def _place(renderer, ax, anns, ends, fixed, gap, wrap, side='right', x=None):
     the anchors each pass, which makes it idempotent and safe to re-run on any
     later draw.
     """
+    _refuse_placeless(ax, names, ends, side)
     moved, extra = _end_panel(ax, side)
     panel = _Panel(ax, renderer)
     panel_size = ax.get_window_extent().size / (ax.figure.dpi / 72)   # in points
@@ -505,7 +540,11 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     it.
 
     A series whose end the axes limits clip off is an error: its anchor sits
-    outside the panel, and the figure's limits are what need fixing.
+    outside the panel, and the figure's limits are what need fixing. So is
+    one that ends at a value the axis has no place for, such as 0 on a log
+    scale, which a scale set after the labels raises as the figure is drawn;
+    and so is a labelled rule (`axhline`), which ends only with the panel:
+    draw it with `refline`, which names it in place.
 
     A label wider than `wrap` of the figure width would take that width from
     the panel, so it is broken at spaces into the fewest lines (up to three)
@@ -579,6 +618,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
                          'panel or on its other side, and each would be named '
                          'twice; pass texts= to write something else here, such '
                          "as the lines' first or last values")
+    for ln in lines:
+        _refuse_rule(ax, ln)
     _refuse_alike(lines, 'label_lines')
 
     ends = []
@@ -598,6 +639,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         j = (max((k[-1], k[0]), key=lambda i: _x_frac(ax, xd[i])) if side == 'right'
              else min((k[0], k[-1]), key=lambda i: _x_frac(ax, xd[i])))
         ends.append((xd[j], yd[j]))
+    names = [ln.get_label() for ln in lines]
+    _refuse_placeless(ax, names, ends, side)
 
     # Said before anything is drawn. Limits set by hand may leave the labels
     # room inside the panel, and `x` may take them past the axis, so there it
@@ -674,6 +717,6 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         ann._figtools_text = ann.get_text()
         anns.append(ann)
 
-    _defer(ax, partial(_place, ax=ax, anns=anns, ends=ends, fixed=fixed, gap=gap,
+    _defer(ax, partial(_place, ax=ax, anns=anns, names=names, ends=ends, fixed=fixed, gap=gap,
                        wrap=wrap, side=side, x=x))
     return _Drawn(anns)
