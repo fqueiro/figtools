@@ -121,7 +121,9 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     target, as {'poster': 9.0} adds `path`_poster.pdf, and 'paper' or
     'slides' overrides its width in `TARGET_WIDTHS`. With `targets` given,
     each target `widths` names must be among them, so a width passed for
-    a file that is not written is an error rather than ignored.
+    a file that is not written is an error rather than ignored. A figure
+    that passes at the paper's width and not at the slide's is saved with
+    `targets=('paper',)`.
 
     Beside the PDFs, `save` writes a plain-text companion, `path`.digest.txt
     (see `figtools.digest.companion`): the figure's name; a line
@@ -139,6 +141,13 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     figure alone. Without it the companion holds the source line and says
     the digest is off. The PDF still draws every point at its exact place:
     `setup` says what to do with confidential observations.
+
+    The companion covers the files of the last call alone. A slide version
+    drawn apart, with a larger base, therefore takes a path of its own
+    (`save(fig, 'share_talk', targets=('slides',))`): under the paper's path
+    it would leave the paper's PDF with no companion that lists it. A file
+    an earlier call wrote and this one does not, such as the PNG when `png`
+    is dropped, stays on disk as it was, listed nowhere: delete it.
 
     The source line's file is relative to the companion's folder, with
     forward slashes (absolute where no relative path exists, as on another

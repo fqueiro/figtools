@@ -235,7 +235,8 @@ def refline(ax, value, label=None, axis='y', where='auto', fontsize=None,
 
     The label sits above a horizontal rule and right of a vertical one. With
     'auto', a label above a rule at the top of the data raises the top of
-    the panel to fit while the y-axis autoscales. A limit set by hand is
+    the panel to fit while the y-axis autoscales, and so does that of a
+    vertical rule along which the data leave no room. A limit set by hand is
     never moved: a label that does not fit on its usual side goes to the
     other side of the rule if it fits there, and is otherwise left outside
     the panel for `collisions` to report.

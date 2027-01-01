@@ -550,8 +550,8 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     the panel, so it is broken at spaces into the fewest lines (up to three)
     that fit, cut as evenly as possible. The decision is made at every draw,
     so the paper and slide renders each get their own answer. A label broken
-    by hand (with a newline in it) is kept as written; `wrap=None` turns
-    this off.
+    by hand (with a newline in it) or holding a formula (a `$`) is kept as
+    written; `wrap=None` turns this off.
 
     `gap` sets a minimum separation (axes fraction) over the measured one, for
     the occasional figure that wants the labels further apart than they

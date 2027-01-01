@@ -5071,7 +5071,7 @@ def test_insets_secondary_axes_and_subfigures_are_read():
         return fig
 
     for make, clear, crowded in ((secondary, 3000, 500), (inset, 10, 2),
-                                 (subfigures, 'Wages', 'Employment in manufacturing firms')):
+                                 (subfigures, 'Wages', 'Employment in all manufacturing firms')):
         fig = make(clear)
         assert ft.collisions(fig) == []
         plt.close(fig)

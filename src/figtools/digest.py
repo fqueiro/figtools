@@ -6,8 +6,8 @@ program: the source holds the code that made it, the file holds the drawing.
 This module reads a live figure into a *digest* (`describe`), and writes it
 beside the figure's files.
 
-Beside the PDFs, each call to `save` writes one plain-text companion,
-`<path>.digest.txt` (`companion`): the figure's name; a line
+Beside the PDFs, each call to `save` that succeeds writes one plain-text
+companion, `<path>.digest.txt` (`companion`): the figure's name; a line
 `source: <file>:<line>` giving where `save` was called, and a line
 `created: <file>:<line>` giving where the figure was created, each file
 relative to the companion's folder and each line left out when its place

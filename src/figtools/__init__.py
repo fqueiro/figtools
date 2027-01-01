@@ -30,7 +30,9 @@ figure and that called `save`, into a plain-text companion beside the PDFs.
 No figure file carries it, so neither does a paper or a page that includes
 one. The digest holds the plotted values themselves, the observations of a
 scatter included: `setup(digest=False)` turns it off, and
-`save(..., digest=False)` leaves it out of one figure's companion.
+`save(..., digest=False)` leaves it out of one figure's companion. The PDF
+still draws each point at its exact place; `setup` says what to do with
+confidential data.
 """
 
 from sys import modules as _modules
