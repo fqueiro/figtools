@@ -67,6 +67,16 @@ holds an image, whose rows and columns the names are of, and when the names
 are numbers other than the positions, as the percent of a share, where one
 series by position puts the whole axis by position. It is left out where the
 labels only write the positions out.
+
+Rules and spans are told from series by their transform: along one axis they
+stand at a value, and along the other they cross the panel. So strokes and
+filled areas drawn across the whole panel with `ax.get_xaxis_transform()` are
+rules and spans too, as those of `axvline` and `axvspan` are. Whatever else
+stands at a height of the panel, such as a rug or a line drawn by hand as a
+key, has no value there, and is among what was not digested. A rule or a span
+is named by the label `refline` or `shade` wrote, else by the `label=` it was
+drawn with, else by a text written beside it by hand: on the rule, or alone
+in the span.
 """
 
 import math
@@ -680,17 +690,21 @@ class _Reading:
         self.claimed = set()   # the artists read with their container, by id
         self.of_line = {}   # each line's series, by the line's id, for the bands drawn around it
         self.written = set()   # the labels that named a rule or a span, by id
+        self.in_legend = set()   # the names rules and spans were drawn with, as a legend shows them
 
-    def name_written(self, artist):
-        """The label `refline` or `shade` wrote for a rule or a span, as what
-        to add to its entry. They leave it on the artist, so it is known to
-        be its name wherever another stands."""
+    def named(self, artist):
+        """The name of a rule or a span, as what to add to its entry: the
+        label `refline` or `shade` wrote for it, which they leave on the
+        artist, so it is known to be its name wherever another stands; else
+        the `label=` it was drawn with."""
+        text = ' '.join((_label(artist) or '').split())
+        self.in_legend.add(text)
         label = getattr(artist, '_figtools_named', None)
-        if label is None or label not in self.ax.texts:
-            return {}
-        self.written.add(id(label))
-        text = ' '.join(label.get_text().split())
-        return {'label': text} if text and label.get_visible() else {}
+        if label is not None and label in self.ax.texts:
+            self.written.add(id(label))
+            if label.get_visible():
+                text = ' '.join(label.get_text().split()) or text
+        return {'label': text} if text else {}
 
     def settle(self):
         """Write each position on an axis with names on its ticks: those of
@@ -728,12 +742,42 @@ class _Reading:
         return ticks | {name: entries for name, entries in lists.items() if entries}
 
 
+def _by_data(transform, ax):
+    """Along which axes, (x, y), what is drawn with `transform` is placed by
+    the data: along both for a series, along one for a rule or a span, which
+    cross the panel along the other, and along none for what stands at a
+    fraction of the panel, as a line drawn by hand for a key does.
+
+    Shifted from there by some points, or by some units of the data, as
+    series are set apart, it counts as where it was, which is what its values
+    say. Turned or stretched it does not: the axes then show other values.
+
+    The transforms are told by what they are made of. Matplotlib's own test,
+    `contains_branch_seperately`, compares them by their numbers too, and on
+    axes that run from 0 to 1 a fraction of the panel has those of the data.
+    """
+    for place, axes in ((ax.transData, (True, True)), (ax.get_xaxis_transform(), (True, False)),
+                        (ax.get_yaxis_transform(), (False, True))):
+        if transform is place:
+            return axes
+    if isinstance(transform, mpl.transforms.BlendedGenericTransform):
+        return _by_data(transform._x, ax)[0], _by_data(transform._y, ax)[1]
+    if isinstance(transform, mpl.transforms.CompositeGenericTransform):
+        for rest, part in ((transform._a, transform._b), (transform._b, transform._a)):
+            if part.is_affine and np.array_equal(part.get_matrix()[:2, :2], np.eye(2)):
+                return _by_data(rest, ax)
+    return False, False
+
+
 def _read_containers(reading):
     """The bars and the error bars, as series. The axes lists their artists
     again one by one, among its lines, collections and patches: they are
-    claimed here, for the readers of those to pass over."""
+    claimed here, for the readers of those to pass over. Bars placed by a
+    fraction of the panel are left to the reader of the patches."""
     for c in reading.ax.containers:
         if isinstance(c, mpl.container.BarContainer):
+            if c.patches and not all(_by_data(mpl.artist.Artist.get_transform(c.patches[0]), reading.ax)):
+                continue
             reading.claimed.update(id(r) for r in c.patches)
             reading.series += _bar_series(c, reading.X, reading.Y)
         elif isinstance(c, mpl.container.ErrorbarContainer):
@@ -752,7 +796,8 @@ def _read_lines(reading):
             continue
         xd = np.asarray(ln.get_xdata(orig=False), float)
         yd = np.asarray(ln.get_ydata(orig=False), float)
-        if ln.get_transform() is ax.transData:
+        by_x, by_y = _by_data(ln.get_transform(), ax)
+        if by_x and by_y:
             if len(xd) == 0:
                 continue
             drawn = ln.get_linestyle() not in ('None', ' ', '') and ln.get_linewidth() > 0
@@ -763,12 +808,12 @@ def _read_lines(reading):
                 s['role'] = 'guide'
             reading.series.append(s)
             reading.of_line[id(ln)] = s
-        elif len(xd) >= 2 and np.allclose(yd, yd[0]) and xd.min() >= 0 and xd.max() <= 1:
+        elif by_y and len(xd) >= 2 and np.allclose(yd, yd[0]) and xd.min() >= 0 and xd.max() <= 1:
             reading.rules.append({'axis': 'y', 'value': Y(yd[0]), '_raw': float(yd[0]),
-                                **reading.name_written(ln)})
-        elif len(yd) >= 2 and np.allclose(xd, xd[0]) and yd.min() >= 0 and yd.max() <= 1:
+                                **reading.named(ln)})
+        elif by_x and len(yd) >= 2 and np.allclose(xd, xd[0]) and yd.min() >= 0 and yd.max() <= 1:
             reading.rules.append({'axis': 'x', 'value': X(xd[0]), '_raw': float(xd[0]),
-                                **reading.name_written(ln)})
+                                **reading.named(ln)})
         else:
             reading.missing.append('a line drawn outside data coordinates')
 
@@ -780,7 +825,13 @@ def _read_collections(reading):
     for coll in reading.ax.collections:
         if id(coll) in reading.claimed or not coll.get_visible():
             continue
-        if isinstance(coll, mpl.collections.PathCollection):
+        # A scatter's markers stand at its offsets; its paths are their shape.
+        by = _by_data(coll.get_offset_transform() if isinstance(coll, mpl.collections.PathCollection)
+                      else coll.get_transform(), reading.ax)
+        what = next((name for kind, name in _PLACED.items() if isinstance(coll, kind)), None)
+        if what and not all(by):
+            _read_across(reading, coll, by, what)
+        elif isinstance(coll, mpl.collections.PathCollection):
             reading.series += _point_series(coll, X, Y)
         elif isinstance(coll, mpl.collections.LineCollection):
             reading.series += _stroke_series(coll, X, Y)
@@ -791,6 +842,44 @@ def _read_collections(reading):
             reading.series += _band_series(coll, X, Y, around)
         else:
             reading.missing.append(f'{type(coll).__name__} not digested; see the image')
+
+
+# The collections read where their transform places them, and what to call
+# those that the data do not place.
+_PLACED = {mpl.collections.PathCollection: 'markers', mpl.collections.LineCollection: 'strokes',
+           mpl.collections.PolyCollection: 'a filled area', mpl.contour.ContourSet: 'contours'}
+
+
+def _read_across(reading, coll, by, what):
+    """A collection the data do not place along both axes. The strokes and
+    filled areas that cross the whole panel at a place in the data, as
+    `vlines` and `fill_between` draw them with the axes' own
+    `get_xaxis_transform()`, are the rules and spans that `axvline` and
+    `axvspan` would draw. Anything else stands at a height of the panel,
+    which is no value, and is remarked on."""
+    j = by.index(True) if any(by) else 0
+    axis, read = 'xy'[j], (reading.X, reading.Y)[j]
+    left = False
+    for path in coll.get_paths() if any(by) else ():
+        v = np.asarray(path.vertices, float)
+        v = v[np.isfinite(v).all(axis=1)]
+        if not len(v):
+            continue
+        at, across = v[:, j], v[:, 1 - j]
+        ends = [at[across <= 1e-9], at[across >= 1 - 1e-9]]   # on one side of the panel, and on the other
+        lo, hi = ({float(f(e)) for e in ends if len(e)} for f in (np.min, np.max))
+        whole = all(map(len, ends)) and sum(map(len, ends)) == len(v) and len(lo) == len(hi) == 1
+        if whole and isinstance(coll, mpl.collections.LineCollection) and lo == hi:
+            value, = lo
+            reading.rules.append({'axis': axis, 'value': read(value), '_raw': value, **reading.named(coll)})
+        elif whole and isinstance(coll, mpl.collections.PolyCollection):
+            (lo,), (hi,) = lo, hi
+            reading.shades.append({'axis': axis, 'from': read(lo), 'to': read(hi), '_lo': lo, '_hi': hi,
+                                   **reading.named(coll)})
+        else:
+            left = True
+    if left or not any(by):
+        reading.missing.append(f'{what} drawn outside data coordinates')
 
 
 def _read_images(reading):
@@ -826,11 +915,12 @@ def _read_patches(reading):
             if tr is ax.get_xaxis_transform(which='grid'):
                 x0, x1 = sorted((float(pa.get_x()), float(pa.get_x() + pa.get_width())))
                 reading.shades.append({'axis': 'x', 'from': X(x0), 'to': X(x1), '_lo': x0, '_hi': x1,
-                                     **reading.name_written(pa)})
+                                     **reading.named(pa)})
                 continue
             if tr is ax.get_yaxis_transform(which='grid'):
                 y0, y1 = sorted((float(pa.get_y()), float(pa.get_y() + pa.get_height())))
-                reading.shades.append({'axis': 'y', 'from': Y(y0), 'to': Y(y1), '_lo': y0, '_hi': y1})
+                reading.shades.append({'axis': 'y', 'from': Y(y0), 'to': Y(y1), '_lo': y0, '_hi': y1,
+                                     **reading.named(pa)})
                 continue
             if tr is ax.transData:
                 loose.append(pa)
@@ -847,19 +937,39 @@ def _plotted_at(v, convert):
     return float(np.ravel(convert(v))[0])
 
 
+class _Beside(NamedTuple):
+    """A text at a value of one axis and a fraction of the other. One placed
+    by its transform has that fraction, `level`, and its entry among the
+    notes, `note`, which it loses on naming something."""
+
+    value: float
+    text: str
+    level: float | None = None
+    note: dict | None = None
+
+
 def _read_texts(reading):
     """The texts: as points those pinned to data coordinates, as notes the
     others. Left out are the names that other entries carry.
 
-    A text placed by a value of one axis and a fraction of the other was
-    written beside a rule or in a span: these are returned for `_name_rules`,
-    as (value, text), by the axis the value is on.
+    A text placed by a value of one axis and a fraction of the other may have
+    been written beside a rule or in a span: these are returned for
+    `_name_rules`, by the axis the value is on.
     """
     ax = reading.ax
 
     def pin(text, x, y, color):
         reading.points.append({'text': text, 'x': reading.X(_plotted_at(x, ax.convert_xunits)),
                              'y': reading.Y(_plotted_at(y, ax.convert_yunits)), 'color': color})
+
+    def note(text, transform, at, color):
+        """A text drawn with a transform, a note until it names something."""
+        reading.notes.append({'text': text, 'color': color})
+        by = _by_data(transform, ax)
+        if sum(by) == 1:
+            j = by.index(True)
+            value = _plotted_at(at[j], (ax.convert_xunits, ax.convert_yunits)[j])
+            beside['xy'[j]].append(_Beside(value, text, at[1 - j], reading.notes[-1]))
 
     beside = {'x': [], 'y': []}
     for t in ax.texts:
@@ -883,16 +993,18 @@ def _read_texts(reading):
             if xc == 'data':
                 pin(txt, x, y, color)
             elif isinstance(xc, tuple) and tuple(xc) == ('axes fraction', 'data'):
-                beside['y'].append((_plotted_at(y, ax.convert_yunits), txt))
+                beside['y'].append(_Beside(_plotted_at(y, ax.convert_yunits), txt))
             elif isinstance(xc, tuple) and tuple(xc) == ('data', 'axes fraction'):
-                beside['x'].append((_plotted_at(x, ax.convert_xunits), txt))
+                beside['x'].append(_Beside(_plotted_at(x, ax.convert_xunits), txt))
+            elif isinstance(xc, mpl.transforms.Transform):
+                note(txt, xc, t.xy, color)
             else:
                 reading.notes.append({'text': txt, 'color': color})
         elif t.get_transform() is ax.transData:
             x, y = t.get_position()
             pin(txt, x, y, color)
         else:
-            reading.notes.append({'text': txt, 'color': color})
+            note(txt, t.get_transform(), t.get_position(), color)
     return beside
 
 
@@ -924,10 +1036,10 @@ def _read_boxes(reading):
 def _read_legend(reading):
     """The legend, as notes: its title, and the entries that name no series.
 
-    A legend's entries are the labels of the series they stand for, which
-    the series already carry; an entry naming no series is a note in its
-    handle's colour, and names the unlabelled series drawn in it, since the
-    handle is drawn from that series.
+    A legend's entries are the labels of the series, rules and spans they
+    stand for, which these already carry; an entry naming none is a note in
+    its handle's colour, and names the unlabelled series drawn in it, since
+    the handle is drawn from that series.
     """
     leg = reading.ax.get_legend()
     if leg is None or not leg.get_visible():
@@ -935,7 +1047,7 @@ def _read_legend(reading):
     title = ' '.join(leg.get_title().get_text().split())
     if title and leg.get_title().get_visible():
         reading.notes.append({'text': title})
-    labels = {' '.join(s['label'].split()) for s in reading.series if s.get('label')}
+    labels = {' '.join(s['label'].split()) for s in reading.series if s.get('label')} | reading.in_legend
     for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
         txt = ' '.join(t.get_text().split())
         if txt and t.get_visible() and txt not in labels:
@@ -945,21 +1057,31 @@ def _read_legend(reading):
 def _name_rules(reading, beside):
     """Give the rules and the spans the labels written beside them by hand,
     as `_read_texts` returns them: each names the unnamed rule it stands on,
-    or the unnamed span it stands in, and is otherwise a note."""
+    or the unnamed span it stands in, and is otherwise a note.
+
+    A text placed by its transform may be there for another reason, such as
+    the sample sizes along the foot of a panel or a column of values beside
+    its rows. It names a span when it is the only text there and no other at
+    its level stands outside every span."""
     def near(a, b):
         return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
 
     for axis in ('y', 'x'):
-        for value, txt in beside[axis]:
-            target = next((r for r in reading.rules if r['axis'] == axis and 'label' not in r
-                           and near(r['_raw'], value)), None)
-            if target is None and axis == 'x':
-                target = next((s for s in reading.shades if s['axis'] == 'x' and 'label' not in s
-                               and s['_lo'] - 1e-9 <= value <= s['_hi'] + 1e-9), None)
+        # Each text with the rules it stands on and the spans it stands in.
+        texts = [(t, [r for r in reading.rules if r['axis'] == axis and near(r['_raw'], t.value)],
+                  [s for s in reading.shades if s['axis'] == axis
+                   and s['_lo'] - 1e-9 <= t.value <= s['_hi'] + 1e-9]) for t in beside[axis]]
+        rows = {t.level for t, on, within in texts if not on and not within}
+        for t, on, within in texts:
+            if t.note is not None:
+                within = [s for s in within if t.level not in rows and 1 == sum(
+                    not others and any(w is s for w in spans) for _, others, spans in texts)]
+            target = next((entry for entry in (*on, *within) if 'label' not in entry), None)
             if target is not None:
-                target['label'] = txt
-            else:
-                reading.notes.append({'text': txt})
+                target['label'] = t.text
+                reading.notes = [n for n in reading.notes if n is not t.note]
+            elif t.note is None:
+                reading.notes.append({'text': t.text})
 
 
 def _name_by_key(reading):

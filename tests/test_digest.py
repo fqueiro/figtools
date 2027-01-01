@@ -19,6 +19,12 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.collections import LineCollection
+from matplotlib.transforms import (
+    Affine2D,
+    ScaledTranslation,
+    blended_transform_factory,
+    offset_copy,
+)
 
 import figtools as ft
 from figtools import digest
@@ -543,6 +549,122 @@ def test_labels_written_by_hand_name_the_rule_or_the_period_they_stand_on():
     assert {r['label'] for r in p['rules']} == {'level', 'reform'}
     assert [s['label'] for s in p['shades']] == ['period']
     assert [n['text'] for n in p['notes']] == ['neither']
+
+
+def test_strokes_and_areas_across_the_panel_are_rules_and_spans():
+    """Drawn with matplotlib's recipes, by a fraction of the panel, they were
+    listed as intervals and bands from 0 to 1 of the data."""
+    days = [dt.date(2000, 1, 1), dt.date(2001, 1, 1), dt.date(2002, 1, 1), dt.date(2003, 1, 1)]
+
+    def draw(ax):
+        ax.semilogy(days, [100, 150, 130, 200], label='output')
+        across = ax.get_xaxis_transform()
+        ax.vlines(days[1:3], 0, 1, transform=across, label='reforms', color='k')
+        ax.fill_between(days, 0, 1, where=[True, True, False, False], transform=blended_transform_factory(
+            ax.transData, ax.transAxes), color='.9', label='recession')
+        ax.bar(days[2:3], 1, width=100, align='edge', transform=across, color='.9')
+        ax.hlines(150, 0, 1, transform=ax.get_yaxis_transform())
+        ax.fill_betweenx([120, 140], 0, 1, transform=ax.get_yaxis_transform(), color='.9')
+        ax.legend()
+    text = one_text(draw)
+    assert text.endswith('\n2003-01-01\t200\n\n'
+                         'reference line: x = 2001-01-01 "reforms"\nreference line: x = 2002-01-01 "reforms"\n'
+                         'reference line: y = 150\n'
+                         'shaded: x from 2000-01-01 to 2001-01-01 "recession"\nshaded: y from 120 to 140\n'
+                         'shaded: x from 2002-01-01 to 2002-04-11\n')
+
+
+@pytest.mark.parametrize('limits', [None, (0, 1), (100, 200)])
+@pytest.mark.parametrize(('draw', 'what'), [
+    (lambda ax: ax.scatter([1, 2, 3], [.03] * 3, marker='|', transform=ax.get_xaxis_transform()), 'markers'),
+    (lambda ax: ax.plot([1, 2, 3], [.03] * 3, '|', transform=ax.get_xaxis_transform()), 'a line'),
+    (lambda ax: ax.vlines([1, 2], 0, .2, transform=ax.get_xaxis_transform()), 'strokes'),
+    (lambda ax: ax.fill_between([1, 2], .9, 1, transform=ax.get_xaxis_transform()), 'a filled area'),
+    (lambda ax: ax.fill_between([.1, .2], 0, 1, transform=ax.transAxes), 'a filled area'),
+    (lambda ax: ax.plot([.1, .2], [.9, .9], transform=ax.transAxes), 'a line'),
+    (lambda ax: ax.scatter([.5], [.5], transform=ax.transAxes), 'markers'),
+    (lambda ax: ax.fill_between([1, 2], 3, 4, transform=Affine2D().rotate_deg(90) + ax.transData), 'a filled area')])
+def test_what_stands_at_a_height_of_the_panel_is_no_value(draw, what, limits):
+    """A rug, a swatch drawn by hand as a key: their heights were recorded as
+    data, the swatch as a reference line, whatever the limits."""
+    def drawn(ax):
+        ax.plot([0, 3], [0, 1])
+        draw(ax)
+        ax.set(xlim=limits, ylim=limits)
+    text = one_text(drawn)
+    assert text.endswith(f'\n3\t1\n\nnot digested: {what} drawn outside data coordinates\n')
+
+
+def test_a_series_moved_apart_from_another_keeps_its_values():
+    """A level one shifted by some points was taken for a reference line."""
+    def draw(ax):
+        points = ScaledTranslation(3 / 72, 0, ax.figure.dpi_scale_trans)
+        ax.plot([0, 1], [3, 3], transform=ax.transData + points)
+        ax.plot([0, 1], [3, 4], transform=Affine2D().translate(-.1, 0) + ax.transData)
+        ax.vlines([0, 1], 2, 3, transform=ax.transData + points)
+        ax.scatter([0, 1], [3, 4], transform=ax.transData + points)
+        ax.axhline(3, label='three')
+        ax.plot([0, 1], [5, 5], transform=ax.get_yaxis_transform() + points)
+    text = one_text(draw)
+    assert [rows(text, k)[1:] for k in (1, 2, 3, 4)] == [
+        ['0\t3', '1\t3'], ['0\t3', '1\t4'], ['0\t2\t3', '1\t2\t3'], ['0\t3', '1\t4']]
+    assert text.endswith('\nreference line: y = 3 "three"\nreference line: y = 5\n')
+
+
+def test_a_rule_or_a_span_takes_the_label_it_was_drawn_with():
+    """Its legend entry was a note, and gave its name to the unlabelled
+    series of its colour. The label `refline` writes comes first."""
+    def draw(ax):
+        ax.plot([1, 2], [1, 2], color=A)
+        ax.axhline(1, color=A, label='target')
+        ax.axvspan(1, 1.5, color=B, label='recession')
+        ax.axhspan(1.2, 1.4, color='.9', label='the  range')
+        ft.refline(ax, 1.5, 'the mean')
+        ax.legend()
+    text = one_text(draw)
+    assert f'\nseries 1: unlabelled line 1 (line, {A})\n' in text
+    assert text.endswith('\nreference line: y = 1 "target"\nreference line: y = 1.5 "the mean"\n'
+                         'shaded: x from 1 to 1.5 "recession"\nshaded: y from 1.2 to 1.4 "the range"\n')
+
+
+def test_a_text_written_beside_a_rule_or_in_a_span_names_it():
+    """Also when placed by a transform, as `ax.text` places it, and in a span
+    across the panel's width."""
+    def draw(ax):
+        ax.plot([0, 10], [0, 3])
+        ax.axhline(1)
+        ax.axvline(5)
+        ax.axvspan(7, 9)
+        ax.axhspan(2, 2.5)
+        ax.axhspan(2.6, 2.8)
+        ax.text(.02, 1, 'parity', transform=offset_copy(ax.get_yaxis_transform(), ax.figure, 0, 3, 'points'))
+        ax.annotate('reform', xy=(5, .9), xycoords=ax.get_xaxis_transform())
+        ax.text(8, 1.02, 'crisis', transform=ax.get_xaxis_transform())
+        ax.text(.02, 2.25, 'target zone', transform=ax.get_yaxis_transform(), va='center')
+        ax.annotate('alarm', xy=(.1, 2.7), xycoords=('axes fraction', 'data'))
+        ax.text(1, .5, 'on nothing', transform=ax.get_xaxis_transform(), color=B)
+        ax.text(.5, .5, 'N = 2', transform=ax.transAxes)
+    text = one_text(draw)
+    assert text.endswith('\nreference line: y = 1 "parity"\nreference line: x = 5 "reform"\n'
+                         'shaded: x from 7 to 9 "crisis"\nshaded: y from 2 to 2.5 "target zone"\n'
+                         f'shaded: y from 2.6 to 2.8 "alarm"\nnote: on nothing ({B})\nnote: N = 2 (#000000)\n')
+
+
+def test_a_table_written_along_a_panel_names_no_span():
+    """The sample sizes at its foot, or a column of values beside its rows,
+    every other one shaded; nor do two texts in one span."""
+    def draw(ax):
+        ft.dotplot(ax, ['a', 'b', 'c'], [1, 2, 3])
+        ax.axhspan(.5, 1.5, color='.95')
+        ax.axvspan(1, 2, color='.95')
+        for row in range(3):
+            ax.text(1.02, row, f'{row}.5', transform=ax.get_yaxis_transform())
+        for name, height in (('boom', .9), ('n = 40', .05)):
+            ax.text(1.5, height, name, transform=ax.get_xaxis_transform())
+    text = one_text(draw)
+    assert '\nshaded: y from 0.5 to 1.5\nshaded: x from 1 to 2\n' in text
+    assert [line.split(' (')[0] for line in text.splitlines() if line.startswith('note')] == [
+        'note: 0.5', 'note: 1.5', 'note: 2.5', 'note: boom', 'note: n = 40']
 
 
 def test_rules_periods_and_notes_at_dates_and_categories_are_read(tmp_path):
