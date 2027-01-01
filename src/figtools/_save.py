@@ -134,9 +134,11 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     companion can be tracked in version control, where a change to the
     figure shows as a diff, while the PDFs are ignored. `digest` decides
     whether the companion holds the digest: None follows `setup`'s choice,
-    on unless `setup(digest=False)`; True or False decides for this figure
-    alone. Without it the companion holds the source line and says the
-    digest is off.
+    on unless `setup(digest=False)`, and leaves the values out as well when
+    the figure was drawn while it was off; True or False decides for this
+    figure alone. Without it the companion holds the source line and says
+    the digest is off. The PDF still draws every point at its exact place:
+    `setup` says what to do with confidential observations.
 
     The source line's file is relative to the companion's folder, with
     forward slashes (absolute where no relative path exists, as on another
@@ -195,7 +197,8 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     if digest is not None and not isinstance(digest, bool):
         raise TypeError(f'save: digest must be None, True or False, '
                         f'not {digest!r}')
-    keep_digest = _style._digest_on if digest is None else digest
+    keep_digest = (_style._digest_on and not getattr(fig, '_figtools_digest_off', False)
+                   if digest is None else digest)
     # A bool is an int to Python, and png=True would otherwise mean 1 dpi.
     if png is not None and (isinstance(png, bool) or not isinstance(png, (int, float))):
         raise TypeError(f'save: png is the resolution of the PNGs in dots per '

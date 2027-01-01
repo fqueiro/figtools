@@ -12,6 +12,7 @@ other, since a detector that never fires would pass a chart full of overlaps.
 """
 
 import contextlib
+import copy
 import datetime as dt
 import functools
 import importlib
@@ -20,6 +21,7 @@ import inspect
 import io
 import linecache
 import os
+import pickle
 import re
 import runpy
 import shutil
@@ -1944,6 +1946,44 @@ def test_setup_without_the_digest_reaches_save(tmp_path):
         ft.setup()
 
 
+def test_a_figure_drawn_with_the_digest_off_keeps_its_values_out(tmp_path):
+    """Saved after the `style` block that drew it, or after another `setup`,
+    it had its values written: confidential ones, as that is what the
+    digest is turned off for."""
+    def kept(fig, **kw):
+        path, = ft.save(fig, tmp_path / 'fig', targets=('paper',), **kw)
+        return _carries_digest(path)
+
+    try:
+        ft.setup()
+        before, drawn_on, reused = (_small_figure() for _ in range(3))
+        plt.figure(before.number)
+        with ft.style(digest=False):
+            assert plt.gcf() is before
+            inside = _small_figure()
+            drawn_on.axes[0].scatter([2001], [0.5])
+            plt.figure(reused.number, clear=True).add_subplot().plot([2000, 2010], [0, 1])
+            before.canvas.draw()   # shown, not drawn on
+            with ft.style():
+                asked_for = _small_figure()
+        ft.setup(digest=False)
+        between = _small_figure()
+        ft.setup()
+        assert [kept(f) for f in (inside, between, drawn_on, reused)] == [False] * 4
+        # A copy, and a figure another process sent, are marked too.
+        assert not kept(copy.deepcopy(inside))
+        assert not kept(pickle.loads(pickle.dumps(inside)))
+        assert [kept(f) for f in (before, asked_for, _small_figure())] == [True] * 3
+        assert kept(inside, digest=True)
+        assert not kept(before, digest=False)
+        # Told once to hold its values, or not, `save` forgets it.
+        assert not kept(inside)
+        assert kept(before)
+    finally:
+        ft.setup()
+        plt.close('all')
+
+
 def test_setup_and_save_refuse_a_digest_that_is_not_true_or_false(tmp_path):
     with pytest.raises(TypeError, match='setup: digest'):
         ft.setup(digest='no')
@@ -2447,13 +2487,19 @@ def test_a_figure_created_without_the_hook_has_no_creation_line(tmp_path):
     assert _pdf_source(tmp_path / 'fig.pdf', 'created') is None
 
 
-def test_setup_adds_the_creation_hook_once_and_style_takes_it_away():
+def test_setup_adds_its_hooks_once_and_style_takes_them_away():
     with matplotlib.rc_context({'figure.hooks': ['some.module:hook']}):
         ft.setup()
         ft.setup()
         assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', _origin._CREATION_HOOK]
+        ft.setup(digest=False)
+        ft.setup(digest=False)
+        assert matplotlib.rcParams['figure.hooks'] == [
+            'some.module:hook', _origin._CREATION_HOOK, _style._DIGEST_OFF_HOOK]
+        ft.setup()
+        assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook', _origin._CREATION_HOOK]
         matplotlib.rcParams['figure.hooks'] = ['some.module:hook']
-        with ft.style():
+        with ft.style(digest=False):
             assert _origin._CREATION_HOOK in matplotlib.rcParams['figure.hooks']
         assert matplotlib.rcParams['figure.hooks'] == ['some.module:hook']
 

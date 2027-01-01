@@ -4,10 +4,12 @@ import contextlib
 import importlib.metadata
 import sys
 import warnings
+import weakref
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib._pylab_helpers import Gcf
 
 from ._origin import _CREATION_HOOK
 
@@ -43,6 +45,42 @@ BASE_SIZE = 11.0
 # Whether companions hold their figure's digest: the choice the last `setup`
 # made, which `save` follows unless told otherwise.
 _digest_on = True
+
+
+# The figure hook `setup(digest=False)` adds to matplotlib's.
+_DIGEST_OFF_HOOK = f'{__name__}:_keep_values_out'
+
+
+def _keep_values_out(fig):
+    """Mark `fig` as created while the digest is off, which `save` heeds
+    wherever it saves it: the block or the cell that drew confidential data
+    may be over by then. The mark is on the figure, not beside it, so a copy
+    and a figure sent back by another process carry it too."""
+    fig._figtools_digest_off = True
+
+
+# The figures open when the digest was turned off, with what their axes held.
+_open_before = weakref.WeakKeyDictionary()
+
+
+def _turn_digest(on):
+    """Set whether companions hold the digest. A figure created before it was
+    turned off and drawn on since is marked as one created since is
+    (`_keep_values_out`): it may hold the confidential data."""
+    global _digest_on, _open_before
+
+    def held(fig):
+        return {id(a) for ax in fig.axes for a in ax.get_children()}
+
+    if _digest_on and not on:
+        # Not through `plt.figure`, which would make each the current figure.
+        figs = [manager.canvas.figure for manager in Gcf.get_all_fig_managers()]
+        _open_before = weakref.WeakKeyDictionary((fig, held(fig)) for fig in figs)
+    elif on and not _digest_on:
+        for fig, before in _open_before.items():
+            if held(fig) != before:
+                _keep_values_out(fig)
+    _digest_on = on
 
 
 class _Drawn(list):
@@ -287,8 +325,16 @@ def setup(base=BASE_SIZE, digest=True):
     `digest` decides whether the companion `save` writes beside each figure
     holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
-    scatter included, so pass `digest=False` for figures of confidential
-    data; `save(..., digest=...)` decides for one figure's companion.
+    scatter included, so pass `digest=False` before creating figures of
+    confidential data. A figure that pyplot creates while it is off, or that
+    is open and drawn on then, is saved without its values, also after a
+    later `setup` or outside the `style` block that drew it;
+    `save(..., digest=...)` decides for one figure.
+    Either keeps the values out of the companion alone: the PDF still draws
+    each point at its exact place, where a program can read it back. For
+    observations that must not be published, plot means of bins
+    (`binscatter`), pass `rasterized=True` to the scatter, or publish the
+    PNG alone.
 
     The effects reach the whole process, not only the figures the calling
     code draws: the rcParams change globally; matplotlib's linear scale is
@@ -299,10 +345,9 @@ def setup(base=BASE_SIZE, digest=True):
     `save` writes. `style` applies the same inside a `with` block and undoes
     it on leaving.
     """
-    global _digest_on
     if not isinstance(digest, bool):
         raise TypeError(f'setup: digest must be True or False, not {digest!r}')
-    _digest_on = digest
+    _turn_digest(digest)
     _start_inline_backend()
     # Whole-number ticks on whole-number data (see `_WholeNumberLocator`).
     # There is no rcParam for the default locator, so the rule travels on
@@ -389,11 +434,12 @@ def setup(base=BASE_SIZE, digest=True):
         'legend.borderaxespad': 0.2,
 
         # Where each figure is created, for its companion's `created:` line
-        # (`_note_creation`). Once, however often `setup` runs, and in a new
-        # list: `rc_context` keeps a shallow copy, so an entry appended in
-        # place would outlive `style`.
-        'figure.hooks': [*(h for h in mpl.rcParams['figure.hooks'] if h != _CREATION_HOOK),
-                         _CREATION_HOOK],
+        # (`_note_creation`), and that it was while the digest is off. Once,
+        # however often `setup` runs, and in a new list: `rc_context` keeps a
+        # shallow copy, so an entry appended in place would outlive `style`.
+        'figure.hooks': [*(h for h in mpl.rcParams['figure.hooks']
+                           if h not in (_CREATION_HOOK, _DIGEST_OFF_HOOK)),
+                         _CREATION_HOOK, *([] if digest else [_DIGEST_OFF_HOOK])],
     })
 
 
@@ -404,11 +450,12 @@ def style(base=BASE_SIZE, digest=True):
     For code that shares a process with other plotting. On leaving the
     block the rcParams are as they were on entering it, the linear scale is
     the one registered then (matplotlib's own unless `setup` had run), and
-    `save` follows the digest choice made then. Draw and save the figures
-    inside the block: settings read only when a figure is saved, such as the
-    resolution of saved images, revert on leaving.
+    `save` follows the digest choice made then, except for the figures
+    drawn in a block with `digest=False`, whose values it leaves out
+    (see `setup`). Draw and save the figures inside the block: settings read
+    only when a figure is saved, such as the resolution of saved images,
+    revert on leaving.
     """
-    global _digest_on
     # matplotlib has no public way to read which class a scale name maps to,
     # and re-registering that class is the only way to put it back.
     scale = mpl.scale._scale_mapping['linear']
@@ -421,7 +468,7 @@ def style(base=BASE_SIZE, digest=True):
     finally:
         # The digest first: should putting the scale back raise, the choice
         # `save` follows is already as it was.
-        _digest_on = choice
+        _turn_digest(choice)
         # From matplotlib 3.11, registering a scale whose constructor takes
         # the axis, as matplotlib's own linear scale still does, emits a
         # PendingDeprecationWarning addressed to the scale's author; under
