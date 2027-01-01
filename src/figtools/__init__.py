@@ -1,21 +1,21 @@
-"""A figure style and plotting helpers for research documents.
+"""Matplotlib for the figures of research papers and slides.
 
-One call to `setup()` at the top of a document, and every figure in it
-matches every other figure drawn with the package. Beyond the style, the
-package does four things: it keeps beside each saved figure the values it
-plots and the place in the code that made it, so the figure leads back to
-both; it names series with direct labels that place themselves clear of one
-another and of the data; it measures a drawn figure for any label that
-collides with something (`collisions`), and `save` refuses to write one that
-does; and it exports each figure at the physical size of its destination,
-the paper column and the slide. Helpers cover the plot types common in
+The package combines four things. It links each saved figure to its code: a
+text file beside the figure gives the line that created it and the line that
+saved it. It makes figures that can be diffed: the same file holds the values
+the figure plots, so a change to it shows in version control. It names series
+with direct labels that place themselves clear of one another and of the
+data, and measures the drawn figure for text that overlaps (`collisions`),
+which `save` refuses to write. And it has a style, inspired by Kieran Healy's
+*Data Visualization*: one call to `setup()` at the top of a document, and
+every figure in it matches every other, each saved at the physical size of
+the paper column and of the slide. Helpers cover the plot types common in
 empirical work (time series with bands, dot plots, pointranges, binned and
 labelled scatters). `style()` applies the same inside a `with` block and
 undoes it on leaving, for code that shares a process with other plotting.
 
 `python -m figtools` prints a guide to its use, and `python -m figtools
-readme` the reasons behind the style, inspired by Kieran Healy's *Data
-Visualization*.
+readme` the reasons behind it.
 
 The drawing helpers return what they drew (the lines, labels, bands and
 markers, for restyling), in a list that a notebook displays as nothing, so
