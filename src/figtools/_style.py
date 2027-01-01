@@ -483,7 +483,7 @@ def setup(base=BASE_SIZE, digest=True):
 
 
 @contextlib.contextmanager
-def style(base=BASE_SIZE, digest=True):
+def style(base=BASE_SIZE, digest=None):
     """Apply `setup` for the length of a `with` block, then undo it.
 
     For code that shares a process with other plotting. On leaving the
@@ -493,8 +493,9 @@ def style(base=BASE_SIZE, digest=True):
     created in a block with `digest=False`, or given anything there, whose
     values it leaves out. `setup` says what goes unseen, such as a figure
     made by `matplotlib.figure.Figure()` that is pickled in the block and
-    opened after it. The choice is the block's own: left out, the digest is
-    on within it, also where `setup(digest=False)` had turned it off. Draw and
+    opened after it. Left out, `digest` stays as it is where the block opens,
+    so that a block that only changes the size of the type writes no
+    confidential values; `digest=True` turns it on within the block. Draw and
     save the figures inside the block: settings read only when a figure is
     saved, such as the resolution of saved images, revert on leaving.
     """
@@ -505,7 +506,7 @@ def style(base=BASE_SIZE, digest=True):
     _start_inline_backend()   # before the rc context, which would undo it
     try:
         with mpl.rc_context():
-            setup(base, digest)
+            setup(base, choice if digest is None else digest)
             yield
     finally:
         # The digest first: should putting the scale back raise, the choice

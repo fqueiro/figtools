@@ -2089,6 +2089,12 @@ def test_figures_built_alike_save_at_one_size(tmp_path):
 
 # --- the digest switch ----------------------------------------------------------
 
+def _without_lines(path):
+    """A companion without the lines that say where in the code the figure
+    was made, whose line numbers hold any figure a test may look for."""
+    return '\n'.join(ln for ln in digest.read_companion(path).splitlines() if not ln.startswith(('source:', 'created:')))
+
+
 def _carries_digest(pdf):
     """Whether the companion of a PDF `save` wrote holds the figure's values."""
     text = digest.read_companion(digest.find_companion(pdf))
@@ -2144,12 +2150,19 @@ def test_a_figure_drawn_with_the_digest_off_keeps_its_values_out(tmp_path):
             drawn_on.axes[0].scatter([2001], [0.5])
             plt.figure(reused.number, clear=True).add_subplot().plot([2000, 2010], [0, 1])
             before.canvas.draw()   # shown, not drawn on
-            with ft.style():
+            with ft.style(base=14):   # a choice of type alone
+                larger = _small_figure()
+            with ft.style(digest=True):
                 asked_for = _small_figure()
         ft.setup(digest=False)
         between = _small_figure()
+        with ft.style(base=14):
+            slide = _small_figure()
+            assert not kept(slide)
         ft.setup()
-        assert [kept(f) for f in (inside, between, drawn_on, reused)] == [False] * 4
+        with ft.style(base=14):
+            assert kept(_small_figure())
+        assert [kept(f) for f in (inside, larger, between, slide, drawn_on, reused)] == [False] * 6
         # A copy, and a figure another process sent, are marked too.
         assert not kept(copy.deepcopy(inside))
         assert not kept(pickle.loads(pickle.dumps(inside)))
@@ -2213,7 +2226,7 @@ def test_what_a_figure_is_given_with_the_digest_off_stays_out(give, closed, tmp_
         with ft.style(digest=False):
             give(fig)
         ft.save(fig, tmp_path / 'fig', targets=('paper',))
-        text = digest.read_companion(tmp_path / 'fig.digest.txt')
+        text = _without_lines(tmp_path / 'fig.digest.txt')
         assert 'digest: off' in text and '77' not in text
         other, = ft.save(other, tmp_path / 'other', targets=('paper',))
         assert _carries_digest(other)
@@ -2237,7 +2250,7 @@ def test_what_is_hidden_with_the_digest_off_and_shown_later_stays_out(hide, show
             hide(fig)
         show(fig)
         ft.save(fig, tmp_path / 'fig', targets=('paper',))
-        assert '77' not in digest.read_companion(tmp_path / 'fig.digest.txt')
+        assert '77' not in _without_lines(tmp_path / 'fig.digest.txt')
     finally:
         ft.setup()
         plt.close('all')
@@ -2320,7 +2333,7 @@ def test_a_figure_made_without_pyplot_with_the_digest_off_stays_out(tmp_path, mo
         figs.append(pickle.loads(sent))
         for fig in figs:
             ft.save(fig, tmp_path / 'fig', targets=('paper',))
-            assert '77' not in digest.read_companion(tmp_path / 'fig.digest.txt')
+            assert '77' not in _without_lines(tmp_path / 'fig.digest.txt')
         path, = ft.save(left_alone, tmp_path / 'left', targets=('paper',))
         assert _carries_digest(path)
     finally:
@@ -2991,7 +3004,11 @@ def test_style_puts_back_the_digest_choice_as_it_found_it():
     try:
         ft.setup(digest=False)
         with ft.style():
+            assert not _style._digest_on
+        with ft.style(digest=True):
             assert _style._digest_on
+            with ft.style(base=14):
+                assert _style._digest_on
         assert not _style._digest_on
         ft.setup()
         with ft.style(digest=False):
@@ -3072,7 +3089,7 @@ def test_a_figure_a_notebook_has_shown_keeps_out_what_is_added_with_the_digest_o
             ft.save(left, {(tmp_path / 'left').as_posix()!r})
             """)
         ''')
-    texts = [digest.read_companion(tmp_path / f'{name}.digest.txt') for name in ('shown', 'left')]
+    texts = [_without_lines(tmp_path / f'{name}.digest.txt') for name in ('shown', 'left')]
     assert ['digest: off' in text for text in texts] == [True, False]
     assert '77' not in texts[0]
 
