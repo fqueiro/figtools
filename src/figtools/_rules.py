@@ -66,7 +66,11 @@ def _headroom(panel, box, want):
         return float(points[inside, 1].max(initial=0.0))
 
     column = (box.x0 - 0.01, 0), (box.x1 + 0.01, np.inf)
-    markers, _ = panel.marker_boxes()
+    # A marker stays as large as the top rises, so its middle has to go down
+    # farther than to where its own top is now.
+    markers, centres = panel.marker_boxes()
+    reach = markers[:, 3] - centres[:, 1]
+    tops = centres[:, 1] * (1 - want) / np.maximum(1 - want - reach, 0.1)
     # An arrow may come from another panel, and end above this one's data.
     shapes = [s for s in panel.shapes if not s.arrow]
     top = max([1 - want, *map(height, panel.curves)])
@@ -74,7 +78,7 @@ def _headroom(panel, box, want):
         # Where the label will be, in the panel as it is now, as wide as the
         # search for its place pads it (`_hits`).
         place = Bbox.from_extents(box.x0 - 0.006, top, box.x1 + 0.006, top / (1 - want))
-        on = [*markers[_touched(place, markers), 3]]
+        on = [*tops[_touched(place, markers)]]
         on += [height(_densify(p, within=column)) for s in shapes if _meets(place, s)
                for p in s.outline.to_polygons(closed_only=False)]
         if max(on, default=0.0) <= top + 1e-9:

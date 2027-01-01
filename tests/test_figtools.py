@@ -1212,7 +1212,7 @@ def test_a_value_written_clear_above_its_bar_passes(write, scale, form):
     (0.7, 0.5, 'North South', {'va': 'center'}, {'label/shape'}),   # its edge passes between the words
     (0.7, 0.5, 'North South', {'va': 'center', 'rotation': 90}, {'label/shape'}),
     (0.66, 0.66, 'North', {'ha': 'left'}, {'label/shape'}),
-    (0.5, 0.72, 'N = 1,234', {'va': 'baseline', 'bbox': {'fc': 'w', 'ec': 'k'}}, {'label/shape'}),
+    (0.5, 0.713, 'N = 234', {'va': 'baseline', 'bbox': {'fc': 'w', 'ec': 'k'}}, {'label/shape'}),
     (0.5, 0.5, 'O', {'va': 'center', 'fontsize': 150}, {'label/shape'})],
     ids=['above', 'across', 'its tail across', 'between words', 'turned', 'over a corner', 'in a frame', 'around it'])
 def test_a_label_near_a_filled_shape_is_judged_by_its_letters(x, y, text, kw, found):
