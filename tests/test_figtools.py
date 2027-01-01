@@ -55,6 +55,7 @@ from figtools import (
     _measure,
     _origin,
     _rules,
+    _save,
     _style,
     digest,
 )
@@ -2163,6 +2164,185 @@ def test_a_figure_drawn_with_the_digest_off_keeps_its_values_out(tmp_path):
         plt.close('all')
 
 
+def _open_figure():
+    """A figure to be drawn on later: a line, points, a text, an inset, a
+    line not shown and bars beside named ticks."""
+    fig, (ax, bars) = plt.subplots(1, 2, figsize=(5.9, 3.0))
+    ax.plot([1, 2, 3], [1, 2, 3], label='a')
+    ax.plot([1, 2, 3], [3, 2, 1], visible=False)
+    ax.scatter([1, 2, 3], [2, 2, 2])
+    ax.text(2, 1, 'a note')
+    ax.inset_axes([.1, .6, .3, .3]).plot([1, 2], [1, 2])
+    bars.bar([0, 1], [1, 2])
+    bars.set_xticks([0, 1], ['North', 'South'])
+    bars.set_yticks([0, 1, 2, 3], ['none', 'one', 'two', 'three'])
+    return fig
+
+
+# What a figure can be given while the digest is off: 77, which is then to be
+# in no companion.
+_GIVEN = {
+    'points': lambda fig: fig.axes[0].scatter([1, 2], [77, 2]),
+    'an axes': lambda fig: fig.add_axes([.5, .5, .2, .2]).plot([1, 77]),
+    'an inset': lambda fig: fig.axes[0].inset_axes([.6, .1, .3, .3]).plot([1, 77]),
+    'points in an inset there was': lambda fig: fig.axes[0].child_axes[0].scatter([1, 2], [77, 2]),
+    'data on a line there was': lambda fig: fig.axes[0].lines[0].set_data([1, 2, 3], [1, 77, 3]),
+    'places on points there were': lambda fig: fig.axes[0].collections[0].set_offsets([[1, 77], [2, 2]]),
+    'a height on a bar there was': lambda fig: fig.axes[1].patches[0].set_height(77),
+    'words in a text there was': lambda fig: fig.axes[0].texts[0].set_text('the mean is 77'),
+    'a place for a text there was': lambda fig: fig.axes[0].texts[0].set_position((2.77, 1)),
+    'a name for a line there was': lambda fig: fig.axes[0].lines[0].set_label('firm 77'),
+    'a title': lambda fig: fig.axes[0].set_title('mean 77'),
+    'an axis label': lambda fig: fig.axes[0].set_xlabel('mean 77'),
+    'a title of the figure': lambda fig: fig.suptitle('mean 77'),
+    'a legend of the figure': lambda fig: fig.legend(['mean 77']),
+    'names on ticks': lambda fig: fig.axes[1].set_xticks([0, 1], ['firm 77', 'firm 78'])}
+
+
+@pytest.mark.parametrize('closed', [False, True], ids=['open', 'closed'])
+@pytest.mark.parametrize('give', _GIVEN.values(), ids=_GIVEN)
+def test_what_a_figure_is_given_with_the_digest_off_stays_out(give, closed, tmp_path, monkeypatch):
+    """Whether the figure is open or a notebook has closed it after showing
+    it, and whatever was there before."""
+    monkeypatch.setattr(_save, 'collisions', lambda fig: fig.canvas.draw())   # what was given may overlap
+    try:
+        ft.setup()
+        fig, other = _open_figure(), _open_figure()
+        if closed:
+            plt.close('all')
+        with ft.style(digest=False):
+            give(fig)
+        ft.save(fig, tmp_path / 'fig', targets=('paper',))
+        text = digest.read_companion(tmp_path / 'fig.digest.txt')
+        assert 'digest: off' in text and '77' not in text
+        other, = ft.save(other, tmp_path / 'other', targets=('paper',))
+        assert _carries_digest(other)
+    finally:
+        ft.setup()
+        plt.close('all')
+
+
+@pytest.mark.parametrize(('hide', 'show'), [
+    (lambda fig: fig.axes[0].lines[1].set_ydata([1, 77, 3]), lambda fig: fig.axes[0].lines[1].set_visible(True)),
+    (lambda fig: fig.axes[0].plot([1, 77], visible=False), lambda fig: fig.axes[0].lines[-1].set_visible(True)),
+    (lambda fig: fig.axes[1].set_yticks([0, 1, 2, 3], ['0', '1', '2', 'firm 77']),
+     lambda fig: fig.axes[1].plot([0, 1], [3, 3]))], ids=['a hidden line', 'a new hidden line', 'a name on a tick'])
+def test_what_is_hidden_with_the_digest_off_and_shown_later_stays_out(hide, show, tmp_path, monkeypatch):
+    monkeypatch.setattr(_save, 'collisions', lambda fig: fig.canvas.draw())
+    try:
+        ft.setup()
+        fig = _open_figure()
+        fig.axes[1].set_yticks([0, 1, 2, 3], ['0', '1', '2', '3'])
+        with ft.style(digest=False):
+            hide(fig)
+        show(fig)
+        ft.save(fig, tmp_path / 'fig', targets=('paper',))
+        assert '77' not in digest.read_companion(tmp_path / 'fig.digest.txt')
+    finally:
+        ft.setup()
+        plt.close('all')
+
+
+def test_a_figure_left_alone_with_the_digest_off_keeps_its_values(tmp_path):
+    """Shown, saved, drawn at another size or closed meanwhile, it was given
+    nothing: it is written as it would have been."""
+    def area(ax):
+        x = np.arange(10)
+        drawn, = ft.band(ax, x, x / 10, 1 + x / 5, color='.8')
+        ft.label_area(ax, drawn, 'the range of the estimates')
+        ft.shade(ax, 2, 4, 'a crisis of some length')
+        ft.refline(ax, 1, 'the mean')
+
+    def inside(ax):
+        ax.plot([0, 10], [0, 1], label='a long name to be broken')
+        ax.plot([0, 10], [3, 2], label='another')
+        ft.label_lines_inside(ax)
+
+    def ends(ax):
+        ax.plot([0, 10], [0, 1], label='a long name to be broken in the margin')
+        ax.plot([0, 10], [.1, 1.01], label='another')
+        ft.label_lines(ax)
+        ax.scatter([1, 2, 3], [1, 2, 3], c=[1, 2, np.nan])
+        ft.label_points(ax, [1, 2], [1, 2], ['p', 'q'])
+
+    def table(ax):
+        ax.plot([1, 2], [1, 2])
+        ax.table([['a', 'b']], loc='top')
+
+    def three(ax):
+        ax.remove()
+        plt.gcf().add_subplot(projection='3d').plot([1, 2], [1, 2], [1, 2])
+        plt.gcf().add_axes([.1, .1, .2, .2]).plot([1, 2])
+
+    try:
+        ft.setup()
+        figs = []
+        for draw in (area, inside, ends, table, three):
+            figs.append(plt.figure(figsize=(5.9, 4)))
+            draw(figs[-1].add_subplot())
+        figs.append(_open_figure())
+        with ft.style(digest=False):
+            for fig in figs:
+                fig.canvas.draw()
+                ft.save(fig, tmp_path / 'inside', targets=('paper',))
+                fig.set_size_inches(4, 3)
+                fig.canvas.draw()
+            plt.close('all')
+        for i, fig in enumerate(figs):
+            fig.set_size_inches(5.9, 4)
+            path, = ft.save(fig, tmp_path / f'fig{i}', targets=('paper',))
+            assert _carries_digest(path)
+    finally:
+        ft.setup()
+        plt.close('all')
+
+
+def test_a_figure_made_without_pyplot_with_the_digest_off_stays_out(tmp_path, monkeypatch):
+    """By matplotlib's own class, from a pickle or as a copy, and by pyplot
+    once other settings took the place of figtools'."""
+    from matplotlib.figure import Figure
+
+    def drawn(fig):
+        (fig.axes[0] if fig.axes else fig.add_subplot()).plot([1, 77])
+        return fig
+    monkeypatch.setattr(_save, 'collisions', lambda fig: fig.canvas.draw())
+    try:
+        ft.setup()
+        kept = pickle.dumps(_open_figure())
+        before, left_alone, given = Figure(), Figure(), _open_figure()
+        left_alone.add_subplot().plot([1, 2])
+        with ft.style(digest=False):
+            figs = [drawn(Figure()), drawn(before), drawn(pickle.loads(kept)), drawn(copy.deepcopy(given))]
+            with plt.style.context('default'):
+                figs.append(drawn(plt.figure()))
+            drawn(given)
+            sent = pickle.dumps(given)   # to another process, or to be opened later
+        figs.append(pickle.loads(sent))
+        for fig in figs:
+            ft.save(fig, tmp_path / 'fig', targets=('paper',))
+            assert '77' not in digest.read_companion(tmp_path / 'fig.digest.txt')
+        path, = ft.save(left_alone, tmp_path / 'left', targets=('paper',))
+        assert _carries_digest(path)
+    finally:
+        ft.setup()
+        plt.close('all')
+
+
+def test_a_figure_that_cannot_be_read_stays_out():
+    """Nothing says then whether it was given anything; the block runs."""
+    try:
+        ft.setup()
+        fig, broken = _open_figure(), _open_figure()
+        broken.axes[0].lines[0].get_xydata = broken.axes[0].lines[0].get_xdata = None
+        with ft.style(digest=False):
+            pass
+        assert _style._digest_on
+        assert [getattr(f, '_figtools_digest_off', False) for f in (fig, broken)] == [False, True]
+    finally:
+        ft.setup()
+        plt.close('all')
+
+
 def test_setup_and_save_refuse_a_digest_that_is_not_true_or_false(tmp_path):
     with pytest.raises(TypeError, match='setup: digest'):
         ft.setup(digest='no')
@@ -2864,6 +3044,37 @@ def test_a_notebook_whose_first_figure_is_in_a_style_block_shows_later_ones():
             plt.subplots()
         assert matplotlib.is_interactive()
         ''')
+
+
+def test_a_figure_a_notebook_has_shown_keeps_out_what_is_added_with_the_digest_off(tmp_path):
+    """The inline backend closes each cell's figures once it has shown them,
+    and pyplot no longer knows the one a later cell draws on."""
+    _in_a_notebook(f'''
+        import io, contextlib
+        def cell(code):
+            with contextlib.redirect_stdout(io.StringIO()):   # the figure's own text
+                ip.run_cell(textwrap.dedent(code)).raise_error()
+        import textwrap
+        cell("""
+            import matplotlib.pyplot as plt, figtools as ft
+            ft.setup()
+            shown, ax = plt.subplots(); ax.plot([1, 2, 3], [1, 2, 3])
+            left, also = plt.subplots(); also.plot([1, 2, 3], [1, 2, 3])
+            plt.show()
+            """)
+        cell("""
+            assert plt.get_fignums() == []
+            with ft.style(digest=False):
+                ax.scatter([1, 2, 3], [77, 1, 2])
+            """)
+        cell("""
+            ft.save(shown, {(tmp_path / 'shown').as_posix()!r})
+            ft.save(left, {(tmp_path / 'left').as_posix()!r})
+            """)
+        ''')
+    texts = [digest.read_companion(tmp_path / f'{name}.digest.txt') for name in ('shown', 'left')]
+    assert ['digest: off' in text for text in texts] == [True, False]
+    assert '77' not in texts[0]
 
 
 def test_setup_leaves_how_a_notebook_displays_figures_alone():

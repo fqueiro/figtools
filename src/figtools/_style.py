@@ -1,6 +1,7 @@
 """The style: palette, type sizes, ticks, and what `setup` and `style` turn on."""
 
 import contextlib
+import gc
 import importlib.metadata
 import sys
 import warnings
@@ -9,7 +10,6 @@ import weakref
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib._pylab_helpers import Gcf
 
 from ._origin import _CREATION_HOOK
 
@@ -52,35 +52,53 @@ _DIGEST_OFF_HOOK = f'{__name__}:_keep_values_out'
 
 
 def _keep_values_out(fig):
-    """Mark `fig` as created while the digest is off, which `save` heeds
-    wherever it saves it: the block or the cell that drew confidential data
-    may be over by then. The mark is on the figure, not beside it, so a copy
-    and a figure sent back by another process carry it too."""
+    """Mark `fig` as one that may hold confidential data, which `save` heeds
+    wherever it saves it: the block or the cell that drew them may be over by
+    then. The mark is on the figure, not beside it, so a copy and a figure
+    sent back by another process carry it too."""
     fig._figtools_digest_off = True
 
 
-# The figures open when the digest was turned off, with what their axes held.
-_open_before = weakref.WeakKeyDictionary()
+# The figures there were when the digest was turned off, each with what it
+# held then (`_holdings`).
+_held_before = weakref.WeakKeyDictionary()
+
+
+def _figures():
+    """Every figure in memory, whoever made it. Pyplot knows only those still
+    open, and a notebook closes each once it has shown it; a figure made by
+    matplotlib's own class, unpickled or copied it never knew."""
+    return [o for o in gc.get_objects() if issubclass(type(o), mpl.figure.Figure)]
 
 
 def _turn_digest(on):
-    """Set whether companions hold the digest. A figure created before it was
-    turned off and drawn on since is marked as one created since is
-    (`_keep_values_out`): it may hold the confidential data."""
-    global _digest_on, _open_before
+    """Set whether companions hold the digest. Of the figures there are while
+    it is off, those left as they were lose nothing, and any other is marked
+    as one that may hold confidential data (`_keep_values_out`).
 
-    def held(fig):
-        return {id(a) for ax in fig.axes for a in ax.get_children()}
-
-    if _digest_on and not on:
-        # Not through `plt.figure`, which would make each the current figure.
-        figs = [manager.canvas.figure for manager in Gcf.get_all_fig_managers()]
-        _open_before = weakref.WeakKeyDictionary((fig, held(fig)) for fig in figs)
-    elif on and not _digest_on:
-        for fig, before in _open_before.items():
-            if held(fig) != before:
+    All are marked at first, and the mark is taken off in the end from those
+    found unchanged, so whatever leaves the process or is copied meanwhile
+    carries it, and so does a figure that could not be read."""
+    global _digest_on
+    if on == _digest_on:
+        return
+    # Imported here for the reason `save` gives.
+    from .digest import _holdings
+    if not on:
+        _digest_on = False
+        for fig in _figures():
+            if not getattr(fig, '_figtools_digest_off', False):
+                _held_before[fig] = _holdings(fig)
                 _keep_values_out(fig)
-    _digest_on = on
+        return
+    for fig in _figures():
+        before = _held_before.get(fig)
+        if before is not None and before == _holdings(fig):
+            del fig._figtools_digest_off
+        else:
+            _keep_values_out(fig)
+    _held_before.clear()
+    _digest_on = True
 
 
 class _Drawn(list):
@@ -328,10 +346,17 @@ def setup(base=BASE_SIZE, digest=True):
     holds the figure's digest, its plotted data (see `figtools.digest`). The
     digest holds the plotted values themselves, the observations of a
     scatter included, so pass `digest=False` before creating figures of
-    confidential data. A figure that pyplot creates while it is off, or that
-    is open and drawn on then, is saved without its values, also after a
-    later `setup` or outside the `style` block that drew it;
-    `save(..., digest=...)` decides for one figure.
+    confidential data. A figure created while it is off is saved without its
+    values, also after a later `setup` or outside the `style` block that drew
+    it, and so is one created before and given anything then: a series, in an
+    inset too, other data for a line, a title, a name on a tick. It may be
+    closed by then, as a notebook closes each figure it has shown. A figure
+    left alone keeps its values, though it was drawn or saved meanwhile.
+    `save(..., digest=...)` decides for one figure, and `digest=False` is
+    needed there for what goes unseen: data read while the digest is off and
+    plotted later, a figure drawn by another process in which it was on, and
+    one made without pyplot (`matplotlib.figure.Figure()`), or opened from a
+    pickle, that is pickled while it is off and opened after.
     Either keeps the values out of the companion alone: the PDF still draws
     each point at its exact place, where a program can read it back. For
     observations that must not be published, plot means of bins
@@ -455,10 +480,13 @@ def style(base=BASE_SIZE, digest=True):
     block the rcParams are as they were on entering it, the linear scale is
     the one registered then (matplotlib's own unless `setup` had run), and
     `save` follows the digest choice made then, except for the figures
-    drawn in a block with `digest=False`, whose values it leaves out
-    (see `setup`). Draw and save the figures inside the block: settings read
-    only when a figure is saved, such as the resolution of saved images,
-    revert on leaving.
+    created in a block with `digest=False`, or given anything there, whose
+    values it leaves out. `setup` says what goes unseen, such as a figure
+    made by `matplotlib.figure.Figure()` that is pickled in the block and
+    opened after it. The choice is the block's own: left out, the digest is
+    on within it, also where `setup(digest=False)` had turned it off. Draw and
+    save the figures inside the block: settings read only when a figure is
+    saved, such as the resolution of saved images, revert on leaving.
     """
     # matplotlib has no public way to read which class a scale name maps to,
     # and re-registering that class is the only way to put it back.

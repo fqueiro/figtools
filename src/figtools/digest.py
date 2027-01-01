@@ -112,12 +112,15 @@ stands, `first row at y = 1` (`first_row`); of any other the order of the
 extent says it.
 """
 
+import contextlib
+import hashlib
 import math
 import os
 import re
 import sys
 import time
 import warnings
+import weakref
 from bisect import bisect_left
 from itertools import pairwise
 from pathlib import Path
@@ -129,6 +132,7 @@ import matplotlib.contour
 import matplotlib.dates as mdates
 import matplotlib.offsetbox
 import matplotlib.quiver
+import matplotlib.table
 import numpy as np
 
 COMPANION = '.digest.txt'   # the suffix of the companion `save` writes beside a figure's PDFs
@@ -1422,6 +1426,55 @@ def describe(fig):
     if notes:
         d['notes'] = notes
     return d
+
+
+def _holdings(fig):
+    """What the companion of `fig` would hold, and what it could come to hold
+    without another word from the code: everything in the figure, shown or
+    not, with the data and the words it was given. Something to compare, by
+    which to tell whether the figure was given anything since; drawing it, at
+    any size, changes nothing of it. None for a figure that cannot be read,
+    of which nothing can be told."""
+    seal = hashlib.sha256()
+
+    def add(v):
+        v = np.ma.asarray(v)
+        v = v.astype(float) if v.dtype == object else v
+        for part in (np.ma.getdata(v), np.ma.getmaskarray(v)):
+            seal.update(part.tobytes())
+
+    # Whatever goes wrong in reading a half-made or a foreign figure, the code
+    # that turned the digest off is to run on, and the values to stay out.
+    with contextlib.suppress(Exception), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        seal.update(repr(describe(fig) | {'size_in': None}).encode())
+        artists = [fig]
+        for a in artists:   # which grows by what each holds
+            if isinstance(a, mpl.axis.Axis):   # its ticks are made as it is drawn
+                artists.append(a.label)
+                names = _axis_kind(a)[1]
+                seal.update(repr(names.ticks if isinstance(names, _Names) else None).encode())
+                continue
+            seal.update(repr(a.get_label()).encode())
+            if hasattr(a, 'zaxis'):   # once drawn, what a 3D panel holds is places on the page
+                continue
+            artists += a.get_children()
+            if isinstance(a, mpl.text.Text):   # broken into lines as it is placed
+                seal.update(' '.join(a.get_text().split()).encode())
+            elif isinstance(a, mpl.lines.Line2D):
+                add(a.get_xydata())
+            elif isinstance(a, mpl.patches.Rectangle) and not isinstance(a, mpl.table.Cell):   # sized as it is drawn
+                add([*a.get_xy(), a.get_width(), a.get_height()])
+            elif isinstance(a, (mpl.collections.Collection, mpl.image.AxesImage)):
+                if a.get_array() is not None:
+                    add(a.get_array())
+                if isinstance(a, mpl.collections.Collection):
+                    add(a.get_offsets())
+                if isinstance(a, tuple(_PLACED)) and not isinstance(a, (mpl.quiver.Quiver, mpl.quiver.Barbs)):
+                    for path in a.get_paths():
+                        add(path.vertices)
+        return [weakref.ref(a) for a in artists], seal.digest()
+    return None
 
 
 # --- the companion of a saved figure ------------------------------------------
