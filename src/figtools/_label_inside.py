@@ -183,19 +183,24 @@ def _places(ax, lines, at):
     out = []
     for label in labels:
         place = at.get(label)
-        pair = place if isinstance(place, tuple) else (
-            (None, place) if place in ('above', 'below') else (place, None))
-        if len(pair) != 2 or pair[1] not in (None, 'above', 'below'):
+        if isinstance(place, str) and place in ('above', 'below'):
+            place = None, place
+        pair = place if isinstance(place, (tuple, list)) else (place, None)
+        if len(pair) != 2 or not (pair[1] is None or isinstance(pair[1], str) and pair[1] in ('above', 'below')):
             raise ValueError(f"label_lines_inside: the place of {label!r} is an x, "
                              f"'above' or 'below', or both as (x, 'below'), not "
                              f'{place!r}')
         x, side = pair
         if x is not None:
             try:
-                x = float(np.ravel(ax.convert_xunits(x))[0])
+                (at_x,) = np.ravel(ax.convert_xunits(x))
+                at_x = float(at_x)
+                if not np.isfinite(at_x):
+                    raise ValueError('not a finite number')
             except (TypeError, ValueError) as e:
                 raise ValueError(f'label_lines_inside: {x!r}, the place of {label!r}, '
                                  f'is no position on the x-axis') from e
+            x = at_x
         out.append((x, side))
     return out
 

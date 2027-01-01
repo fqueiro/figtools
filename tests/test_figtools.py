@@ -3243,7 +3243,7 @@ def test_at_places_one_name_and_leaves_the_others_automatic():
         return out, gap
 
     (_, south), gap = centres()
-    for at, side in (({'North': 2004}, None), ({'North': (2004, 'below')}, -1),
+    for at, side in (({'North': 2004}, None), ({'North': (2004, 'below')}, -1), ({'North': [2004, 'below']}, -1),
                      ({'North': (2004, 'above')}, 1), ({'North': 'below'}, -1)):
         (moved, other), by_hand = centres(at)
         if at['North'] != 'below':
@@ -3292,7 +3292,11 @@ def test_at_reads_dates_and_categories():
     ({'at': {'West': 2004}}, ValueError, "'West', the label of 0 lines; the lines are"),
     ({'at': {'North': (2004, 'left')}}, ValueError, "'above' or 'below'"),
     ({'at': {'North': (2004, 'below', 3)}}, ValueError, "'above' or 'below'"),
+    ({'at': {'North': [2004, 2008]}}, ValueError, "'above' or 'below'"),
+    ({'at': {'North': []}}, ValueError, "'above' or 'below'"),
     ({'at': {'North': 'middle'}}, ValueError, 'is no position on the x-axis'),
+    ({'at': {'North': np.array([2004, 2008])}}, ValueError, 'is no position on the x-axis'),
+    ({'at': {'North': (np.nan, 'below')}}, ValueError, 'nan, the place of .North., is no position on the x-axis'),
     ({'texts': ['one']}, ValueError, '1 texts for 2 lines'),
     ({'texts': ['one', ' ']}, ValueError, 'a blank name'),
 ])
