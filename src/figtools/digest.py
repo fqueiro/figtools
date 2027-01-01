@@ -100,8 +100,9 @@ there are only the titles and the three axis labels, and a remark that the
 rest was not digested, as there is for a table.
 
 What is hidden or was taken off the figure is not listed, and a point of a
-scatter that is masked, or has no value to be coloured by, is missing in both
-coordinates, as it is in the figure. Bars along a date axis have the date
+scatter that is masked, or is not drawn for want of a value to be coloured by,
+is missing in both coordinates, as it is in the figure; a stroke so left out is
+not listed. Bars along a date axis have the date
 they start at as their `base`, and a note with the unit of their lengths. An
 image given its extent by hand says at which end its first row of values
 stands, `first row at y = 1` (`first_row`); of any other the order of the
@@ -362,6 +363,26 @@ def _mapped(artist, n):
     return _cycled(np.ma.filled(np.ma.asarray(values, float), np.nan).ravel(), n)
 
 
+def _uncoloured(coll, values):
+    """Which items of a collection are not drawn for want of a colour: those
+    whose value is missing among `values`, as `_mapped` gives them, in a
+    colour map that shows a missing value as nothing, as most do. One with an
+    outline of a colour of its own is drawn all the same."""
+    unseen = np.zeros(len(values), bool)
+    if coll.get_cmap().get_bad()[3] > 0:
+        return unseen
+    # As matplotlib decides, when it draws, what takes its colours from the
+    # values: the faces, and the outlines with them or where there are no faces.
+    def given(color, word):
+        return isinstance(color, str) and color == word
+    face, edge = coll._original_facecolor, coll._original_edgecolor
+    mapped = edge is None if given(face, 'none') else given(edge, 'face')
+    edges, widths = [] if mapped else coll.get_edgecolor(), coll.get_linewidths()
+    for i in np.flatnonzero(~np.isfinite(values)):
+        unseen[i] = not (len(edges) and edges[i % len(edges)][3] > 0 and widths[i % len(widths)] > 0)
+    return unseen
+
+
 def _handle_color(h):
     """The colour a legend entry's handle is drawn in; None when it has none
     to read, or takes it from a variable."""
@@ -533,18 +554,22 @@ def _point_series(coll, X, Y):
 
     Matplotlib masks a point it leaves out in both coordinates and keeps
     what is under the mask, which was hidden for a reason: both are missing
-    here. Where one of them is itself missing, that is the reason, and the
-    other is listed, as it is for a line."""
+    here, as they are for a point with no colour to be drawn in. Where one of
+    them is itself missing, that is the reason, and the other is listed, as
+    it is for a line."""
     given = coll.get_offsets()
     off = np.array(np.ma.getdata(given), float)
     if len(off) == 0:
         return []
     off[np.ma.getmaskarray(given).any(axis=1) & np.isfinite(off).all(axis=1)] = np.nan
+    values = _mapped(coll, len(off))
+    if values is not None:
+        off[_uncoloured(coll, values)] = np.nan
     colors = coll.get_facecolors()
     if not any(c[3] for c in colors):
         colors = coll.get_edgecolors()
     s = {'kind': 'points', 'label': _label(coll),
-         **_coloring(_cycled(colors, len(off)), _mapped(coll, len(off))),
+         **_coloring(_cycled(colors, len(off)), values),
          'x': [X(v) for v in off[:, 0]], 'y': [Y(v) for v in off[:, 1]]}
     sizes = np.asarray(coll.get_sizes(), float)
     if len(sizes) > 1 and np.ptp(sizes) > 0:
@@ -560,8 +585,11 @@ def _stroke_series(coll, X, Y):
         return []   # a dot plot's, which say no more than its dots
     paths = coll.get_paths()
     colors, values = _cycled(coll.get_colors(), len(paths)), _mapped(coll, len(paths))
+    unseen = [False] * len(paths) if values is None else _uncoloured(coll, values)
     strokes, curves = [], []
     for i, path in enumerate(paths):
+        if unseen[i]:
+            continue
         v = np.asarray(path.vertices, float)
         own = colors[i], values and values[i]
         if len(v) == 2 and np.isfinite(v).all():

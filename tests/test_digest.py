@@ -1209,6 +1209,42 @@ def test_small_image_grids_are_digested_in_full_and_large_ones_flagged():
     assert 'values' not in d['panels'][1]['images'][0] and d['panels'][1]['incomplete']
 
 
+def test_a_mark_hidden_by_its_missing_colour_is_missing_however_it_was_coloured():
+    """By `set_array`, `plotnonfinite` or the `array` of strokes, the value
+    under the mask was listed."""
+    z = np.ma.array([1, 2, 3.], mask=[0, 1, 0])
+
+    def draw(ax):
+        ax.scatter([1, 2, 3], [1, 77, 3]).set_array(z)
+        ax.scatter([1, 2, 3], [1, 77, 3], c=z, plotnonfinite=True)
+        ax.vlines([1, 2, 3], 0, [1, 77, 3], array=z)
+        ax.scatter([1, 2, 3], [1, 77, 3], facecolors='none', lw=1).set_array(z)
+    text = one_text(draw)
+    assert '77' not in text
+    for k in (1, 2, 4):
+        assert rows(text, k) == ['x\ty\tcolour value', '1\t1\t1', 'NA\tNA\tNA', '3\t3\t3']
+    assert rows(text, 3) == ['at\tfrom\tto\tcolour value', '1\t0\t1\t1', '3\t0\t3\t3']
+
+
+def test_a_mark_drawn_without_its_colour_is_listed():
+    """In the colour given for a missing value, or by an outline or a colour
+    of its own."""
+    z = np.ma.array([1, 2, 3.], mask=[0, 1, 0])
+    grey = plt.get_cmap('viridis').with_extremes(bad='0.5')
+
+    def draw(ax):
+        ax.scatter([1, 2, 3], [1, 77, 3], c=z, cmap=grey, plotnonfinite=True)
+        ax.vlines([1, 2, 3], 0, [1, 77, 3], array=z, cmap=grey)
+        ax.scatter([1, 2, 3], [1, 77, 3], c=z, edgecolors='k', lw=1, plotnonfinite=True)
+        ax.scatter([1, 2, 3], [1, 77, 3], facecolors='none', edgecolors='k', lw=1).set_array(z)
+        ax.vlines([1, 2, 3], 0, [1, 77, 3], colors='k', array=z)
+    text = one_text(draw)
+    for k in (1, 3, 4):
+        assert rows(text, k)[2] == '2\t77\tNA'
+    for k in (2, 5):
+        assert rows(text, k)[2] == '2\t0\t77\tNA'
+
+
 def test_log_scales_and_reference_curves_are_marked():
     fig, ax = plt.subplots()
     ax.plot([1, 10, 100], [1, 2, 3], label='s')
