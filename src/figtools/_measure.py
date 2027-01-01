@@ -69,9 +69,33 @@ def _same_place(ax):
     """The axes drawn where `ax` is, itself first: the one `twinx` lays over
     it for a second scale, or one laid there by hand. A label in any of them
     stands on what they all show."""
+    every = _and_insets(ax.figure.figure.axes)
+    for a in every:
+        _take_place(a)
     here = ax.bbox.extents
-    return [ax, *(a for a in _and_insets(ax.figure.figure.axes)
-                  if a is not ax and np.abs(a.bbox.extents - here).max() < 0.5)]
+    return [ax, *(a for a in every if a is not ax and np.abs(a.bbox.extents - here).max() < 0.5)]
+
+
+def _take_place(ax):
+    """Put axes that others place where they will be drawn, as matplotlib does
+    when it draws them. Until the first draw an inset or a colour bar of
+    `axes_grid1` has the whole box of its panel, and a secondary axis has no
+    limits."""
+    locator = ax.get_axes_locator()
+    if locator is not None:
+        ax.apply_aspect(locator(ax, ax.figure.figure._get_renderer()))
+
+
+def _scales_here(ax):
+    """The axes that may write a y-scale beside the panel: those drawn where
+    `ax` is, and their secondary axes."""
+    here = _same_place(ax)
+    for a in here[:]:
+        for s in a.child_axes:
+            if s.get_visible() and not isinstance(s, mpl.axes.Axes):
+                _take_place(s)
+                here.append(s)
+    return here
 
 
 def _settled_texts(ax):
@@ -344,14 +368,20 @@ class _Panel:
     @cached_property
     def insets(self):
         """The axes drawn over a part of the panel, in it (`inset_axes`) or
-        laid on it by hand, whose background hides what it covers."""
+        laid on it by hand."""
+        return [a for a in self.covers if a not in self.ax.figure.figure.axes
+                or (np.minimum(a.bbox.max, self.ax.bbox.max) - np.maximum(a.bbox.min, self.ax.bbox.min) > 1).all()]
+
+    @cached_property
+    def covers(self):
+        """The axes drawn after the panel whose background hides what it
+        covers: the insets, and the panels and colour bars beside it, which a
+        label hanging in the margin may reach."""
         every = self.ax.figure.figure.axes
         over = [a for ax in self.axes for a in ax.child_axes if isinstance(a, mpl.axes.Axes)]
         if self.ax in every:
             rank = {ax: (ax.get_zorder(), k) for k, ax in enumerate(every)}
-            over += [a for a in every if rank[a] > rank[self.ax] and a not in self.axes
-                     and (np.minimum(a.bbox.max, self.ax.bbox.max)
-                          - np.maximum(a.bbox.min, self.ax.bbox.min) > 1).all()]
+            over += [a for a in every if rank[a] > rank[self.ax]]
         return [a for a in over if a.get_visible() and a not in self.axes and a.axison and a.get_frame_on()
                 and a.patch.get_visible() and a.patch.get_facecolor()[3] > 0]
 
@@ -672,10 +702,10 @@ def _x_at(ax, frac):
         ax.transAxes.transform((frac, 0.0)))[0])
 
 
-def _margin_texts(ax, side):
+def _margin_texts(ax, side, numbers=False):
     """What the y-axis writes in the margin on one `side`, 'left' or 'right':
     its tick labels in view, its label and its offset text, those with
-    something to show."""
+    something to show; or the tick labels alone, the `numbers`."""
     axis = ax.yaxis
     if not ax.axison or not axis.get_visible():
         return []
@@ -684,11 +714,26 @@ def _margin_texts(ax, side):
     texts = [tick.label1 if side == 'left' else tick.label2
              for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]
              if tick.get_visible() and lo <= tick.get_loc() <= hi]
-    if axis.get_label_position() == side:
+    if not numbers and axis.get_label_position() == side:
         texts.append(axis.label)
-    if axis.get_offset_text().get_ha() == side:
+    if not numbers and axis.get_offset_text().get_ha() == side:
         texts.append(axis.get_offset_text())
     return [t for t in texts if t.get_visible() and t.get_text().strip()]
+
+
+def _right_columns(ax, numbers=False):
+    """The columns in which y-axes write to the right of their scales, beside
+    `ax` or in it: for each that writes there, its texts (`_margin_texts`) and
+    where they begin and end across, in pixels."""
+    out = []
+    for a in _scales_here(ax):
+        texts = _margin_texts(a, 'right', numbers)
+        if texts:
+            renderer = ax.figure.figure._get_renderer()
+            a.yaxis.get_tightbbox(renderer)   # puts the axis's label past its tick labels
+            box = Bbox.union([mpl.text.Text.get_window_extent(t, renderer) for t in texts])
+            out.append((texts, box.x0, box.x1))
+    return out
 
 
 def _look(line):

@@ -5829,6 +5829,131 @@ def test_the_ends_are_refused_where_an_axis_on_the_right_writes():
     plt.close(fig)
 
 
+def _in_other_units(ax, where='right'):
+    return ax.secondary_yaxis(where, functions=(lambda v: 1.1 * v, lambda v: v / 1.1))
+
+
+def _second_scale(ax):
+    over = ax.twinx()
+    over.plot([2000, 2020], [5, 2], color='C2')
+    return over
+
+
+def _wages(**kw):
+    ft.setup()
+    fig, ax = plt.subplots(figsize=(5.9, 3.6), **kw)
+    ax.plot([2000, 2020], [20, 40], label='Wages')
+    ax.plot([2000, 2020], [20, 31], label='Prices')
+    return fig, ax
+
+
+@pytest.mark.parametrize('scale', [_second_scale, _in_other_units, lambda ax: ax.yaxis.tick_right()],
+                         ids=['twinx', 'secondary axis', 'its own'])
+@pytest.mark.parametrize('limit, kw', [
+    (None, {}), (2020, {}), (2021, {}), (None, {'texts': ['7', '5']}), (2020, {'texts': ['7', '5']}),
+    (None, {'x': 2020.2}), (2020, {'x': 2020.2})],
+    ids=['free', "at the data's end", 'hardly past it', 'values, free', "values, at the data's end", 'x, free',
+         "x, at the data's end"])
+def test_names_that_would_stand_among_the_numbers_on_the_right_are_refused(scale, limit, kw):
+    """Whether the limits are free or end at the data by hand, as those of a
+    time series pandas drew do: the names were printed between the numbers,
+    and refused only where one happened to touch a number."""
+    fig, ax = _wages()
+    if limit:
+        ax.set_xlim(2000, limit)
+    scale(ax)
+    limits = ax.get_xlim()
+    with pytest.raises(ValueError, match=r'writes in the right margin \(.*labelright=False'):
+        ft.label_lines(ax, **kw)
+    assert not ax.texts and ax.get_xlim() == limits
+    plt.close(fig)
+
+
+def test_names_beside_a_second_axis_pandas_drew_are_refused():
+    frame = pd.DataFrame({'Wages': np.linspace(20, 40, 24), 'Rate': np.linspace(5, 2, 24)},
+                         index=pd.date_range('2020-01-01', periods=24, freq='MS'))
+    ft.setup()
+    ax = frame.plot(secondary_y='Rate', legend=False)
+    with pytest.raises(ValueError, match=r'writes in the right margin'):
+        ft.label_lines(ax)
+    plt.close(ax.figure)
+
+
+@pytest.mark.parametrize('scale', [_second_scale, _in_other_units], ids=['twinx', 'secondary axis'])
+@pytest.mark.parametrize('limit, kw', [(2026, {}), (None, {'x': 2022.5}), (None, {'x': 2010})],
+                         ids=['before it', 'past it', 'in the panel'])
+def test_names_with_room_beside_a_scale_on_the_right_are_written(scale, limit, kw):
+    fig, ax = _wages()
+    if limit:
+        ax.set_xlim(2000, limit)
+    scale(ax)
+    ft.label_lines(ax, **kw)
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.61)
+        assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('place', [
+    lambda ax: _second_scale(ax).plot([2020, 2036], [2, 5]),      # the lines end in the middle of the panel
+    lambda ax: _second_scale(ax).spines['right'].set_position(('outward', 60)),
+    lambda ax: _in_other_units(ax, 1.25), lambda ax: _in_other_units(ax, -0.15)],
+    ids=['lines that end early', 'an axis further out', 'a secondary one further out', 'one on the left'])
+def test_a_scale_that_leaves_the_names_their_room_is_no_error(place):
+    fig, ax = _wages()
+    place(ax)
+    ft.label_lines(ax)
+    for width in (5.9, 4.1):
+        fig.set_size_inches(width, width * 0.61)
+        assert ft.collisions(fig) == []
+    plt.close(fig)
+
+
+def test_names_an_axis_drawn_later_puts_among_its_numbers_are_reported():
+    """Between two of its numbers too, where nothing is printed over them."""
+    fig, ax = _wages()
+    ft.label_lines(ax)
+    scale = _in_other_units(ax)
+    assert [(kind, what.split("'")[1]) for _, kind, what in ft.collisions(fig)] == [
+        ('label/label', 'Wages'), ('label/label', 'Prices')]
+    scale.tick_params(labelright=False)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    fig, ax = _wages()   # room enough on paper, and not on a slide
+    ax.set_xlim(2000, 2023)
+    _in_other_units(ax)
+    ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    fig.set_size_inches(4.1, 2.5)
+    assert 'label/label' in _kinds(fig)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize('pad', [0.1, 0.6])
+def test_axes_that_others_place_are_not_a_second_scale(pad):
+    """Those of `axes_grid1` have their panel's box until the figure is
+    drawn, and were taken for axes laid over it. A colour bar too near hides
+    the name, which the check reports."""
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
+    from mpl_toolkits.axes_grid1.inset_locator import inset_axes
+    fig, ax = _wages()
+    inset = inset_axes(ax, '35%', '35%', loc='upper left')
+    inset.bar([0, 1, 2], [3, 5, 4])
+    inset.yaxis.tick_right()
+    ft.label_lines(ax)
+    assert ft.collisions(fig) == []
+    plt.close(fig)
+    fig, ax = _wages(layout='none')
+    fig.subplots_adjust(right=0.8)
+    dots = ax.scatter([2005, 2010, 2015], [22, 24, 26], c=[1, 2, 3])
+    fig.colorbar(dots, cax=make_axes_locatable(ax).append_axes('right', '4%', pad=pad))
+    ft.label_lines(ax)
+    found = ft.collisions(fig)
+    assert found == ([] if pad > 0.5 else [(0, 'label/shape', f'{name!r} under the axes beside it')
+                                           for name in ('Wages', 'Prices')])
+    plt.close(fig)
+
+
 def test_panels_beside_each_other_are_not_in_one_place():
     """Two subfigures give their axes the same position, each in its own."""
     ft.setup()

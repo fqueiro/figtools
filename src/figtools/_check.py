@@ -25,6 +25,7 @@ from ._measure import (
     _pad_box,
     _Panel,
     _plotted,
+    _right_columns,
     _text_blocks,
     _to_axes,
 )
@@ -285,6 +286,15 @@ def _over_labels(labels, panel, pad):
         for b in left:
             if _pad_box(b.box, pad).overlaps(box):
                 yield 'label/label', f"{b.text!r} over the y-axis's {_words(t)!r}"
+    # A name at a line's end reads as one of the numbers when it stands in
+    # their column, between two of them too.
+    right = [b for b in labels if getattr(b.artist, '_figtools_right', False)]
+    for numbers, *ends in _right_columns(panel.ax, numbers=True) if right else ():
+        first, last = panel.inv.transform([(x, 0) for x in ends])[:, 0]
+        for b in right:
+            if b.box.x1 > first and b.box.x0 < last:
+                yield 'label/label', (f'{b.text!r} in the column of the numbers on the right, '
+                                      f'such as {_words(numbers[0])!r}')
 
 
 def _misplaced(labels):
@@ -318,13 +328,15 @@ def _over_lines(labels, panel, pad):
                 yield 'label/line', f'{b.text!r} over the {name!r} line'
 
 
-def _under_insets(labels, panel, pad):
-    """Each label that an axes drawn over the panel hides, in part or whole.
-    Names that are the marks themselves may be hidden as the data are."""
-    for box in [ax.bbox.transformed(panel.inv) for ax in panel.insets]:
+def _under_axes(labels, panel, pad):
+    """Each label that an axes drawn over the panel, or beside it where the
+    label hangs in the margin, hides in part or whole. Names that are the
+    marks themselves may be hidden as the data are."""
+    for ax in panel.covers:
+        box = ax.bbox.transformed(panel.inv)
         for b in labels:
             if not b.mark and _pad_box(b.box, pad).overlaps(box):
-                yield 'label/shape', f'{b.text!r} under an inset'
+                yield 'label/shape', f"{b.text!r} under {'an inset' if ax in panel.insets else 'the axes beside it'}"
 
 
 def _reaches(box, boxes):
@@ -401,9 +413,10 @@ def collisions(fig, pad=0.004):
     lays over it, are read together: a label in either is measured against
     what both draw. An inset (`inset_axes`, or axes laid over a part of the
     panel by hand) hides what its background covers, so a label of the panel
-    that reaches under it is reported, as a 'label/shape'; the inset's own
-    labels are checked like a panel's, under the number of the panel that
-    holds it.
+    that reaches under it is reported, as a 'label/shape', and so is one that
+    hangs in the margin as far as under the next panel or a colour bar; the
+    inset's own labels are checked like a panel's, under the number of the
+    panel that holds it.
 
     Tick labels, axis labels, titles and figure-level text are measured
     against one another and against the labels, in the panel or across
@@ -422,7 +435,9 @@ def collisions(fig, pad=0.004):
 
     A label at a line's start (`label_lines` with `side='left'`) shares the
     left margin with the y-axis, so it is also measured against the axis's
-    tick labels and its label.
+    tick labels and its label. One at a line's end is reported wherever it
+    stands in the column of the numbers a y-axis writes on the right, as that
+    of `twinx` does: between two of them it reads as one of them.
 
     A line's name inside the panel (`label_lines_inside`) is measured by its
     letters as drawn, its own line included, with no allowance near an
@@ -456,6 +471,6 @@ def collisions(fig, pad=0.004):
             labels = _labels(panel)
             for report in (_bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
                            _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
-                           _under_insets(labels, panel, pad)):
+                           _under_axes(labels, panel, pad)):
                 found += [(n, *problem) for problem in report]
         return found

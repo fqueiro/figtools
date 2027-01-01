@@ -26,6 +26,7 @@ from ._measure import (
     _Panel,
     _plotted_lines,
     _refuse_alike,
+    _right_columns,
     _same_place,
     _settled_texts,
     _to_axes,
@@ -542,6 +543,33 @@ def _end_panel(ax, side):
     return moved, 1 - hair / width
 
 
+def _among_numbers(ax, texts, ends, x, fontsize, wrap):
+    """What y-axes write to the right of the panel in the columns where the
+    labels `texts`, at the `ends` of the lines or at `x`, would stand: nothing
+    when the labels have room in the panel, or stand past the axis.
+
+    The layout still changes the panel's size, and `save` the figure's, so the
+    room, a share of the panel, is taken for a fifth more than it is now: this
+    finds the labels that have none whatever the size, and `collisions` those
+    that turn out to have too little.
+    """
+    columns = _right_columns(ax)
+    if not columns:
+        return []
+    fig = ax.figure.figure
+    renderer = fig._get_renderer()
+    at = (_past_bars(_Panel(ax, renderer), [_x_frac(ax, end[0]) for end in ends], 'right') if x is None
+          else [_x_frac(ax, x)] * len(ends))
+    white, spans = renderer.points_to_pixels(3), []
+    for u, text in zip(at, texts):
+        label = mpl.text.Text(0, 0, text, fontsize=fontsize, figure=fig)
+        if wrap is not None:
+            label.set_text(_wrapped(renderer, label, label.get_text(), wrap * fig.bbox.width))
+        start = ax.bbox.x1 + 1.2 * (u + _LABEL_GAP - 1) * ax.bbox.width
+        spans.append((start - white, start + label.get_window_extent(renderer).width + white))
+    return [t for written, x0, x1 in columns if any(a < x1 and b > x0 for a, b in spans) for t in written]
+
+
 def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side='right'):
     """Label each data line at its right-hand end, in the line's own colour,
     or at its left-hand start.
@@ -605,10 +633,14 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         ft.label_lines(ax, texts=first, side='left')
         ft.label_lines(ax, texts=last)
 
-    A second axis that writes its scale in the right margin (`twinx`) leaves
-    the labels no room there, so the call is an error, unless `x` or a limit
-    set by hand puts them elsewhere. Of two axes laid over each other, each
-    can be labelled: the labels written second keep clear of the first.
+    A second axis that writes its scale in the right margin (`twinx`,
+    `secondary_yaxis`) leaves the labels no room there, so the call is an
+    error, unless they stand elsewhere: in the panel, where the lines end
+    before it or a limit set by hand makes room, or past the numbers, at `x`.
+    `collisions` reports a label that stands among the numbers all the same,
+    as where the axis is made afterwards or the room is too small on a slide.
+    Of two axes laid over each other, each can be labelled: the labels written
+    second keep clear of the first.
 
     The left margin is the y-axis's, whose tick labels the values stand in
     for, so while the y-axis writes anything there the call is an error;
@@ -676,30 +708,36 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     names = [ln.get_label() for ln in lines]
     _refuse_placeless(ax, names, ends, side)
 
-    # Said before anything is drawn. Limits set by hand may leave the labels
-    # room inside the panel, and `x` may take them past the axis, so there it
-    # is left for `collisions` to see.
-    taken = ([' '.join(t.get_text().split()) for a in _same_place(ax) for t in _margin_texts(a, side)]
-             if _may_move(ax, 'x') and (x is None or side == 'left') else [])
+    def quoted(texts):
+        texts = [' '.join(t.get_text().split()) for t in texts]
+        return ', '.join(map(repr, texts[:3])) + (', ...' if len(texts) > 3 else '')
+
+    # Said before anything is drawn. On the left a limit set by hand may leave
+    # the labels room, and it is for `collisions` to see whether it does.
+    taken = ([t for a in _same_place(ax) for t in _margin_texts(a, side)]
+             if side == 'left' and _may_move(ax, 'x') else [])
     if taken:
-        shown = ', '.join(repr(t) for t in taken[:3]) + (', ...' if len(taken) > 3 else '')
-        if side == 'left':
-            raise ValueError(
-                f'label_lines: the y-axis writes in the left margin ({shown}), where '
-                "side='left' puts its labels. Hide the tick labels, which values at "
-                "the lines' starts replace, with ax.tick_params(labelleft=False), or "
-                'with ax.set_yticks([]) to drop the grid too, and leave out '
-                'ax.set_ylabel; or keep the axis and make room for the labels between '
-                'it and the lines with ax.set_xlim(left=...)')
         raise ValueError(
-            f'label_lines: a y-axis writes in the right margin ({shown}), where the '
+            f'label_lines: the y-axis writes in the left margin ({quoted(taken)}), where '
+            "side='left' puts its labels. Hide the tick labels, which values at "
+            "the lines' starts replace, with ax.tick_params(labelleft=False), or "
+            'with ax.set_yticks([]) to drop the grid too, and leave out '
+            'ax.set_ylabel; or keep the axis and make room for the labels between '
+            'it and the lines with ax.set_xlim(left=...)')
+
+    limits = ax.get_xlim()
+    _hold_ticks(ax, side)
+    moved, _ = _end_panel(ax, side)
+    taken = _among_numbers(ax, names if texts is None else texts, ends, x, fontsize, wrap) if side == 'right' else []
+    if taken:
+        if moved:
+            _set_lim(ax, 'x', *limits)
+        raise ValueError(
+            f'label_lines: a y-axis writes in the right margin ({quoted(taken)}), where the '
             'labels go. Name the lines in the panel, with label_lines_inside or key; '
             'hide what the axis on the right writes, with '
             'tick_params(labelright=False) on its axes; or write the labels before the '
             'axis, in room made with ax.set_xlim(right=...), or past it, at x=')
-
-    _hold_ticks(ax, side)
-    _end_panel(ax, side)
 
     # A line whose end the limits clip off cannot be labelled at its end:
     # the anchor sits outside the panel and the label would name a line that
@@ -744,8 +782,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
             clip_on=False, annotation_clip=False, arrowprops=leader,
         )
         ann.arrow_patch.set_visible(False)
-        if side == 'left':
-            ann._figtools_left = True   # shares the y-axis's margin (`collisions`)
+        setattr(ann, f'_figtools_{side}', True)   # shares that margin with a y-axis (`collisions`)
         # The text as given: wrapping is re-decided from it at every draw,
         # so a label wrapped at one size can go back to one line at another.
         ann._figtools_text = ann.get_text()
