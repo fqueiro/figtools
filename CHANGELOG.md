@@ -4,7 +4,7 @@ Each release lists first the changes that alter how a figure is drawn, so that a
 
 ## 0.15.1 (unreleased)
 
-The style is optional. The helpers raised without `setup()`; they, `collisions` and `save` now work under whatever matplotlib style is in force, and `setup()` and `style()` are there for figtools' own. Figures drawn with either are the same to the pixel. One change, of when a companion holds the plotted values, may ask for a line of a project that turns them off and on again.
+The style is optional. The helpers raised without `setup()`; they, `collisions` and `save` now work under whatever matplotlib style is in force, and `setup()` and `style()` are there for figtools' own. Figures drawn with either are the same to the pixel. Two changes may ask something of a project: one of when a companion holds the plotted values, for a project that turns them off and on again, and one of the check, for a figure whose `fig.legend` lies over its data.
 
 ### Changes that alter the companions
 
@@ -33,6 +33,7 @@ What seaborn, pandas, plotnine and statsmodels draw can be named, checked and sa
 ### Other changes
 
 - `label_points` has `color=None` for its default, which is black as before, or white on a dark panel without `setup()`. `label_last` has `dx=None`, which is 4 points as before, or what it takes to clear a frame without `setup()`.
+- The check measures a legend the figure holds (`fig.legend`) against the data and the labels of every panel, as it does a panel's own. One that lies over a line passed, and `save` now refuses the figure: move the legend off the data.
 - The check takes a figure with no background colour (`facecolor='none'`) for white paper, so it reports a white dot or bar drawn there without its outline, which passed.
 - `plt.rcdefaults()` after `setup(digest=False)` no longer takes away the note, kept for a figure pickled meanwhile, that the digest was off when the figure was created.
 

@@ -104,6 +104,12 @@ def test_of_plotnine_without_a_legend_the_lines_are_named_by_hand(tmp_path):
     ft.save(ax.figure, tmp_path / 'fig')
 
 
+def test_names_under_the_legend_plotnine_keeps_are_reported():
+    ax = _plotnine(color='place')
+    ft.label_lines(ax)
+    assert {kind for _, kind, _ in ft.collisions(ax.figure)} >= {'label/label'}
+
+
 def test_names_take_the_place_of_a_legend(tmp_path):
     for draw, take_off in ((LINES['seaborn'], lambda ax: ax.get_legend().remove()),
                            (LINES['seaborn grid'], lambda ax: ax.figure.legends[0].remove()),

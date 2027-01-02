@@ -36,6 +36,7 @@ from ._measure import (
     _text_blocks,
     _to_axes,
 )
+from ._names import _packed_entries
 
 
 def _drawn_texts(fig):
@@ -297,6 +298,15 @@ def _labels(panel):
                           if getattr(t, '_figtools_beside', False) else None))
     return out + [_Label(' '.join(_words(t) for t in texts), box)
                   for texts, box in panel.packed]
+
+
+def _shared_legends(fig):
+    """The texts of each legend a figure or a subfigure holds itself, as
+    `fig.legend`, seaborn's grids and plotnine draw them: over the panels
+    when no margin is left for it."""
+    return [texts for n, _, artists in _text_holders(fig) if n < 0 for a, texts in _text_blocks(artists)
+            if isinstance(a, mpl.legend.Legend)
+            or (isinstance(a, mpl.offsetbox.OffsetBox) and _packed_entries(a))]
 
 
 def _bent_fits(ax):
@@ -565,7 +575,9 @@ def collisions(fig, pad=0.004):
     A key assembled from offset boxes (`TextArea`s packed in an
     `AnchoredOffsetbox`, `AnchoredText`) or a legend counts as one label,
     measured as the union of its texts: its pieces abut by construction, so
-    only the block they make can collide with anything.
+    only the block they make can collide with anything. A legend that the
+    figure holds, as `fig.legend`, seaborn and plotnine draw it, is measured
+    so against every panel, whose data and labels it is printed over.
 
     Filled shapes are measured by their drawn outline: bars, arrows,
     rectangles and polygons, and bands (`fill_between`, `band`); contour
@@ -686,10 +698,12 @@ def _problems(fig, r, pad):
     # one on, the labels are placed as if there were none, and the figures
     # drawn so are to go on passing.
     frames = [] if _own_style(fig) else _frame_lines(fig)
+    legends = _shared_legends(fig)
     for n, panel in panels:
         labels = _labels(panel)
-        for report in (_invisible(panel), _bent_fits(panel.ax), _over_labels(labels, panel, pad), _misplaced(labels),
-                       _over_lines(labels, panel, pad), _over_shapes_and_markers(labels, panel, pad),
+        every = labels + [_Label(' '.join(map(_words, texts)), panel._around(texts)) for texts in legends]
+        for report in (_invisible(panel), _bent_fits(panel.ax), _over_labels(every, panel, pad), _misplaced(labels),
+                       _over_lines(every, panel, pad), _over_shapes_and_markers(every, panel, pad),
                        _under_axes(labels, panel, pad), _across_frames(labels, panel, frames)):
             found += [(n, *problem) for problem in report]
     return found

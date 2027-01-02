@@ -331,6 +331,27 @@ def test_any_other_grid_of_cells_is_remarked_on(ax, draw):
     assert panel['incomplete'] == ['QuadMesh not digested; see the image'] and 'images' not in panel
 
 
+# --- the check --------------------------------------------------------------------
+
+@pytest.mark.parametrize('where', ['figure', 'boxes'])
+def test_a_legend_the_figure_holds_is_reported_over_the_data(ax, where):
+    """One that stands beside the panel is not."""
+    _unnamed(ax, {'color': 'C0'}, {'color': 'C1'})
+    fig = ax.figure
+    fig.subplots_adjust(right=.7)
+
+    def put(at):
+        if where == 'figure':
+            return fig.legend([Line2D([], []), Line2D([], [])], ['rising', 'falling'], loc='center', bbox_to_anchor=at)
+        box = AnchoredOffsetbox('center', child=_packed({'rising': {}, 'falling': {}}), bbox_to_anchor=at,
+                                bbox_transform=fig.transFigure)
+        return fig.add_artist(box)
+    put((.86, .5))
+    assert ft.collisions(fig) == []
+    put((.43, .32))
+    assert {kind for _, kind, _ in ft.collisions(fig)} == {'label/line'}
+
+
 # --- the key ----------------------------------------------------------------------
 
 def _words(labels):
