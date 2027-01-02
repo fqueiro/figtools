@@ -111,7 +111,7 @@ No document that includes a figure carries its companion, or anything figtools r
 
 ## The digest
 
-A figure is a picture of data that a program reads back only with effort. figtools reads each figure into a *digest*: for each panel, its title, the axis labels, scales and kinds; each series with its label, colour and values (lines, markers, bars, scatters, bands, intervals, error bars, and contours level by level: the outline of each region a filled contour colours, and each contour line); the reference rules and shaded periods with their names; named points; and notes. An inset is a panel of its own, and the figure's shared axis labels, sources and legend stand before the panels. Where a series stands beside the named ticks of its axis, as grouped bars do, a line says which name stands at which position. A series takes its name from its label, from the name `label_area` wrote inside it ("named in place"), or from a key entry in its colour ("named by the key"). `save` writes the digest into the figure's companion, and `describe(fig)` in `figtools.digest` returns that of a live figure. A figure that is only displayed leaves no record.
+A figure is a picture of data that a program reads back only with effort. figtools reads each figure into a *digest*: for each panel, its title, the axis labels, scales and kinds; each series with its label, colour and values (lines, markers, bars, scatters, bands, intervals, error bars, and contours level by level: the outline of each region a filled contour colours, and each contour line); the reference rules and shaded periods with their names; named points; and notes. An inset is a panel of its own, and the figure's shared axis labels, sources and legend stand before the panels. Where a series stands beside the named ticks of its axis, as grouped bars do, a line says which name stands at which position. A series takes its name from its label, from the name `label_area` wrote inside it ("named in place"), or from the entry of a key or a legend drawn as it is ("named by the key"). `save` writes the digest into the figure's companion, and `describe(fig)` in `figtools.digest` returns that of a live figure. A figure that is only displayed leaves no record.
 
 Where the bars, points or intervals of one series differ in colour, the series ends in a column with each one's, and a scatter coloured by a variable in a column with that variable. The digest gives a large image grid by its shape and range only, and leaves out a marker size that varies point by point, arrows, tables, hexagonal bins and the values of a 3D panel. It says so where any of these happens.
 
@@ -184,6 +184,33 @@ Names in the margin need room there, which matplotlib's default layout does not 
 
 For confidential data, `ft.set_digest(False)` turns the digest off without taking the style ([above](https://github.com/fqueiro/figtools#confidential-data)).
 
+## Figures other packages draw
+
+Seaborn, pandas, plotnine and statsmodels draw with matplotlib, so what they draw can be named, checked and saved like any other figure. `save` takes the figure itself: `ax.figure`, `g.figure` of a seaborn grid, `plot.draw()` of plotnine.
+
+```python
+g = sns.relplot(df, x='year', y='pay', hue='region', kind='line')
+g.set(xticks=[2000, 2010, 2020])
+ft.label_lines(g.ax)
+g.legend.remove()
+ft.save(g.figure, 'pay')
+```
+
+**Names.** Seaborn and plotnine leave their lines without names and write them in the legend alone. `label_lines` and `label_lines_inside` take them from there, by the colour, the dashes and the marker of each line, and so does the digest. `ft.key(ax)` with no entries writes those of the legend, which suits points and bars. Where the legend does not say which line is which, or there is none, the error lists the lines in the order they were drawn, and `texts=` names them in that order. Take the legend off after the call: `ax.get_legend().remove()`, `g.legend.remove()` for a seaborn grid, `fig.legends.clear()` for seaborn.objects. Plotnine lays out its figure itself and leaves no margin for the names, so turn its legend off and ask for the room as you draw, `theme(legend_position='none', plot_margin_right=0.12)`, and give the names in `texts=`.
+
+**Margins.** Seaborn's grids and several figures of statsmodels fit their margins once, with `tight_layout()`. `save` keeps those margins as wide in inches at each size it writes, and gives the figure back as it was.
+
+**What the check finds most often**, and what to write:
+
+- Years that run together, in a narrow panel or where two panels meet. Matplotlib labels twenty years 2002.5, 2005.0, 2007.5. Ask for fewer ticks: `g.set(xticks=[2000, 2010, 2020])`, or with plotnine `scale_x_continuous(breaks=[2005, 2015])`.
+- The legend of seaborn.objects, which stands outside the figure and shows only where a notebook widens it. Name the lines instead, or bring it in with `legend.set_loc('outside right center')` and `legend.set_bbox_to_anchor(None)`, where `legend` is `fig.legends[0]`.
+- A legend that covers the data at the slide's width, where it takes a larger share of the figure. Name the series instead, or save with `targets=('paper',)`.
+
+**What does not work.**
+
+- Under `setup()`, `tight_layout()` switches off the layout that makes room, so the grids of seaborn and the figures of statsmodels that call it are often refused. Replace the legend by names, then call `g.figure.set_layout_engine('constrained')`. Seaborn's `clustermap` raises under `setup()`: draw it without.
+- The digest holds the lines, bars, bands and points these packages draw, and seaborn's heat maps. Points coloured by group are one series with a colour for each, and the legend says whose it is. The whiskers and medians of a box plot are lines without names, a violin is a band without one, each bar of plotnine is a band, and its axis titles are notes. The boxes of seaborn's and plotnine's box plots, the slices of a pie and the cells of `hexbin` are only remarked on.
+
 ## figtools' own style
 
 `setup()` applies the choices below to every figure. They are made for figures on white.
@@ -225,7 +252,7 @@ The choices below hold under any style. A figure that departs from one still dra
 | `label_lines_inside(ax, at=None)` | Names each line in the plot, beside the line, every name at the same distance; `at={'North': 2004}` places one by hand. For figures whose margin holds the lines' end values, or whose line ends crowd. |
 | `label_points(ax, x, y, labels)` | Names some points of a scatter, each label moved clear of the others, of the points and of the lines. |
 | `label_last(ax, x, y, text, color)` | One direct label, for a series drawn without a line. |
-| `key(ax, entries)` | Coloured names stacked in a free corner, for small multiples or crowded line ends. |
+| `key(ax, entries=None)` | Coloured names stacked in a free corner, for small multiples or crowded line ends: the entries given, or the names of the lines or the legend. |
 | `refline(ax, value, label=None, axis='y')` | A grey reference rule, horizontal or (with `axis='x'`) vertical, named on the line. |
 | `shade(ax, x0, x1, label=None)` | A shaded range of x, named at its top. |
 | `label_area(ax, area, text, value=None)` | Names a filled area inside it, or just outside with a leader when it is too thin: a band from `band` or `fill_between`, or with `value` the layer of a filled contour map (`contourf`) that holds it. The digest records the area under the name. |

@@ -911,20 +911,20 @@ def _look(line):
             None if dashes is None else tuple(dashes), str(marker))
 
 
-def _refuse_alike(lines, helper):
+def _refuse_alike(lines, names, helper):
     """Raise ValueError when two of `lines` are drawn alike, since a name in
     a line's colour could then mean either; `helper` is who asks."""
     drawn = {}
-    for ln in lines:
+    for ln, name in zip(lines, names):
         look = _look(ln)
         if look in drawn:
             raise ValueError(
-                f'{helper}: series {drawn[look].get_label()!r} and '
-                f'{ln.get_label()!r} are drawn alike ({look[0]}, line style '
+                f'{helper}: series {drawn[look]!r} and '
+                f'{name!r} are drawn alike ({look[0]}, line style '
                 f'{look[1]!r}, marker {look[3]!r}), so their labels cannot '
                 'tell them apart; pass colours explicitly when plotting them '
                 '(or a line style or marker that differs)')
-        drawn[look] = ln
+        drawn[look] = name
 
 
 def _mark_points(grid, pts, x0, y0):

@@ -37,9 +37,13 @@ small image grids in full and larger ones by shape and range; and what was
 not digested. A name `label_area` wrote names its area's series, marked
 "named in place", and is not listed among the points. A key entry names the
 unlabelled series drawn in its colour, marked "named by the key": an entry
-of `key`, a line of a key packed from offset boxes, a legend entry. Other
-notes, such as a panel letter, name no series. Values keep six significant
-digits.
+of `key`, a line of a key packed from offset boxes, an entry of the legend
+or, in a panel without one, of a legend the figure holds for its panels. An
+unlabelled line is told by all in which the entries of the legend differ,
+its dashes, marker and width too, and has two names joined, "North, before",
+where one part of the legend names the colours and another the dashes, as
+seaborn's does. Other notes, such as a panel letter, name no series. Values
+keep six significant digits.
 
 Where the bars, points, intervals or error bars of one series differ in
 colour, the series has no colour of its own, so no key entry names it, and
@@ -62,7 +66,8 @@ along y, as by `fill_betweenx` or `violinplot`, has `y`, `x lo` and `x hi`.
 Where an edge jumps, as in a band drawn in steps, a place has two rows, the
 bounds before it and after. A filled area with no two edges at the same
 places is no band, and is remarked on, as are arrow fields and the cells of
-`hexbin` and `pcolor`.
+`hexbin` and `pcolor`. The cells of `pcolormesh`, and so of seaborn's
+`heatmap`, are an image when they are all of one size.
 
 On an axis with names on its ticks, categories plotted as such or ticks given
 labels by hand, a series is written by those names when each of its positions
@@ -134,6 +139,16 @@ import matplotlib.offsetbox
 import matplotlib.quiver
 import matplotlib.table
 import numpy as np
+
+from ._measure import _joined, _marked
+from ._names import (
+    _hex,
+    _is_empty,
+    _known_names,
+    _packed_entries,
+    _samples,
+    _shared_entries,
+)
 
 COMPANION = '.digest.txt'   # the suffix of the companion `save` writes beside a figure's PDFs
 
@@ -392,8 +407,11 @@ def _uncoloured(coll, values):
 
 def _handle_color(h):
     """The colour a legend entry's handle is drawn in; None when it has none
-    to read, or takes it from a variable."""
+    to read, takes it from a variable, or draws nothing, as beside a title
+    written as an entry."""
     if isinstance(h, mpl.collections.Collection) and h.get_array() is not None:
+        return None
+    if isinstance(h, mpl.lines.Line2D) and not (_joined(h) or _marked(h)):
         return None
     for get in ('get_color', 'get_facecolor'):
         c = _any_color(getattr(h, get)()) if hasattr(h, get) else None
@@ -502,6 +520,14 @@ def _errorbar_series(c, X, Y, missing):
     for coll in bars:
         _error_bars(s, coll, X, Y, xd, yd, missing)
     return [s] if 'x' in s or 'y' in s else []
+
+
+def _in_no_colour(line):
+    """Is a line drawn in no colour, as those plotnine lays along a ribbon
+    that is to have no edge?"""
+    drawn = [line.get_color()] * _joined(line)
+    drawn += [line.get_markerfacecolor(), line.get_markeredgecolor()] * _marked(line)
+    return bool(drawn) and not any(_hex(c, line.get_alpha()) for c in drawn)
 
 
 def _shows(artist):
@@ -701,6 +727,20 @@ def _band(path):
     return None
 
 
+def _band_entry(path, face, artist, X, Y):
+    """The `band` whose outline is `path`, filled with the colour `face` and
+    named as `artist` is; None when it is no band (`_band`)."""
+    found = _band(path)
+    if found is None:
+        return None
+    j, rows = found
+    s = {'kind': 'band', 'label': _label(artist), 'color': None if face is None else _color(face)}
+    for key, read, k in ((('x', X, 0), ('lo', Y, 1), ('hi', Y, 2)), (('y', Y, 0), ('xlo', X, 1), ('xhi', X, 2)))[j]:
+        s[key] = [read(row[k]) for row in rows]
+    s['_around'] = None
+    return s
+
+
 def _band_series(coll, X, Y, around, missing):
     """The filled areas of one collection, as `fill_between` draws them, as
     series, a `band` per area: its two edges at each x, or for one that runs
@@ -713,14 +753,10 @@ def _band_series(coll, X, Y, around, missing):
     for path, face in zip(paths, _cycled(coll.get_facecolors(), len(paths)), strict=True):
         if not np.isfinite(path.vertices).any():
             continue
-        found = _band(path)
-        if found is None:
+        s = _band_entry(path, face, coll, X, Y)
+        if s is None:
             left = True
             continue
-        j, rows = found
-        s = {'kind': 'band', 'label': _label(coll), 'color': None if face is None else _color(face)}
-        for key, read, k in ((('x', X, 0), ('lo', Y, 1), ('hi', Y, 2)), (('y', Y, 0), ('xlo', X, 1), ('xhi', X, 2)))[j]:
-            s[key] = [read(row[k]) for row in rows]
         s['_around'] = around
         _name_in_place(s, coll, None)
         out.append(s)
@@ -959,7 +995,7 @@ def _read_lines(reading):
     draw, at one value of an axis and along a fraction of the other."""
     ax, X, Y = reading.ax, reading.X, reading.Y
     for ln in ax.get_lines():
-        if id(ln) in reading.claimed or not ln.get_visible():
+        if id(ln) in reading.claimed or not ln.get_visible() or _in_no_colour(ln):
             continue
         xd = np.asarray(ln.get_xdata(orig=False), float)
         yd = np.asarray(ln.get_ydata(orig=False), float)
@@ -991,6 +1027,8 @@ def _read_collections(reading):
     X, Y = reading.X, reading.Y
     for coll in reading.ax.collections:
         if id(coll) in reading.claimed or not coll.get_visible():
+            continue
+        if isinstance(coll, mpl.collections.QuadMesh) and _read_mesh(reading, coll):
             continue
         what = next((name for kind, name in _PLACED.items() if isinstance(coll, kind)), None)
         # The arrows of a field, the cells of a grid and the one cell `hexbin`
@@ -1062,29 +1100,54 @@ def _read_images(reading):
     for im in reading.ax.images:
         if not im.get_visible():
             continue
-        a = np.ma.filled(np.ma.asarray(im.get_array(), dtype=float), np.nan)
         extent = [float(e) for e in im.get_extent()]
-        entry = {'shape': list(a.shape), 'extent': [_num(e) for e in extent]}
         # Rows run from the top or from the bottom, which the order of the
         # extent says when it is matplotlib's own, and not when it was given.
         down = im.origin == 'upper' and not isinstance(im, (mpl.image.NonUniformImage, mpl.image.PcolorImage))
-        rows, cols = a.shape[:2]
-        if extent != [-.5, cols - .5, *((rows - .5, -.5) if down else (-.5, rows - .5))]:
-            entry['first_row'] = _num(extent[3] if down else extent[2])
-        if np.isfinite(a).any():
-            entry['min'] = _num(float(np.nanmin(a)))
-            entry['max'] = _num(float(np.nanmax(a)))
-        if a.ndim == 2 and a.size <= 400:
-            entry['values'] = [[None if not np.isfinite(v) else _num(float(v)) for v in row]
-                               for row in a]
-        else:
-            reading.missing.append(f'image grid of shape {list(a.shape)} not digested; see the image')
-        reading.images.append(entry)
+        rows, cols = im.get_array().shape[:2]
+        given = extent != [-.5, cols - .5, *((rows - .5, -.5) if down else (-.5, rows - .5))]
+        _add_grid(reading, im, extent, (extent[3] if down else extent[2]) if given else None)
+
+
+def _read_mesh(reading, mesh):
+    """A grid of cells that `pcolormesh` or seaborn's `heatmap` drew, read as
+    an image; return whether it is one: its cells all of one size and each of
+    one colour, in the units of the data. An image has no other way to say
+    where its cells stand."""
+    corners = np.asarray(mesh.get_coordinates(), float)
+    xs, ys = corners[0, :, 0], corners[:, 0, 1]
+    even = all(np.allclose(np.diff(v), (v[-1] - v[0]) / (len(v) - 1), atol=0) for v in (xs, ys))
+    square = np.allclose(corners[..., 0], xs) and np.allclose(corners[..., 1], ys[:, None])
+    in_bar = hasattr(reading.ax.get_axes_locator(), '_cbar')   # the scale of a colour bar given a panel of its own
+    if not (even and square and not in_bar and all(_by_data(mesh.get_transform(), reading.ax))
+            and np.shape(mesh.get_array()) == (len(ys) - 1, len(xs) - 1)):
+        return False
+    _add_grid(reading, mesh, [float(v) for v in (xs[0], xs[-1], ys[0], ys[-1])], float(ys[0]))
+    return True
+
+
+def _add_grid(reading, artist, extent, first_row):
+    """Add to the images the grid of values `artist` colours, with the end
+    its first row stands at unless `first_row` is None."""
+    a = np.ma.filled(np.ma.asarray(artist.get_array(), dtype=float), np.nan)
+    entry = {'shape': list(a.shape), 'extent': [_num(e) for e in extent]}
+    if first_row is not None:
+        entry['first_row'] = _num(first_row)
+    if np.isfinite(a).any():
+        entry['min'] = _num(float(np.nanmin(a)))
+        entry['max'] = _num(float(np.nanmax(a)))
+    if a.ndim == 2 and a.size <= 400:
+        entry['values'] = [[None if not np.isfinite(v) else _num(float(v)) for v in row]
+                           for row in a]
+    else:
+        reading.missing.append(f'image grid of shape {list(a.shape)} not digested; see the image')
+    reading.images.append(entry)
 
 
 def _read_patches(reading):
     """The patches: as shaded spans the rectangles `axvspan` and `axhspan`
-    draw, across the whole of an axis; as one series of bars, after all
+    draw, across the whole of an axis; as bands the filled polygons that
+    bound one, as seaborn.objects draws its; as one series of bars, after all
     others, the rectangles in data coordinates; any other is remarked on, and
     so is a table."""
     ax, X, Y = reading.ax, reading.X, reading.Y
@@ -1105,8 +1168,13 @@ def _read_patches(reading):
                                      **reading.named(pa)})
                 continue
             if tr is ax.transData:
-                loose.append(pa)
+                loose += [] if _is_empty(pa) else [pa]
                 continue
+        # An outline left empty, as `hist` draws one in steps, and an arrow are no areas.
+        if (type(pa) is mpl.patches.Polygon and tr is ax.transData and pa.get_fill() and _hex(pa.get_facecolor())
+                and (band := _band_entry(pa.get_path(), pa.get_facecolor(), pa, X, Y)) is not None):
+            reading.series.append(band)
+            continue
         reading.missing.append(f'{type(pa).__name__} not digested; see the image')
     if loose:
         reading.series += _loose_bar_series(loose, reading)
@@ -1218,7 +1286,7 @@ def _legend_notes(leg, carried):
     but for those whose text is in `carried`, the names already given."""
     title = leg.get_title()
     notes = [{'text': ' '.join(title.get_text().split())}] if title.get_visible() and title.get_text().strip() else []
-    for t, h in zip(leg.get_texts(), leg.legend_handles, strict=False):
+    for t, h in _samples(leg):
         txt = ' '.join(t.get_text().split())
         if txt and t.get_visible() and txt not in carried:
             notes.append({'text': txt, 'color': _handle_color(h), '_names': True})
@@ -1284,15 +1352,39 @@ def _name_rules(reading, beside):
                 reading.notes.append({'text': t.text})
 
 
+def _name_by_look(reading):
+    """Give the unlabelled lines the names the legend gives their looks, by
+    whatever its entries differ in: colour, dashes, marker, width, or two of
+    these (`_known_names`). Here a name that a series carries already names
+    no other, as an unlabelled line may share its colour by chance; one that
+    `label_lines` wrote, the author has seen beside its line. What the legend
+    leaves open is left to the colours alone (`_name_by_key`)."""
+    loose = [ln for ln in reading.ax.get_lines()
+             if (s := reading.of_line.get(id(ln))) and s['label'] is None and 'role' not in s]
+    names, _, _ = _known_names(reading.ax, loose)
+    carried = _carried(reading.series) | reading.in_legend
+    for ln in loose:
+        name = names.get(id(ln))
+        if name and (name not in carried or hasattr(ln, '_figtools_name')):
+            reading.of_line[id(ln)] |= {'label': name, 'named_by': 'key'}
+
+
 def _name_by_key(reading):
     """Give the unlabelled series the names a key's entries carry in their
-    colour. Entries that share a colour, told apart by their words ('WCDE,
-    solid'; 'census rounds, dashed'), leave open which series each is: these
-    stay unnamed, beside the entries listed as notes."""
+    colour, or, in a panel without a key, those of a legend that the figure
+    holds for all its panels. Entries that share a colour, told apart by
+    their words ('WCDE, solid'; 'census rounds, dashed'), leave open which
+    series each is: these stay unnamed, beside the entries listed as notes."""
     entries = {}
     for n in reading.notes:
         if n.get('_names') and n.get('color'):
             entries.setdefault(n['color'], set()).add(n['text'])
+    if not entries:
+        carried = _carried(reading.series) | reading.in_legend
+        for part in _shared_entries(reading.ax.figure.figure):
+            for e in part:
+                if e.text not in carried:
+                    entries.setdefault(e.look.color, set()).add(e.text)
     for s in reading.series:
         names = entries.get(s.get('color'), ())
         if s['label'] is None and len(names) == 1:
@@ -1354,6 +1446,7 @@ def _panel(ax):
     _read_legend(reading)   # after every series, whose labels it leaves out
 
     _name_rules(reading, beside)
+    _name_by_look(reading)
     _name_by_key(reading)
     _name_bands(reading)   # last, as a line may owe its own name to the key
     return p | reading.found()
@@ -1371,7 +1464,13 @@ def _figure_notes(fig, panels):
         figures += [sub for sub in f.subfigs if sub.get_visible()]
         notes += [{'text': ' '.join(t.get_text().split()), 'color': _color(t.get_color())}
                   for t in f.texts if id(t) not in own and t.get_visible() and t.get_text().strip()]
-        notes += [n for a in f.artists if a.get_visible() for n in map(_line_note, _text_lines(a)) if n['text']]
+        for a in (a for a in f.artists if a.get_visible()):
+            # A legend packed from boxes, as plotnine's, says each name beside a sample in its colour.
+            shown = ({e.text: e.look.color for part in _packed_entries(a) for e in part}
+                     if isinstance(a, mpl.offsetbox.OffsetBox) else {})
+            notes += [n | ({'color': shown[n['text']]} if n['text'] in shown else {})
+                      for n in map(_line_note, _text_lines(a))
+                      if n['text'] and not (n['text'] in shown and n['text'] in carried)]
         notes += [{key: v for key, v in n.items() if key != '_names'}
                   for leg in f.legends if leg.get_visible() for n in _legend_notes(leg, carried)]
     return notes

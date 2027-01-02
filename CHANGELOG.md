@@ -9,6 +9,9 @@ The style is optional. The helpers raised without `setup()`; they, `collisions` 
 ### Changes that alter the companions
 
 - A plain `setup()` keeps the digest on or off as it was, where it used to turn it on: after `setup(digest=False)` or `set_digest(False)`, a second `setup()`, as in a notebook cell run again, leaves confidential values out. Nothing changes for a project that never turned the digest off. One that relied on a plain `setup()` to turn it on again writes `ft.setup(digest=True)` there; without it, the companions of the figures drawn after say that the digest is off.
+- In a panel without a key or legend entries of its own, an unlabelled series takes the name that a legend of the figure (`fig.legend`) has in its colour, and that name is no longer among the figure's notes. An unlabelled line also takes the name of a legend entry that shares its colour with others and has the line's dashes, marker or width.
+- The cells of a `pcolormesh` all of one size are listed like those of an image, a filled polygon that bounds a band (`ax.fill`) is listed as one, and a line drawn in no colour is left out. The words of a legend entry with no sample have no colour.
+- Where matplotlib could not draw the sample of a legend entry, and warned of it, each name after it was read with the colour of the entry before, and could go to the wrong unlabelled series. The names are right now.
 
 ### Without `setup()`
 
@@ -22,6 +25,9 @@ The style is optional. The helpers raised without `setup()`; they, `collisions` 
 
 ### Figures drawn by other packages
 
+What seaborn, pandas, plotnine and statsmodels draw can be named, checked and saved like any other figure. The README says [what works and what does not](https://github.com/fqueiro/figtools#figures-other-packages-draw). figtools imports none of them.
+
+- `label_lines` and `label_lines_inside` take the names of lines that carry none from the legend, by their colour, dashes and marker, where they raised "no labelled lines" or "series 'North' is empty". Where the legend does not say which line is which, the error lists the lines, and `texts=` names them. `key(ax)` without entries writes the names of the lines, or else those of the legend.
 - Margins that `fig.tight_layout()` fitted, as in seaborn's `relplot`, `lmplot`, `catplot` and `pairplot` and several figures of statsmodels, are as wide in inches at each size `save` draws as the figure had them, and wider where a text would run off. They kept their shares of the figure, so labels ran off the narrower sizes and the figure was refused. The figure is given back as it was. Margins set by `subplots_adjust` alone stay as they are, and so do figures under `setup()`.
 
 ### Other changes

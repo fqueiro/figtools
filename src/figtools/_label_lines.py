@@ -45,6 +45,7 @@ from ._measure import (
     _x_at,
     _x_frac,
 )
+from ._names import _named_lines
 from ._save import TARGET_WIDTHS
 from ._style import _Drawn, _text_size
 
@@ -501,7 +502,8 @@ def _x_reach(ax):
     if _engine._reached is not None and ax in _engine._reached:
         return _engine._reached[ax]
     ax.get_ylim()   # has matplotlib apply an autoscale it has pending
-    out, named, marks, labelled = [], [], [np.empty((0, 3))], _plotted_lines(ax)
+    out, named, marks = [], [], [np.empty((0, 3))]
+    labelled = [*_plotted_lines(ax), *getattr(ax, '_figtools_lines', ())]
     point = ax.figure.dpi / 72
     for ln in ax.get_lines():
         ends = _ends(ax, _line_x(ax, ln)) if ln.get_visible() else []
@@ -743,6 +745,13 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     series the colour cycle comes round again. A line dashed or marked in
     another series' colour is told apart by its dashes or markers.
 
+    The names are the lines' labels. Where no line has one, or some of those
+    that do have no points, as where seaborn or plotnine drew the figure, they
+    are the names the legend gives to lines of that colour, dash pattern and
+    marker: the legend of `ax`, or the figure's. The legend may go afterwards.
+    Where it does not say which line is which, the error lists the lines in
+    the order they were drawn, and `texts`, one for each, names them.
+
     Returns the labels.
     """
     if side not in ('left', 'right'):
@@ -756,35 +765,32 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         raise ValueError(f'label_lines: this axes is already labelled on the {side}; '
                          'call label_lines once per side of an axes, after '
                          'plotting every series')
-    lines = _plotted_lines(ax)
-    if not lines:
-        raise ValueError('label_lines: no labelled lines on this axes')
+    lines, names = _named_lines(ax, 'label_lines', texts)
     if texts is not None and len(texts) != len(lines):
         raise ValueError(f'label_lines: {len(texts)} texts for '
                          f'{len(lines)} lines')
     # The names inside the panel, or on the other side, do the naming, so the
     # margin is free for something else, such as the lines' end values, but
     # not for the names again.
-    labels = {ln.get_label() for ln in lines}
     if texts is None and any(getattr(t, '_figtools_beside', False)
-                             or getattr(t, '_figtools_text', None) in labels for t in ax.texts):
+                             or getattr(t, '_figtools_text', None) in names for t in ax.texts):
         raise ValueError('label_lines: these lines are already named, inside the '
                          'panel or on its other side, and each would be named '
                          'twice; pass texts= to write something else here, such '
                          "as the lines' first or last values")
     for ln in lines:
         _refuse_rule(ax, ln)
-    _refuse_alike(lines, 'label_lines')
+    _refuse_alike(lines, names, 'label_lines')
 
     ends = []
-    for ln in lines:
+    for ln, name in zip(lines, names):
         # where the line is plotted: positions for category names, the
         # axis's own units for dates
         xd = np.asarray(ln.get_xdata(orig=False), float)
         yd = np.asarray(ln.get_ydata(orig=False), float)
         ok = np.isfinite(xd) & np.isfinite(yd)
         if not ok.any():
-            raise ValueError(f'label_lines: series {ln.get_label()!r} is empty')
+            raise ValueError(f'label_lines: series {name!r} is empty')
         # The end labelled is the one rightmost as drawn: the last point of
         # a series stored left to right, the first of one stored the other
         # way round or drawn on an inverted axis. Ties go to the last. On
@@ -793,7 +799,6 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
         j = (max((k[-1], k[0]), key=lambda i: _x_frac(ax, xd[i])) if side == 'right'
              else min((k[0], k[-1]), key=lambda i: _x_frac(ax, xd[i])))
         ends.append((xd[j], yd[j]))
-    names = [ln.get_label() for ln in lines]
     _refuse_placeless(ax, names, ends, side)
 
     def quoted(texts):
@@ -815,6 +820,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
 
     limits = ax.get_xlim()
     _hold_ticks(ax, side)
+    ax._figtools_lines = lines   # for `_x_reach`, as some may carry no name themselves
     moved, _ = _end_panel(ax, side)
     taken = _among_numbers(ax, names if texts is None else texts, ends, x, fontsize, wrap) if side == 'right' else []
     if taken:
@@ -833,10 +839,10 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     # figure, raised as one rather than papered over.
     xlo, xhi = sorted(ax.get_xlim())
     ylo, yhi = sorted(ax.get_ylim())
-    for ln, (xe, ye) in zip(lines, ends):
+    for name, (xe, ye) in zip(names, ends):
         if not (xlo <= xe <= xhi and ylo <= ye <= yhi):
             raise ValueError(
-                f'label_lines: series {ln.get_label()!r} '
+                f'label_lines: series {name!r} '
                 f'{"ends" if side == "right" else "starts"} at '
                 f'({xe:g}, {ye:g}), outside the axes limits; widen the '
                 'limits or drop the series')
@@ -863,7 +869,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
                   'connectionstyle': 'arc3,rad=0'}
         start = _x_frac(ax, x if x is not None else xe) + out * _LABEL_GAP
         ann = ax.annotate(
-            texts[i] if texts is not None else ln.get_label(),
+            texts[i] if texts is not None else names[i],
             xy=(xe, ye),
             xytext=(_x_at(ax, start), ye),
             color=ln.get_color(), fontsize=fontsize,

@@ -20,6 +20,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.collections import LineCollection, PolyCollection
+from matplotlib.lines import Line2D
 from matplotlib.offsetbox import AnchoredText, AnnotationBbox, TextArea
 from matplotlib.transforms import (
     Affine2D,
@@ -1152,7 +1153,8 @@ def body(text):
 
 def test_what_a_figure_says_outside_its_panels_is_recorded():
     """Its shared axis labels, its source and its legend, whose entries that
-    are the labels of a series or a rule say nothing new."""
+    are the labels of a series or a rule say nothing new; the others name the
+    series drawn as their samples are."""
     def draw(fig):
         a, b = fig.subplots(1, 2, sharey=True)
         a.plot([1, 2], [1, 2], label='men', color=A)
@@ -1164,11 +1166,14 @@ def test_what_a_figure_says_outside_its_panels_is_recorded():
         fig.text(.01, .01, 'Source:  INE', color='.5')
         fig.text(.5, .5, 'unseen', visible=False)
         fig.add_artist(AnchoredText('preliminary', 'upper left', bbox_to_anchor=(0, 1), bbox_transform=fig.transFigure))
-        fig.legend([*a.lines, *b.lines], ['men', 'parity', 'women'], title='Workers')
+        others = [Line2D([], [], color='.5'), Line2D([], [], linestyle='', label='not drawn')]
+        fig.legend([*a.lines, *b.lines, *others], ['men', 'parity', 'women', 'children', 'of 15 and over'],
+                   title='Workers')
     text = body(one_text(draw, whole=True))
     assert text.startswith('title: Pay\nx: Year\ny: Share, per cent\nnote: Source: INE (#808080)\n'
-                           f'note: preliminary (#000000)\nnote: Workers\nnote: women ({B})\n\npanel 1\nx: (number)\n')
-    assert f'\npanel 2\nx: (number)\ny: (number)\n\nseries 1: unlabelled line 1 (line, {B})\n' in text
+                           'note: preliminary (#000000)\nnote: Workers\nnote: children (#808080)\n'
+                           'note: of 15 and over\n\npanel 1\nx: (number)\n')
+    assert f'\npanel 2\nx: (number)\ny: (number)\n\nseries 1: women (line, named by the key, {B})\n' in text
     assert 'unseen' not in text
 
 

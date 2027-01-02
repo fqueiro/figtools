@@ -24,6 +24,7 @@ from ._measure import (
     _to_axes,
     _touched,
 )
+from ._names import _series_entries
 from ._style import _Drawn, _grey, _ink, _merged, _text_size
 
 # Where a point label may sit, in order of preference: beside the point
@@ -248,7 +249,7 @@ def _place_key(renderer, ax, anns, lineheight, order, fixed):
     return moved
 
 
-def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
+def key(ax, entries=None, loc='auto', fontsize=None, lineheight=None):
     """Stack coloured labels in a corner, with no box and no swatches.
 
     The fallback where labels cannot sit at the line ends: in a grid of small
@@ -256,7 +257,11 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     finish on top of one another. Still better than a legend, because the
     colour of the word is the key, so there is nothing to look up.
 
-    `entries` is a sequence of (text, colour) pairs. `loc` names a corner, or
+    `entries` is a sequence of (text, colour) pairs. Left out, they are the
+    names of the lines on `ax`, or else the entries of its legend or of the
+    figure's, as where seaborn or plotnine drew it; the legend stays, and is
+    yours to remove. Two names of one colour are then an error, as the word
+    would not say which series it names. `loc` names a corner, or
     'auto' (the default) to use the first corner clear of the data: plotted
     lines, collection strokes (dot-plot stems, dumbbell connectors,
     pointrange intervals), markers, the edges of filled shapes (bars,
@@ -276,7 +281,7 @@ def key(ax, entries, loc='auto', fontsize=None, lineheight=None):
     if loc != 'auto' and loc not in _CORNERS:
         raise ValueError(f"key: loc must be 'auto' or one of {_CORNERS}, "
                          f'not {loc!r}')
-    entries = list(entries)
+    entries = _series_entries(ax) if entries is None else list(entries)
     auto = loc == 'auto'
     order = _CORNERS if auto else [loc]
     fixed = _settled_texts(ax)

@@ -23,7 +23,6 @@ from ._measure import (
     _marked,
     _marks,
     _Panel,
-    _plotted_lines,
     _refuse_alike,
     _same_place,
     _settled_texts,
@@ -33,6 +32,7 @@ from ._measure import (
     _wordings,
     _x_frac,
 )
+from ._names import _has_points, _named_lines
 from ._style import _Drawn, _text_size
 
 # How far a line's name inside the panel sits from its line, as a share of the
@@ -126,7 +126,9 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
         ft.label_lines_inside(ax, at={'Treated': (-0.8, 'above'),
                                       'Control': (0.8, 'above')})
 
-    `texts` overrides the names, one per line in the order plotted.
+    `texts` overrides the names, one per line in the order plotted. Lines
+    without a label of their own have the name the legend gives them, as
+    `label_lines` says.
 
     Returns the names.
     """
@@ -135,26 +137,24 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
         raise ValueError('label_lines_inside: this axes is already labelled; '
                          'call label_lines_inside once per axes, after '
                          'plotting every series')
-    lines = _plotted_lines(ax)
-    if not lines:
-        raise ValueError('label_lines_inside: no labelled lines on this axes')
+    lines, labels = _named_lines(ax, 'label_lines_inside', texts)
     if texts is not None and len(texts) != len(lines):
         raise ValueError(f'label_lines_inside: {len(texts)} texts for '
                          f'{len(lines)} lines')
-    words = [str(t) for t in (texts if texts is not None else [ln.get_label() for ln in lines])]
+    words = [str(t) for t in (texts if texts is not None else labels)]
     if not all(w.strip() for w in words):
         raise ValueError(f'label_lines_inside: a blank name among {words}; to '
                          'leave a line unnamed, plot it without a label')
-    if {getattr(t, '_figtools_text', None) for t in ax.texts} & {ln.get_label() for ln in lines}:
+    if {getattr(t, '_figtools_text', None) for t in ax.texts} & set(labels):
         raise ValueError('label_lines_inside: label_lines already names these '
                          'lines at their ends, and each would be named twice; '
                          'give label_lines texts= to write something else '
                          'there, such as their last values')
-    _refuse_alike(lines, 'label_lines_inside')
-    for ln in lines:
-        if not np.isfinite(np.asarray(ln.get_xydata(), float)).all(axis=1).any():
-            raise ValueError(f'label_lines_inside: series {ln.get_label()!r} is empty')
-    places = _places(ax, lines, at)
+    _refuse_alike(lines, labels, 'label_lines_inside')
+    for ln, label in zip(lines, labels):
+        if not _has_points(ln):
+            raise ValueError(f'label_lines_inside: series {label!r} is empty')
+    places = _places(ax, labels, at)
     # The names written before on the axes in the same place, if any, which
     # stay where they are: were each to dodge the other's, they would never settle.
     earlier = [t for a in _same_place(ax) for t in a.texts if getattr(t, '_figtools_beside', False)]
@@ -174,16 +174,15 @@ def label_lines_inside(ax, at=None, texts=None, fontsize=None):
     return _Drawn(names)
 
 
-def _places(ax, lines, at):
+def _places(ax, labels, at):
     """The places `label_lines_inside` was given by hand, one (x as plotted
-    or None, side or None) per line."""
+    or None, side or None) for each of the lines' labels."""
     if at is None:
         at = {}
     if not isinstance(at, dict):
         raise TypeError(f"label_lines_inside: at is a dict from a line's label "
                         f"to its place, such as {{'North': 2004}}, not "
                         f'{type(at).__name__}')
-    labels = [ln.get_label() for ln in lines]
     for label in at:
         if labels.count(label) != 1:
             raise ValueError(f'label_lines_inside: at places {label!r}, the label of '

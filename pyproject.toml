@@ -38,13 +38,17 @@ Changelog = "https://github.com/fqueiro/figtools/blob/main/CHANGELOG.md"
 # and pandas are there for the tests that pass their columns to the helpers
 # as they are; pandas starts at 2.2.2, the first release that works with
 # NumPy 2, since older ones either crash on import against it or refuse to
-# install beside it.
+# install beside it. Seaborn, plotnine and statsmodels are there for the
+# tests of the figures they draw; the library never imports them.
 dev = [
     "pytest>=8",
     "ipython>=8",
     "matplotlib-inline>=0.1.7",
     "pandas>=2.2.2",
     "polars>=1.44.2",
+    "seaborn>=0.13.2",
+    "plotnine>=0.15",
+    "statsmodels>=0.14.5",
 ]
 
 [build-system]
