@@ -712,6 +712,24 @@ def test_a_colour_bar_or_a_divided_panel_is_no_choice_of_layout():
     assert not _engine._placed_by_hand(fig)
 
 
+@pytest.mark.parametrize('bar', [{}, {'location': 'bottom'}, {'shrink': .6}, {'label': 'a share'}, {'use_gridspec': False}],
+                         ids=['plain', 'below', 'short', 'labelled', 'out of the grid'])
+def test_a_figure_with_a_colour_bar_is_given_room_and_saved(bar, style, tmp_path):
+    """Constrained layout stops with a ZeroDivisionError on a colour bar that
+    matplotlib put in the grid of panels, as it does in a figure without a
+    layout engine."""
+    fig, ax = plt.subplots()
+    fig.colorbar(ax.scatter([0, .5, 1], [0, 1, .5], c=[1, 2, 3]), ax=ax, **bar)
+    ax.set_xlabel('a label')
+    _plotted(fig)
+    if 'location' in bar:   # a bar on the right leaves the names no margin
+        ft.label_lines(ax)
+    ft.save(fig, tmp_path / 'fig')
+    assert ft.collisions(fig) == []
+    grid = 'use_gridspec' not in bar
+    assert type(fig.get_layout_engine()) is (TightLayoutEngine if grid else ConstrainedLayoutEngine)
+
+
 def test_a_figure_made_without_pyplot_gets_the_layout_too():
     fig = matplotlib.figure.Figure()
     ft.label_lines(_plotted(fig))

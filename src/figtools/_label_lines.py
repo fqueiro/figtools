@@ -670,7 +670,7 @@ def label_lines(ax, fontsize=None, gap=None, x=None, texts=None, wrap=0.2, side=
     The space in the margin is made by matplotlib's constrained layout,
     which `setup` turns on for every figure. Under another style this call
     turns it on, for its figure alone, if no layout was chosen for that
-    figure. One that was is left as it is: another engine, such as 'tight';
+    figure; or tight layout, where the figure has a colour bar. One that was is left as it is: another engine, such as 'tight';
     none, by `layout='none'` as the figure is created; an axes box placed by
     hand (`fig.add_axes`, `ax.set_position`); margins set by hand
     (`subplots_adjust`, or `left` and the like in `gridspec_kw`). The labels

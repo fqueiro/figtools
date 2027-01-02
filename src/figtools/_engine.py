@@ -293,11 +293,17 @@ def _make_room(fig):
     (`_note_layout`) and one whose boxes were placed by hand
     (`_placed_by_hand`). So is one without an engine where the settings in
     force give every figure one, as those of `setup` do: it was made so on
-    purpose."""
+    purpose.
+
+    A figure with a colour bar in its grid of panels gets tight layout, which
+    makes the same room. In a figure without an engine matplotlib puts the bar
+    there, in a row between two of no height, which constrained layout divides
+    by. Made under constrained layout, a bar stands outside the grid."""
     chosen = (fig.get_layout_engine() is not None or getattr(fig, '_figtools_no_layout', False)
               or mpl.rcParams['figure.constrained_layout.use'] or mpl.rcParams['figure.autolayout'])
     if not (chosen or _styled() or _placed_by_hand(fig)):
-        fig.set_layout_engine('constrained')
+        in_grid = any(hasattr(ax, '_colorbar_info') and ax.get_subplotspec() is not None for ax in fig.axes)
+        fig.set_layout_engine('tight' if in_grid else 'constrained')
         fig._figtools_layout = fig.get_layout_engine()   # the package's, for `_layouts`
 
 
