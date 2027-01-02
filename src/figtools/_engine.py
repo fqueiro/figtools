@@ -309,11 +309,15 @@ def _free_color_bars(fig):
     layout divides. Left are a panel with its place whole and a bar that says
     which panel it is of, as where the bar is drawn under constrained layout,
     which puts it past whatever hangs in the panel's margin."""
-    for bar in reversed(fig.axes):   # of two beside one panel, the last cut what the first had left
-        if hasattr(bar, '_colorbar_info') and bar.get_subplotspec() is not None:
-            for panel in bar._colorbar_info['parents']:
-                panel.set_subplotspec(bar.get_subplotspec().get_gridspec()._subplot_spec)
-            bar._subplotspec = None
+    bars = [ax for ax in fig.axes if hasattr(ax, '_colorbar_info') and ax.get_subplotspec() is not None]
+    for bar in bars:
+        (panel,) = bar._colorbar_info['parents']
+        if bar not in panel._colorbars:   # matplotlib 3.9 tells the panel of those outside the grid alone
+            panel._colorbars.append(bar)
+    for bar in reversed(bars):   # of two beside one panel, the last cut what the first had left
+        (panel,) = bar._colorbar_info['parents']
+        panel.set_subplotspec(bar.get_subplotspec().get_gridspec()._subplot_spec)
+        bar._subplotspec = None
 
 
 def _note_layout(fig, frame):
