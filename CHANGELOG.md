@@ -20,6 +20,10 @@ The style is optional. The helpers raised without `setup()`; they, `collisions` 
 - `set_digest(False)`, new, turns the digest off for confidential data without taking the style, and is as strict as `setup(digest=False)`.
 - The ticks at whole numbers and the shapes without an outline remain `setup()`'s alone.
 
+### Figures drawn by other packages
+
+- Margins that `fig.tight_layout()` fitted, as in seaborn's `relplot`, `lmplot`, `catplot` and `pairplot` and several figures of statsmodels, are as wide in inches at each size `save` draws as the figure had them, and wider where a text would run off. They kept their shares of the figure, so labels ran off the narrower sizes and the figure was refused. The figure is given back as it was. Margins set by `subplots_adjust` alone stay as they are, and so do figures under `setup()`.
+
 ### Other changes
 
 - `label_points` has `color=None` for its default, which is black as before, or white on a dark panel without `setup()`. `label_last` has `dx=None`, which is 4 points as before, or what it takes to clear a frame without `setup()`.

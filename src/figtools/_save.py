@@ -19,6 +19,7 @@ from ._fingerprint import (
     _with_fingerprint,
     _write_context,
 )
+from ._margins import _margin_fitter
 from ._origin import _caller, _created, _recorded_path, _resolve
 from ._style import _Drawn
 
@@ -110,7 +111,14 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     `save` turns it on for the figure, which keeps it, if no layout was
     chosen for that figure; `label_lines` says what counts as one chosen.
     With a chosen one the margins are as it leaves them, and a text that
-    does not fit there is refused as above.
+    does not fit there is refused as above. Margins that
+    `fig.tight_layout()` fitted, as in the grids of seaborn and several
+    figures of statsmodels, are as wide in inches at each size as the figure
+    had them, and wider where a text would run off. They are given back
+    afterwards. Those set by `subplots_adjust` alone keep their shares of
+    the figure. Under the package's own style, where constrained layout is
+    on, a figure whose layout `tight_layout()` switched off is drawn as it
+    is.
 
     `path` names the files without an extension. A final '.pdf' is dropped;
     the extension of any other format matplotlib saves to ('.png', '.pgf',
@@ -232,6 +240,7 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
     # figure nobody chose a layout for, and for the rest the boxes they have.
     _make_room(fig)
     _hold_layout(fig)
+    fit_margins, give_margins_back = _margin_fitter(fig)
     # Taken before any resizing, from the figure as the document left it. The
     # digest is read once, from the figure as handed over, so the companion
     # is the same whether or not the PDFs were current; nothing it holds
@@ -267,6 +276,7 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
                 continue
             resized = True
             fig.set_size_inches(w, w * h0 / w0)
+            fit_margins()
             hits = collisions(fig)  # draws first, so placement re-solves
             if hits:
                 what = '\n'.join(f'  panel {p} {kind:14} {msg}'
@@ -276,10 +286,10 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
             # The whole figure, not the tight box that `setup`, and other
             # styles, set for other saves: that box crops to the drawn
             # content and pads it, so each file would miss its target width
-            # by its own amount. There is nothing here for cropping to keep, since the check
-            # above refuses text past the figure's edge. Passing
-            # bbox_inches=None would not do: savefig reads None as the
-            # rcParam. A file already current is left as it is.
+            # by its own amount. There is nothing here for cropping to keep,
+            # since the check above refuses text past the figure's edge.
+            # Passing bbox_inches=None would not do: savefig reads None as
+            # the rcParam. A file already current is left as it is.
             # The labels are held where the check above placed them (see
             # `_on_draw`), and the panels where it saw them, so the files
             # show what passed: the layout would otherwise run once more.
@@ -307,6 +317,7 @@ def save(fig, path, targets=None, widths=None, digest=None, png=None):
         # here, and is left as the document handed it over.
         if resized:
             fig.set_size_inches(w0, h0)
+            give_margins_back()
             _draw_quietly(fig)
     for file, _ in drawn:   # one a viewer holds open raises here, before any is written
         if file.exists():

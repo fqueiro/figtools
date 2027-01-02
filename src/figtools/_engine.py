@@ -358,3 +358,4 @@ def _hold_layout(fig):
     if fig.get_layout_engine() is None:
         fig.set_layout_engine(PlaceHolderLayoutEngine(adjust_compatible=True,
                                                       colorbar_gridspec=True))
+        fig._figtools_held = fig.get_layout_engine()   # not what `tight_layout()` leaves (`_fitted_once`)
