@@ -293,18 +293,27 @@ def _make_room(fig):
     (`_note_layout`) and one whose boxes were placed by hand
     (`_placed_by_hand`). So is one without an engine where the settings in
     force give every figure one, as those of `setup` do: it was made so on
-    purpose.
-
-    A figure with a colour bar in its grid of panels gets tight layout, which
-    makes the same room. In a figure without an engine matplotlib puts the bar
-    there, in a row between two of no height, which constrained layout divides
-    by. Made under constrained layout, a bar stands outside the grid."""
+    purpose."""
     chosen = (fig.get_layout_engine() is not None or getattr(fig, '_figtools_no_layout', False)
               or mpl.rcParams['figure.constrained_layout.use'] or mpl.rcParams['figure.autolayout'])
     if not (chosen or _styled() or _placed_by_hand(fig)):
-        in_grid = any(hasattr(ax, '_colorbar_info') and ax.get_subplotspec() is not None for ax in fig.axes)
-        fig.set_layout_engine('tight' if in_grid else 'constrained')
+        _free_color_bars(fig)
+        fig.set_layout_engine('constrained')
         fig._figtools_layout = fig.get_layout_engine()   # the package's, for `_layouts`
+
+
+def _free_color_bars(fig):
+    """Take each colour bar out of the grid of panels, where matplotlib puts
+    it in a figure without a layout engine: it cuts the panel's place in two,
+    and gives the bar a row between two of no height, by which constrained
+    layout divides. Left are a panel with its place whole and a bar that says
+    which panel it is of, as where the bar is drawn under constrained layout,
+    which puts it past whatever hangs in the panel's margin."""
+    for bar in reversed(fig.axes):   # of two beside one panel, the last cut what the first had left
+        if hasattr(bar, '_colorbar_info') and bar.get_subplotspec() is not None:
+            for panel in bar._colorbar_info['parents']:
+                panel.set_subplotspec(bar.get_subplotspec().get_gridspec()._subplot_spec)
+            bar._subplotspec = None
 
 
 def _note_layout(fig, frame):

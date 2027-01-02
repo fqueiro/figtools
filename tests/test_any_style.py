@@ -722,12 +722,22 @@ def test_a_figure_with_a_colour_bar_is_given_room_and_saved(bar, style, tmp_path
     fig.colorbar(ax.scatter([0, .5, 1], [0, 1, .5], c=[1, 2, 3]), ax=ax, **bar)
     ax.set_xlabel('a label')
     _plotted(fig)
-    if 'location' in bar:   # a bar on the right leaves the names no margin
-        ft.label_lines(ax)
+    ft.label_lines(ax)   # whose name stands between the panel and the bar
+    assert ft.collisions(fig) == []
+    ft.save(fig, tmp_path / 'fig')
+
+
+def test_two_colour_bars_beside_one_panel_are_both_kept(tmp_path):
+    fig, axes = plt.subplots(1, 2)
+    for values in ([1, 2], [3, 5]):
+        fig.colorbar(axes[0].scatter([0, 1], [0, 1], c=values), ax=axes[0])
+    place = axes[1].get_subplotspec()
     ft.save(fig, tmp_path / 'fig')
     assert ft.collisions(fig) == []
-    grid = 'use_gridspec' not in bar
-    assert type(fig.get_layout_engine()) is (TightLayoutEngine if grid else ConstrainedLayoutEngine)
+    fig.canvas.draw()
+    panel, other, far, near = (ax.get_position() for ax in fig.axes)   # the bar drawn last is the nearer
+    assert panel.x1 < near.x0 < near.x1 < far.x0 < far.x1 < other.x0
+    assert axes[1].get_subplotspec() is place and axes[0].get_subplotspec().get_gridspec() is place.get_gridspec()
 
 
 def test_a_figure_made_without_pyplot_gets_the_layout_too():
