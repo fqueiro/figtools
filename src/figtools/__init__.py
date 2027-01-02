@@ -1,20 +1,19 @@
-"""Matplotlib for the figures of research papers and slides.
+"""Tools for matplotlib figures.
 
-The package combines four things. It links each saved figure to its code: a
-text file beside the figure gives the line that created it and the line that
-saved it. It makes figures that can be diffed: the same file holds the values
-the figure plots, so a change to it shows in version control. It names series
-with direct labels that place themselves clear of one another and of the
-data, and measures the drawn figure for text that overlaps (`collisions`),
-which `save` refuses to write. And it works with your style, or with its
-own: everything here follows whatever matplotlib settings are in force, and
-one call to `setup()` at the top of a document applies the package's style,
-inspired by Kieran Healy's *Data Visualization*, to every figure in it
-(`style()` does so inside a `with` block and undoes it on leaving, for code
-that shares a process with other plotting). With either, each figure is
-saved at the physical size of the paper column and of the slide. Helpers
-cover the plot types common in empirical work (time series with bands, dot
-plots, pointranges, binned and labelled scatters).
+`save` writes each figure with a text file beside it: the line of code that
+created the figure and the line that saved it, and the values it plots, so
+that a figure can be traced to its code and a change to it shows in version
+control. The label helpers name series beside their lines instead of in a
+legend, clear of one another and of the data, and `collisions` measures the
+drawn figure for text that overlaps, which `save` refuses to write. There
+are functions for plot types that matplotlib does not have or makes long,
+and an optional style: everything here follows whatever matplotlib settings
+are in force, and one call to `setup()` at the top of a document applies the
+package's own, inspired by Kieran Healy's *Data Visualization*, to every
+figure in it (`style()` does so inside a `with` block and undoes it on
+leaving, for code that shares a process with other plotting). With either,
+each figure is saved at the physical size of the paper column and of the
+slide, unless other widths are given.
 
 Importing the package does one thing to matplotlib: it adds a hook to the
 list pyplot calls with every figure it creates (`figure.hooks` in the
